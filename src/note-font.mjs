@@ -6,7 +6,11 @@
 // that over 2x2 by eye in VICE's CRT emulation, PAL and NTSC ("like someone whispering you a secret";
 // the 2x2 read "like a large-type book"), in grey 3.
 //
-// renderNote(lines) -> { chars, screen }: the 320x200 picture cut into 8x8 cells, as a charset
+// 2026-11-21, on a REAL C64 and CRT: at one hi-res pixel per dot it is illegible -- a single grey hi-res
+// pixel is finer than a CRT resolves, so the strokes smear (it read well in VICE). So each dot is SX pixels
+// wide and SY tall: 2 x 1 is GMC64's own rendering, double-wide pixels, and the line pitch grows with SY.
+//
+// renderNote(lines, { sx, sy }) -> { chars, screen }: the 320x200 picture cut into 8x8 cells, as a charset
 // (code 0 is the blank cell) and a 40x25 screen of codes. Rows are '#'/'.' joined by '/'.
 const GLYPHS = {
   'A': ".#./#.#/###/#.#/#.#", 'B': "##./#.#/##./#.#/##.", 'C': ".#/#./#./#./.#",
@@ -32,20 +36,22 @@ const SPACE = 3, GAP = 1, LINE = 8;              // a space's advance, letter sp
 
 const glyph = c => { const g = GLYPHS[c]; if (!g) throw new Error(`the note font has no '${c}'`); return g.split('/'); };
 const advance = c => c === ' ' ? SPACE : glyph(c)[0].length + GAP;
-export const lineWidth = s => [...s].reduce((w, c) => w + advance(c), 0) - GAP;
+export const lineWidth = s => [...s].reduce((w, c) => w + advance(c), 0) - GAP;   // in DOTS
 
 // lines: the text, one string per 8-pixel line ('' = a blank line), in capitals. Each line is
 // centred across the screen, the block centred down it.
-export function renderNote(lines) {
-  const W = 320, H = 200, px = new Uint8Array(W * H);
-  const top = Math.round((H - lines.length * LINE) / 2);
+export function renderNote(lines, { sx = 1, sy = 1 } = {}) {
+  if (![1, 2, 3].includes(sx) || ![1, 2, 3].includes(sy)) throw new Error(`the note's scale: ${sx} x ${sy}, each 1-3`);
+  const W = 320, H = 200, px = new Uint8Array(W * H), LP = LINE * sy;
+  const top = Math.round((H - lines.length * LP) / 2);
   lines.forEach((ln, i) => {
-    const w = lineWidth(ln);
+    const w = lineWidth(ln) * sx;
     if (w > W) throw new Error(`the note: '${ln}' is ${w} pixels, wider than the screen`);
-    let x = Math.round((W - w) / 2);
+    let x = Math.round((W - w) / 2 / sx) * sx;     // (on the dot grid: GMC64's double-wide pixels start on even x)
     for (const c of ln) {
-      if (c !== ' ') glyph(c).forEach((row, y) => [...row].forEach((p, k) => { if (p === '#') px[(top + i * LINE + y) * W + x + k] = 1; }));
-      x += advance(c);
+      if (c !== ' ') glyph(c).forEach((row, y) => [...row].forEach((p, k) => { if (p === '#')
+        for (let dy = 0; dy < sy; dy++) for (let dx = 0; dx < sx; dx++) px[(top + i * LP + y * sy + dy) * W + x + k * sx + dx] = 1; }));
+      x += advance(c) * sx;
     }
   });
   const codes = new Map([['0'.repeat(16), 0]]), chars = [0, 0, 0, 0, 0, 0, 0, 0], screen = [];
@@ -57,5 +63,5 @@ export function renderNote(lines) {
     screen.push(codes.get(key));
   }
   if (codes.size > 256) throw new Error(`the note needs ${codes.size} cells; a charset holds 256`);
-  return { chars, screen };
+  return { chars, screen, px };
 }

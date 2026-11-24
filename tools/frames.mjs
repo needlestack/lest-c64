@@ -18,8 +18,11 @@
 // the first frame of play on the level, frame 0 of the workload (bench and fallnow count from there
 // too) -- and the frames of level 1, the drop and the landing before it are not part of the record.
 //
-// How: a breakpoint at `mnext`, the instruction after the buffer flip. There the buffer just drawn
-// is the one on display, and baseHi already names the OTHER one (the next to be drawn). Each stop
+// How: a breakpoint at the buffer flip -- `flShown` in the top-of-frame IRQ since THE PIPELINE
+// (2026-11-24: the main loop no longer waits for the flip, so `mnext` comes BEFORE it and recorded
+// the frame before), or `mnext`, the instruction after the main loop's own flip, in a build from
+// before it. There the buffer just drawn is the one on display, and baseHi already names the OTHER
+// one (the next to be drawn). Each stop
 // saves the displayed buffer's 1000 visible bytes; the run ends at benchEnd (bench).
 // Output: dir/frames.bin (n x 1000 bytes) and a report of A-B-A flips per frame and per cell.
 // --cmp: also report flips present in this run and not in the other (same frames, cell by cell).
@@ -55,7 +58,8 @@ const tmp = mkdtempSync(join(tmpdir(), 'frames-'));
 const disk = join(tmp, 'frames.d64');
 try { patchRig(json, disk, params); } catch (e) { console.error(e.message); process.exit(1); }
 copyFileSync(disk, join(OUT, 'frames.d64'));   // the exact disk recorded, to watch or rerun
-const MNEXT = addrOf('mnext'), END = addrOf('benchEnd'), BASEHI = addrOf('baseHi'), GO = addrOf('rgGo');
+const PIPE = 'flShown' in SYMS;                         // a build with THE PIPELINE (see How, above)
+const MNEXT = PIPE ? SYMS.flShown : addrOf('mnext'), END = addrOf('benchEnd'), BASEHI = addrOf('baseHi'), GO = addrOf('rgGo');
 const held = portHeld(PORT);
 if (held) { console.error(`port ${PORT} is held by pid ${held} -- kill that process (not every x64sc)`); process.exit(2); }
 // launch() owns the emulator's lifetime: its whole process group dies on exit, Ctrl-C, an error, or the cap.
@@ -73,11 +77,21 @@ await cmd('delete');                                    // (no argument: every c
 await cmd(`break ${MNEXT.toString(16)}`);
 await cmd(`break ${END.toString(16)}`);
 const frames = [];
+let lastFlip = false;
 const tmpf = join(tmp, 'scr.bin');
 for (;;) {
   const o = await cmd('x');                             // run to the next stop
   const pc = parseInt(PR.exec(o)[1], 16);
-  if (pc === END) break;
+  if (pc === END) {
+    // THE PIPELINE: benchEnd comes right after the last frame is SUBMITTED, before the IRQ puts it up
+    // (the old loop reached benchEnd after its flip). Run on to that flip and record it too, so both
+    // kinds of build record the same frames.
+    if (!PIPE || lastFlip) break;
+    // ...but only if one IS waiting: a fall or death frame (mvs) waits for its own flip, so a bench
+    // that ends on one has nothing left to go up, and a breakpoint would wait for ever
+    const q = await cmd(`m ${SYMS.flipReq.toString(16)} ${SYMS.flipReq.toString(16)}`);
+    if (parseInt(/:[0-9a-f]{4}\s+([0-9a-f]{2})/i.exec(q)[1], 16) === 0) break;
+    lastFlip = true; await cmd('delete'); await cmd(`break ${MNEXT.toString(16)}`); continue; }
   if (pc !== MNEXT) continue;
   const m = await cmd(`m ${BASEHI.toString(16)} ${BASEHI.toString(16)}`);
   const hi = parseInt(/:[0-9a-f]{4}\s+([0-9a-f]{2})/i.exec(m)[1], 16);
@@ -86,6 +100,7 @@ for (;;) {
   await cmd(`bsave "${tmpf}" 0 ${shown.toString(16)} ${(shown + 999).toString(16)}`);
   for (let k = 0; k < 50 && !existsSync(tmpf); k++) await sleep(20);
   frames.push(readFileSync(tmpf));
+  if (lastFlip) break;
 }
 mon.close();
 writeFileSync(join(OUT, 'frames.bin'), Buffer.concat(frames));

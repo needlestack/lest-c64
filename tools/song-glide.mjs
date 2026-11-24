@@ -212,6 +212,11 @@ const addOnce = (t, rows) => shared[t + JSON.stringify(rows)] ??= add(t, rows);
 const WAVES = env('WAVES', 'p,p,p').split(',').map(w => ({ p: 0x41, t: 0x11 })[w] ?? (() => { throw new Error(`WAVES: ${w}`); })());
 // VOCT=a,b,c: each voice's notes moved that many octaves (VOCT=0,-1,0: the bass an octave lower)
 const VOCT = env('VOCT', '0,0,0').split(',').map(Number);
+// MUTE=1,2: those voices (1-based) play none of their CHORDS notes -- their channels carry only commands
+// (filter switches). For a LEAD alone over nothing (2026-11-19, level +: "instead of chords, arpeggios ...
+// the three chords on one channel"). The filter program starts with voice 1's first strike, so with voice
+// 1 muted the LEAD's first note starts it instead.
+const MUTE = new Set(env('MUTE', '').split(',').filter(Boolean).map(v => +v - 1));
 const WP = WAVES.map(w => addOnce('wave', [[w, 0x00], [0xff, 0x00]]));
 // ARPEGGIOS (a `^a,b,..` after a top-voice note or `=`): the wavetable steps through the note + a, b, ..
 // (semitones), up to the octave and back down, ARPT ticks a step, looping until the next strike or glide.
@@ -458,7 +463,8 @@ const LEADVIB = env('LEADVIB', '10,5,20').split(',').map(Number);
 // a pointer restarts its program on every note, as the other voices' start/plain instruments)
 const leadIns = (name, pp) => (INSTR.push({ name, ad: hexv('LEADAD', '0a'), sr: hexv('LEADSR', '7a'), wp: WP[2], pp, fp: 0,
   vp: addOnce('speed', [[0x80 | LEADVIB[0], LEADVIB[1]]]), vd: LEADVIB[2], gt: 0x82, fw: WAVES[2] }), INSTR.length);
-const I_LEAD = LEAD ? leadIns('Lead', 0) : 0, I_LEADSTART = LEAD && WAVES[2] === 0x41 ? leadIns('Lead start', PP[2]) : I_LEAD;
+const I_LEAD = LEAD ? leadIns('Lead', 0) : 0, I_LEADSTART = LEAD && (WAVES[2] === 0x41 || MUTE.has(0)) ? leadIns('Lead start', WAVES[2] === 0x41 ? PP[2] : 0) : I_LEAD;
+if (LEAD && MUTE.has(0)) INSTR[I_LEADSTART - 1].fp = FP;    // (MUTE: no bass strike starts the filter)
 // the line as [lead row, pattern row]: an 8th and a triplet 8th in lead rows, and the bar
 const leadEv = !LEAD ? [] : (() => { const beat = 5 * TEMPO_T, e8 = beat / 2 / LEAD_T, t8 = beat / 3 / LEAD_T, bar = 4 * beat / LEAD_T;
   if (!Number.isInteger(e8)) throw new Error(`LEADT: ${LEAD_T} ticks a row doesn't divide an 8th`);
@@ -508,6 +514,7 @@ const voicePat = (v, rows, moves, first, tempo, g0) => {
   // (this chord's glides as [first wavetable row, arrival row, speed]; one still running in from the last chord first)
   const glides = glideTo[v] >= g0 ? [[0, glideTo[v] - g0, glideSp[v]]] : [];
   for (const [at, mv] of moves) {
+    if (MUTE.has(v)) continue;
     const m = mv[v];
     if (m === '=' || m === '-') continue;
     if (m === '.') { put(at, [KEYOFF, 0, 0, 0]); cur[v] = null; continue; }

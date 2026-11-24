@@ -77,7 +77,10 @@ const NOTE = ['DURING GAMEPLAY YOU MAY NOW GO TO', "ANY LEVEL BY PRESSING 'L' AN
               '', '', 'PRESS SPACE TO CONTINUE'];
 const NOTE_INK = 15;                // grey 3: chosen over the quotes' grey 2 by eye on a CRT (2026-11-18)
 const NOTE_CHR = 0xa000, NOTE_SCR = 0xa400;   // bank 2: charset at +$2000, screen at +$2400
-const note = renderNote(NOTE);
+// NOTESCALE=sx,sy: each dot's size in hi-res pixels. 2,1 since 2026-11-21: one hi-res pixel a dot (the
+// user's choice in VICE) was illegible on a real C64's CRT; 2 wide is how GMC64 draws the face.
+const NOTE_SCALE = (process.env.NOTESCALE ?? '2,1').split(',').map(Number);
+const note = renderNote(NOTE, { sx: NOTE_SCALE[0], sy: NOTE_SCALE[1] });
 const NOTE_ROWS = Math.max(...note.screen.map((c, i) => c ? Math.floor(i / 40) + 1 : 0));
 if (NOTE_CHR + note.chars.length > NOTE_SCR) throw new Error(`the note's ${note.chars.length / 8} glyphs run into its screen`);
 if (1000 - NOTE_ROWS * 40 > 512 || 1000 - NOTE_ROWS * 40 < 256) throw new Error(`lnote blanks the screen's last 256-512 bytes with two stores; the note leaves ${1000 - NOTE_ROWS * 40}`);

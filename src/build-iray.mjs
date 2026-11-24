@@ -3038,7 +3038,7 @@ const ROWSD = [...Array(13)].map((_, i) => 12 - i), ROWSA = [...Array(13)].map((
 const edgeSrc = (nm, base) => ROWSA.map(r => {
   const a = base + r * 40, b = base + (24 - r) * 40;
   return `${nm}${r}:` + `\tsta ${hx16(a)},x` + (r === 12 ? '' : `\n\tsta ${hx16(b)},x`) +
-         `\n\tinc erow\n\tjmp rfEdgeT`;
+         `\n\tjmp rfEdgeI`;              // = inc erow, jmp rfEdgeT: see rfEdgeI
 }).join('\n');
 // rbT[maxHeight] = first cell row that is not fully ceiling; rsT[minHeight] = first row
 // that is fully wall. Derived from fill = h + 8R - 92, so they replace a per-cell test
@@ -3158,8 +3158,7 @@ ecA${r}:  sta ${hx16(a)},y
 ${r < 12 ? `ecB${r}:  sta ${hx16(m)},y\n` : ''}${r < 12 ? `        lda #${r + 1}
         cmp rsv
         bcc ecR${r + 1}           ; another edge row: straight into its code
-` : ''}        ldx colc                ; rfSolid indexes the seam and run caches by X = COLUMN
-        jmp rfSolid
+` : ''}        jmp rfSolX              ; = ldx colc, jmp rfSolid (see rfSolX)
 `;
 };
 const EC_SITES = [];
@@ -3426,7 +3425,7 @@ const coneSlack = c => {
 // BNDCNT=1: per frame, boundaries pinned by the subdivision and how many of them are shared
 // corners (both faces at the same height at the boundary: the second end ray is redundant).
 const BNDCNT = flag('BNDCNT');
-// MARCHCNT=1: marches by SITE -- pivot hint brackets (pivCut) vs bisection midpoints (subMid) --
+// MARCHCNT=1: marches by SITE -- pivot hint brackets (pivMrc) vs bisection midpoints (subMid) --
 // plus hints per frame, so the pivot's residue (what bisection still has to find) is measured.
 const MARCHCNT = flag('MARCHCNT');
 // PIVLAB=1 (2026-10-15): the temporal pivot's own bench, read by tools/pivlab.mjs. The pivot had
@@ -7897,8 +7896,8 @@ const BIG_NOVL = Math.min(BIGART.length, Math.floor((0xfe00 - OVLBASE - BIGTBL_L
 const BIGAN = BIGART.slice(BIG_NOVL);
 const ANGBASE = SPRBASE + ANGBM0 * 64;
 // ---- THE FLUTE'S ART (LEVEL_FLUTE; the user, 2026-11-12) ----
-// art/flute.png, a pan flute lying on the floor, as LAYERED HI-RES sprites: one sprite a colour (black,
-// red, light red -- FLUTECOL), each 24 pixels at full resolution, stacked at one place, so the pipes read
+// art/flute.png, a pan flute lying on the floor, as LAYERED HI-RES sprites: one sprite a colour (shadow,
+// body, highlight: black, brown, orange -- FLUTECOL; red and light red until 2026-11-19), each 24 pixels at full resolution, stacked at one place, so the pipes read
 // where a 12-pixel multicolor sprite smears them into a wedge. SIX drawn sizes (FLUTESZ: 24..60 wide, the
 // wider ones two or three sprites across; a layer's column with no ink in it is not a sprite at all, which
 // is what lets the widest fit the eight), stepped by distance so it grows as the orbs do (ftSz; FLUTEK:
@@ -7917,15 +7916,18 @@ const FLUTE = (() => {
   const SRC = artPath(process.env.FLUTEART ?? 'flute.png');
   const CON = process.env.FLUTECON ?? '6,45%', SHARP = process.env.FLUTESHARP ?? '0x1';
   const SZ = (process.env.FLUTESZ ?? '24,30,36,42,48,60').split(',').map(Number).sort((a, b) => a - b);
-  const COL = (process.env.FLUTECOL ?? '0,2,10').split(',').map(Number);      // the layers' inks; layer 0 is the shadow's too
+  const COL = (process.env.FLUTECOL ?? '0,9,8').split(',').map(Number);      // the layers' inks, shadow, body, highlight: black, brown, orange (the user, 2026-11-19; red, light red before)
   const SHD = +(process.env.FLUTESHD ?? 2), ANC = +(process.env.FLUTEANC ?? 0.5);
   // IT LIES FLAT, like a socket (the user: "the view of this is very similar to a socket -- it lays on the
   // ground"): a flat thing's height on screen over its width is eye height over distance, so each size is
   // squashed for the distance it is drawn at (h = W / FLUTEK), FLUTEASP its height/width seen from one cell
   // (h 88), and it is centred on the floor line as a socket is (FLUTEANC 0.5)
   const ASP = +(process.env.FLUTEASP ?? 0.43), K = +(process.env.FLUTEK ?? 0.7);
-  const PEP = { 0: [0, 0, 0], 2: [104, 55, 43], 10: [154, 103, 89] };          // Pepto, for the fit
-  if (COL.some(c => !PEP[c])) throw new Error('FLUTECOL: the fit knows black (0), red (2) and light red (10)');
+  // THE FIT matches the art's OWN colours (it is drawn in black, red and light red: Pepto's), and
+  // FLUTECOL only inks the three layers it finds -- so another colouring is the same drawing (2026-11-19:
+  // until then FLUTECOL drove the fit too, and could only name those three)
+  const FIT = [[0, 0, 0], [104, 55, 43], [154, 103, 89]];
+  if (COL.length !== 3 || COL.some(c => !(Number.isInteger(c) && c >= 0 && c <= 15))) throw new Error('FLUTECOL: three C64 colours, shadow, body, highlight');
   const [sw, sh] = execFileSync('magick', ['identify', '-format', '%w %h', SRC]).toString().split(' ').map(Number);
   const raw = execFileSync('magick', [SRC, '-depth', '8', 'rgb:-'], { maxBuffer: 1 << 28 });
   const ink = i => { const r = raw[i * 3], g = raw[i * 3 + 1], b = raw[i * 3 + 2]; return r - (g + b) / 2 > 28 && r > 70; };
@@ -7946,7 +7948,7 @@ const FLUTE = (() => {
     const g = [...Array(H)].map((_, y) => [...Array(W)].map((_, x) => { const i = y * W + x;
       if (msk[i] < 110) return -1;
       const c = [col[i * 3], col[i * 3 + 1], col[i * 3 + 2]];
-      return COL.reduce((a, k, j) => d2(c, PEP[k]) < d2(c, PEP[COL[a]]) ? j : a, 0); }));
+      return FIT.reduce((a, k, j) => d2(c, k) < d2(c, FIT[a]) ? j : a, 0); }));
     if (si === 0) for (const t of (process.env.FLUTEPATCH ?? '').split(';').filter(Boolean)) {   // (the user's 2026-11-12 edits were for the old 24x10)
       const [y, x, c] = t.split(','); const v = { K: 0, r: 1, L: 2 }[c];
       if (g[+y]?.[+x] === undefined || v === undefined) throw new Error(`FLUTEPATCH: "${t}" is off the ${W}x${H} picture or not K/r/L`);
@@ -7963,10 +7965,10 @@ const FLUTE = (() => {
   for (const z of sizes) {
     // { bm, L, dx, xe }: each layer's columns start at ITS leftmost ink, not the picture's, so a layer
     // narrower than the whole (the highlights) can take a sprite fewer. Past two sprites wide, three
-    // layers of three columns is NINE sprites, one more than there are: there the RED layer -- the
+    // layers of three columns is NINE sprites, one more than there are: there the BODY layer -- the
     // wood, which carries no detail (the user, 2026-11-12) -- is drawn DOUBLE-WIDE (the X expand bit),
-    // two sprites covering 96 pixels, a pixel pair red if either pixel is. It goes on the screen UNDER
-    // the other two (parts in black, light red, red order: a later slot is a lower priority sprite), so
+    // two sprites covering 96 pixels, a pixel pair body-coloured if either pixel is. It goes on the screen UNDER
+    // the other two (parts in shadow, highlight, body order: a later slot is a lower priority sprite), so
     // the pixel it spreads into, where it meets them, is theirs.
     z.parts = [];
     for (const L of [0, 2, 1]) {
@@ -11664,6 +11666,10 @@ pdInM:  dex
 ` : ''}${FALL ? `${DIE ? `        lda dieSt               ; the face is arriving: no input, no rays, no renderSym, and
         cmp #$02                ;   the same three-period pacing the fall runs at
         bcc mfAlive
+        jsr flipWait            ; THE PIPELINE: dying, the last frame goes up FIRST, so the death runs
+                                ;   as it did before (flSub): it writes the screen and the IRQ's
+                                ;   operands (setGnd, the inks). (A fall needs no wait at the loop top:
+                                ;   its first frame waits in fcHit and the rest end in mvs.)
         jsr dieShow
 ${DIEDBG ? '        jsr dieDbg\n' : ''}        jmp fwait
 mfAlive:
@@ -11671,7 +11677,7 @@ mfAlive:
         beq mfIn                ;   copy and out, which is what lets it run at 60fps
         jsr ${TESTRIG ? 'rgFall              ; TESTRIG: fallStep, FALLHOLD from the block (rgFall)' : 'fallStep'}
 ${process.env.CEILLOG ? '        jsr ceilLog\n' : ''}        jmp fwait
-mfIn:   ` : '        '}${DIE ? 'lda dieSt\n        beq mfLive\n        jsr dieFade\n        jmp mfSkip\nmfLive: ' : ''}${TESTRIG ? 'jsr rgFrm               ; TESTRIG: the rig -- maStep, then fnTest (see rgFrm)' : !AUTOMOVE ? 'jsr readKeys' : MOVEAT ? `jsr maStep` : `jsr ${AUTOMOVE}`}${DIE ? '\nmfSkip:' : ''}
+mfIn:   ` : '        '}${DIE ? 'lda dieSt\n        beq mfLive\n        jsr flipWait            ; (as before dieShow above)\n        jsr dieFade\n        jmp mfSkip\nmfLive: ' : ''}${TESTRIG ? 'jsr rgFrm               ; TESTRIG: the rig -- maStep, then fnTest (see rgFrm)' : !AUTOMOVE ? 'jsr readKeys' : MOVEAT ? `jsr maStep` : `jsr ${AUTOMOVE}`}${DIE ? '\nmfSkip:' : ''}
 ${FALL && process.env.FALLNOW && !TESTRIG ? `        jsr fnTest              ; FALLNOW: the forced fall, a @FLOAT routine (see fnTest)
 ` : ''}${FALL ? `        jsr fallChk             ; stepped into the hole? the cut-scene starts on this frame
         lda fallSt
@@ -12303,11 +12309,8 @@ pivEnd: lda #${hx(NLOG - 1)}    ; the last span always runs to the right edge
         sta pvN                 ; this frame records its own boundaries from scratch
         rts
 
-; march column A, then push the span (pvLast, A) and make A the new pvLast
-pivCut: pha
-        jsr pivMrc
-        pla
-        jmp pivPush
+; (pivCut -- march column A, then push the span -- removed 2026-11-24: nothing had called it since the
+; pivot walk inlined it. Its 8 bytes went to THE PIPELINE.)
 ; march column A
 pivMrc: sta col
 ${MARCHCNT ? `${PROFILE ? '        lda pfDone\n        bne mcP1\n' : ''}        inc mcPiv
@@ -12545,7 +12548,9 @@ pv1g:   sta tmp
 
 ` : ''}
 subFin:
-${PROFILE && !PROFILE1 ? '        jsr pfT2              ; cast + interpolate + seams (prepCells is folded in here)\n' : ''}${SPRITES ? '' + (ENTPROF ? '        jsr pfT8              ; orbOccAll: every entity mask, every frame\n' : '') + (ANYFLOORDK ? `        jsr lvlSpr              ; the level's SHARED sprite inks, beside the projection
+${PROFILE && !PROFILE1 ? '        jsr pfT2              ; cast + interpolate + seams (prepCells is folded in here)\n' : ''}        jsr flipWait            ; THE PIPELINE'S ONE WAIT (see flSub): everything from here on draws
+                                ;   into, or publishes for, the buffer the LAST frame is still in
+${SPRITES ? '' + (ENTPROF ? '        jsr pfT8              ; orbOccAll: every entity mask, every frame\n' : '') + (ANYFLOORDK ? `        jsr lvlSpr              ; the level's SHARED sprite inks, beside the projection
                                 ;   that decides what osFlush will write. The two have to land on
                                 ;   the SAME frame or the cast recolours in two steps: the bodies
                                 ;   follow the projection, so the shared pair has to as well.
@@ -12651,11 +12656,11 @@ ${process.env.OCCFBN ? '        inc oSDbg+2             ; OCCFBN: the REFERENCE.
         jsr computeFps
         lda #$00
         sta renderCnt
-noFps:` : '      '}  jmp mvs                 ; the ordinary path takes the SINGLE wait. Falling through to the
-                                ; fall's wait gave every rendered frame an extra raster period --
-                                ; 17,045 cycles on a frame that already costs three or four of
-                                ; them, ~a fifth of the frame rate, on the one path that was
-                                ; never meant to be locked to a fixed rate.
+noFps:` : '      '}  jsr flSub               ; THE PIPELINE: this frame goes up at the next raster 250, and the
+        jmp mnext               ;   next one's input, move and cast start NOW (see flSub). Not
+                                ;   through fwait: the fall's constant-rate wait gave every rendered
+                                ;   frame an extra raster period, on the one path never meant to be
+                                ;   locked to a fixed rate.
 
 ; ---- fwait: the fall's CONSTANT-RATE wait, ${FALL_PERIODS} raster periods per animation frame ----
 ; Counting periods off frameCnt is what makes it constant. The old form -- spin to 250, then burn
@@ -12669,78 +12674,10 @@ fwait:  lda palRas              ; the RASTER's own count (= the tick on NTSC; on
         sbc fT0
         cmp #${FALL_PERIODS}
         bcc fwait
-mvs:
-mvsW:   lda $d012
-        cmp #250
-        bne mvsW
-        lda palRas              ; the flip IS the fall's clock reference: raster 250 of a known
-        sta fT0                 ;   frame, so the next deadline is exactly fT0 + ${FALL_PERIODS}
-        lda pd11                ; PUBLISH the pending scroll and split HERE, alongside the buffer
-        sta $d011               ;   flip below, so the fine scroll and the content it shifts reach
-        lda pSplit              ;   the screen on the same 60Hz frame. Written inside fallStep they
-        sta irqCmp+1            ;   landed a frame early, against the back buffer -- which is the
-        sta irqArm+1            ;   whole of the fall's backwards jitter. Raster 250 is in the
-        lda pSplit2
-        sta irqCm2+1
-        sta irqAr2+1
-        lda colT                ; BOTH HALVES OF THE GROUND, PUBLISHED TOGETHER -- see colT
-        sta irqB0+1
-${DIE ? `        lda dieSt               ; ...and the death's sprite palette with them, so the flash,
-        sta dieLat              ;   the shared inks and the per-sprite inks are ONE frame
-` : ''}
-${CEILVARY ? `        lda colF                ; THE GROUND TRAVELS WITH ITS OWN SPLIT LINE.
-        sta irqB1+1             ;   lvlLook used to store this the moment the landing
-                                ;   began, while pSplit -- the line region 1 STARTS at --
-                                ;   is pending and does not land until here. For the rest
-                                ;   of that frame the IRQ painted the arriving level's
-                                ;   ground from the OLD pSplit, which by then is 51: the
-                                ;   top of the display. That is the one-frame flash of the
-                                ;   next level's colour over the whole screen.
-` : ''}${CEILVARY ? `        lda #$ff                ; region 4 off until region 3 arms it. Its compare is
-        sta irqCm3+1            ;   PATCHED by region 3, so left alone it holds last frame's
-                                ;   line -- and when pSplit2 jumps back to 246 at a fall's end
-                                ;   that stale line is below it, so region 4 would match first
-                                ;   and region 3's charset store would never run.
-` : ''}
-        lda pCh0
-        sta irqC0+1
-        lda pCh1
-        sta irqC1+1
-        lda pCh2
-        sta irqC2+1
-                                ;   lower border, so both are safe to touch here.
-        lda baseHi
-        cmp #${hx(SCR_A >> 8)}
-        bne mshB
-        lda #${hx(vm(SCR_A))}
-        sta d018vm              ; show A, draw into B (IRQ ORs in the charset bits)
-        lda #${hx(SCR_B >> 8)}
-        sta baseHi
-        jmp mnext
-mshB:   lda #${hx(vm(SCR_B))}
-        sta d018vm              ; show B, draw into A
-        lda #${hx(SCR_A >> 8)}
-        sta baseHi
+mvs:    jsr flSub               ; the fall's and the death's frames: submitted, then WAITED for, so
+        jsr flipWait            ;   they keep the constant rate fwait times (fT0 is set at the flip)
 mnext:
-${PLAN === 2 ? `        ; ---- colour RAM flush: past raster 250, after the flip, never inline ----
-        ; Only edge cells carry a nesting pair, and every edge cell is queued every frame, so
-        ; nothing has to be restored: a cell that stops being an edge gets SOLID or BLANK, and
-        ; neither of those glyphs contains a bit pair 11 to colour.
-        ldx cqN
-        beq cqDone
-cqF1:   dex
-        lda cqLo,x
-        sta cqp
-        lda cqHi,x
-        sta cqp+1
-        lda cqCol,x
-        ldy #$00
-        sta (cqp),y
-        cpx #$00
-        bne cqF1
-cqDone: lda #$00
-        sta cqN
-` : ''}${SPRITES ? '        jsr osFlush             ; sprite registers, now the beam is out of the way\n' : ''}        inc iterLo
+        inc iterLo
 ${BENCHF ? `        bne bfChk
         inc iterHi
 bfChk:  lda iterHi              ; BENCHF: exactly ${BENCHF} rendered frames, then park
@@ -13268,7 +13205,10 @@ rcHave: sta cqtmp
 ${EDGECHAIN ? `        ; ---- EDGECHAIN: rows 1..12, one routine each (see ecRow) ----
 ${[...Array(12)].map((_, i) => ecRow(i + 1)).join('')}ecLoT:  !byte ${[...Array(12)].map((_, i) => `<ecR${i + 1}`).join(',')}
 ecHiT:  !byte ${[...Array(12)].map((_, i) => `>ecR${i + 1}`).join(',')}
-` : ''}rfEdgeT:lda erow                ; bottom of the edge run
+` : ''}rfEdgeI:inc erow                ; EVERY edge row's code ended "inc erow / jmp rfEdgeT", 26 copies:
+                                ;   one shared here, entered by jmp -- the same instructions and
+                                ;   cycles, 3 bytes a copy smaller (2026-11-24, room for THE PIPELINE)
+rfEdgeT:lda erow                ; bottom of the edge run
         cmp rsv
         bcc vsChk
         jmp rfSolid
@@ -13291,6 +13231,10 @@ vsChk:  ldx vsOn                ; ---- VSPLIT: inside THIS column's stack? ----
 vsEnd:  lda #$ff                ; the far top's row and below: back to real selection
         sta vsOn
         jmp rfEdgeL
+rfSolX: ldx colc                ; rfSolid indexes the seam and run caches by X = COLUMN. The edge
+                                ;   chain's twelve rows each ended "ldx colc / jmp rfSolid": one
+                                ;   shared here -- the same instructions and cycles, 3 bytes a copy
+                                ;   smaller (2026-11-24, room for THE PIPELINE)
 rfSolid:${SEAMS ? `; A seam column always redraws. The cache byte HAS room to carry the seam variant as well --
         ; rs is 0..13, so the top nibble is spare -- and that was tried and MEASURED: 25 chain
         ; draws of 80 with it, 25 without. Not one extra hit.
@@ -13863,8 +13807,8 @@ ${MOVEAT ? `${MASTEP_CODE}${MASTEP_DATA}` : ''}tickDelta:
         ; lastMv but never into dtv: lost. About one frame in eight (2026-10-15, level 9's spin),
         ; so a faster frame rate lost MORE time per second: turning measured 4.7% slow at 21 fps
         ; and 1.7% slow at 9 fps -- "rotation is slower when the frame rate is higher" (the user).
-        ldx frameCnt
-        txa
+        ldx nxStamp             ; THE PIPELINE: the tick of the flip this frame follows (flSub), which
+        txa                     ;   is the frameCnt this used to read just after that flip
         sec
         sbc lastMv
         sta dtv
@@ -15315,7 +15259,9 @@ irqA3x:
 ` : ''}        lda #$00
         sta $d012
         jmp irqd
-irqTop: lda d018vm              ; --- top of frame: charset A, arm the horizon ---
+irqTop: jsr flDo                ; THE PIPELINE: a submitted frame goes up HERE, before this handler
+                                ;   reads d018vm, irqB0 and the splits (flDo; the test is flDo's)
+        lda d018vm              ; --- top of frame: charset A, arm the horizon ---
 irqC0:  ora #${hx(CB_A)}
         sta $d018
 irqB0:  lda #${hx(palOf(LVL).ceil)}      ; the ground colour ABOVE the rim: during a drop that is
@@ -15357,6 +15303,7 @@ irqd:   lda #$ff
         tax
         pla
         rti
+
 
 ${MUSIC ? `; ---- musGo / musOff: the level's song (see MUSIC) ----
 ; musGo starts it only if NONE is playing, so a death restart (jmp entry) leaves the music running;
@@ -19534,7 +19481,10 @@ fcNx:   inx
         cpy nExitT
         bcc fcLp
         bcs fcNo                ; always taken: none of them is under us
-fcHit:  sty hlv                 ; the one we are dropping through
+fcHit:  jsr flipWait            ; THE PIPELINE: the frame drawn last is still waiting for its flip,
+                                ;   and the drop writes what that flip publishes (omEn, irqB2, the
+                                ;   charset). It runs inside the cast's overlap, so it waits here.
+        sty hlv                 ; the one we are dropping through
 ${HAS_IDOL ? `        jsr idolStay            ; an idol only ever leaves its OWN room (see idolStay)
 ` : ''}${MUSIC ? `        lda musOn               ; MUSIC: the fade -- every voice into its release
         beq fcNoM
@@ -27925,6 +27875,130 @@ ogSn:   sta orbSeenT,x
         rts
 ogYes:  clc
         rts
+; ==== THE PIPELINE (2026-11-23) ====
+; (HERE, after entGate, for the reason rxStamp is: ogEnL is a pinned hot loop and the padding in
+; front of it is the one hole faceIdT fits. This block was beside the IRQ, before it, and the pad
+; came out at 44 bytes; moved across, the pad is back over 160.)
+; A rendered frame used to end in a spin on raster 250 -- about a quarter of a walking frame, measured
+; (vprof: 8.8-12.2k cycles of a 35-77k frame on levels 1, 4, 5, 6 and 9) -- because the flip could only
+; happen there and nothing else could run until it had. Now the frame is SUBMITTED (flSub) and the
+; top-of-frame IRQ puts it up (flDo); the main loop goes straight on into the NEXT frame's input, move
+; and cast, none of which touch the screen, and waits only at subFin, before the first write into the
+; buffer the last frame is still showing from. A frame's work is no longer rounded up to whole
+; raster periods.
+; WHY LINE 0 AND NOT 250: a frame flipped at 250 first shows at line 51 of the next raster frame, and
+; so does one flipped at the top -- the same picture at the same moment -- while the top of frame is
+; the IRQ we already have, and the flip lands before it reads d018vm, the ground and the splits. Its work (the publish and osFlush, ~750 cycles; the colour queue is PLAN 2 only) is
+; done by line ~12, long before the display (51) or the horizon's IRQ. Only waits change: a fall or
+; death frame (mvs) now resumes at line 0 rather than 250, 13 lines later, inside its fixed period.
+; Two things keep it honest:
+;  * What the flip publishes (pd11, pSplit/pSplit2, pCh0-2, colT/colF, dieSt) is read LIVE by flDo,
+;    as mvs read it, so nothing that runs while a frame waits may write it: a value landing a frame
+;    early was the fall's backwards jitter and the ground's one-frame flash. It holds because the
+;    overlap is only tickDelta, the keys and the move, fallChk's test and the cast -- every writer of
+;    those is the fall, the death, boot or the render's own half (subFin on), and the fall and the
+;    death are not pipelined at all: mloop, fcHit and mvs wait for the flip before they run. (A
+;    latch, copied at flSub, would make it independent of that list; it cost the 60 bytes the build
+;    did not have, 2026-11-23. Anything new that writes these from the input, move or cast needs it.)
+;  * THE STAMP. tickDelta used to read frameCnt just after the flip, so every frame's move was timed
+;    from the same point relative to its flip. Read early, at a point that wanders through the raster
+;    period, the move per frame would stop matching the time each frame is on screen: jitter, the
+;    trap the user hit in another C64 game ("a varying lead"). So the next frame is stamped with
+;    ;    frameCnt as it stands NOW: the flip is the first thing the next top of frame does, before its
+;    tick, so no tick can come between -- the frameCnt the old loop read just after its flip at raster
+;    250 of the raster frame before.
+; ---- flDo: the flip, if a frame is submitted (THE PIPELINE: see flSub) -- what mvs did after its
+; spin, now from the top of frame (irqTop) ----
+flDo:   lda flipReq
+        bne fdGo
+        rts
+fdGo:
+        lda palRas              ; the flip IS the fall's clock reference: the top of a known raster
+        sta fT0                 ;   frame, so the next deadline is exactly fT0 + ${FALL_PERIODS} (palRas is
+                                ;   counted just below in irqTop, so this reads the value the old
+                                ;   flip at raster 250 of the frame before read)
+        lda pd11                ; PUBLISH the pending scroll and split HERE, alongside the buffer
+        sta $d011               ;   flip below, so the fine scroll and the content it shifts reach
+        lda pSplit              ;   the screen on the same 60Hz frame. Written inside fallStep they
+        sta irqCmp+1            ;   landed a frame early, against the back buffer -- which is the
+        sta irqArm+1            ;   whole of the fall's backwards jitter. Line 0 is in the
+        lda pSplit2
+        sta irqCm2+1
+        sta irqAr2+1
+        lda colT                ; BOTH HALVES OF THE GROUND, PUBLISHED TOGETHER -- see colT
+        sta irqB0+1
+${DIE ? `        lda dieSt               ; ...and the death's sprite palette with them, so the flash,
+        sta dieLat              ;   the shared inks and the per-sprite inks are ONE frame
+` : ''}
+${CEILVARY ? `        lda colF                ; THE GROUND TRAVELS WITH ITS OWN SPLIT LINE.
+        sta irqB1+1             ;   lvlLook used to store this the moment the landing
+                                ;   began, while pSplit -- the line region 1 STARTS at --
+                                ;   is pending and does not land until here. For the rest
+                                ;   of that frame the IRQ painted the arriving level's
+                                ;   ground from the OLD pSplit, which by then is 51: the
+                                ;   top of the display. That is the one-frame flash of the
+                                ;   next level's colour over the whole screen.
+` : ''}${CEILVARY ? `        lda #$ff                ; region 4 off until region 3 arms it. Its compare is
+        sta irqCm3+1            ;   PATCHED by region 3, so left alone it holds last frame's
+                                ;   line -- and when pSplit2 jumps back to 246 at a fall's end
+                                ;   that stale line is below it, so region 4 would match first
+                                ;   and region 3's charset store would never run.
+` : ''}
+        lda pCh0
+        sta irqC0+1
+        lda pCh1
+        sta irqC1+1
+        lda pCh2
+        sta irqC2+1
+                                ;   vertical blank, so both are safe to touch here.
+        lda baseHi
+        cmp #${hx(SCR_A >> 8)}
+        bne fdShB
+        lda #${hx(vm(SCR_A))}
+        sta d018vm              ; show A, draw into B (IRQ ORs in the charset bits)
+        lda #${hx(SCR_B >> 8)}
+        sta baseHi
+        jmp flShown
+fdShB:   lda #${hx(vm(SCR_B))}
+        sta d018vm              ; show B, draw into A
+        lda #${hx(SCR_A >> 8)}
+        sta baseHi
+flShown:                        ; the frame just drawn is on display now, and baseHi names the other
+                                ;   buffer (tools/frames.mjs stops here to record each displayed frame)
+${PLAN === 2 ? `        ; ---- colour RAM flush: after the flip, before the display, never inline ----
+        ; (in the IRQ since the pipeline: interrupts back on first -- see flDo)
+        ; Only edge cells carry a nesting pair, and every edge cell is queued every frame, so
+        ; nothing has to be restored: a cell that stops being an edge gets SOLID or BLANK, and
+        ; neither of those glyphs contains a bit pair 11 to colour.
+        ldx cqN
+        beq fdQD
+fdQ1:   dex
+        lda cqLo,x
+        sta cqp
+        lda cqHi,x
+        sta cqp+1
+        lda cqCol,x
+        ldy #$00
+        sta (cqp),y
+        cpx #$00
+        bne fdQ1
+fdQD: lda #$00
+        sta cqN
+` : ''}${SPRITES ? '        jsr osFlush             ; sprite registers, now the beam is out of the way\n' : ''}        dec flipReq             ; 1 -> 0: the main loop may draw into the other buffer now
+        rts
+flSub:  sei                     ; the stamp and the request as ONE moment: a top of frame between them
+        lda frameCnt            ;   would flip this frame a tick before the one it was stamped for
+        sta nxStamp
+        inc flipReq             ; 0 -> 1: a frame is only ever submitted after the last went up
+        cli
+        rts
+; flipWait: until the IRQ has put the submitted frame up (and flushed its sprites).
+; Only A changes: fcHit keeps Y across it.
+flipWait:lda flipReq
+        bne flipWait
+        rts
+flipReq:!byte 0                 ; 1 = a frame is submitted and not yet up (flSub -> flDo)
+nxStamp:!byte 0                 ; frameCnt at the flip the next frame follows (flSub -> tickDelta)
 ${ANG_REACT ? `; ---- ANGREACT's rxStamp, HERE and not beside rxGo (2026-11-12) ----
 ; Placed AFTER entGate on purpose: ogEnL is a pinned hot loop, and the padding compaction puts in
 ; front of it is the one hole faceIdT (160 bytes, inside one page) fits. That padding is 159 + the

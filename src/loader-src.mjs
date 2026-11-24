@@ -96,10 +96,11 @@ const petscii = s => [...s].map(c => c.charCodeAt(0)).join(',');
 // 16 is the directory entry's limit (and Krill's FILENAME_MAXLENGTH); upper case and digits only,
 // because these bytes go to the drive unconverted and the directory holds PETSCII upper case. A
 // ':' is fine for KRILL, which compares directory bytes (level 10 is ILV:), but DOS reads it as
-// the drive-number separator, so a name the KERNAL opens may not have one.
+// the drive-number separator, so a name the KERNAL opens may not have one. ';' likewise: level 11 is
+// ILV; ('0' + 11), and only Krill and the cartridge's loader, which compare bytes, ever ask for it.
 export const fileName = (s, kernal = false) => {
-  if (!(kernal ? /^[A-Z0-9]{1,16}$/ : /^[A-Z0-9:]{1,16}$/).test(s)) throw new Error(`file name "${s}": ` +
-    `1-16 upper-case letters or digits${kernal ? ' (no \':\': the KERNAL opens it, and DOS reads \':\' as a separator)' : ' or \':\''}`);
+  if (!(kernal ? /^[A-Z0-9]{1,16}$/ : /^[A-Z0-9:;]{1,16}$/).test(s)) throw new Error(`file name "${s}": ` +
+    `1-16 upper-case letters or digits${kernal ? ' (no \':\': the KERNAL opens it, and DOS reads \':\' as a separator)' : ' or \':\' or \';\''}`);
   return s;
 };
 const nameLen = s => '$' + fileName(s, true).length.toString(16).padStart(2, '0');

@@ -390,7 +390,7 @@ export const crtOffset = (bank, off, i) => {
 export function buildCart(assemble, { files, entry, palF, quote, title, hole, name = 'LEST' }) {
   const all = [{ tag: 'Q', name: quote.name, prg: quote.prg }, ...files];
   if (all.length > DIR_MAX) throw new Error(`${all.length} files; the cartridge directory holds ${DIR_MAX}`);
-  for (const f of all) if (!/^[A-Z0-9:]{1,4}$/.test(f.name)) throw new Error(
+  for (const f of all) if (!/^[A-Z0-9:;]{1,4}$/.test(f.name)) throw new Error(   // ; : level 11 is ILV;
     `cart: file name "${f.name}" -- the directory keeps four letters, and the game's names are four`);
   if (new Set(all.map(f => f.name)).size !== all.length) throw new Error('cart: two files share a name');
   // Nothing may load over the loader or the boot body while it runs, or into the I/O hole.

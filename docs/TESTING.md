@@ -304,27 +304,22 @@ on CIA2's timers.
 
 ## Last recorded `fpsr.mjs "" suite`
 
-2026-11-14, the first suite on the TEST RIG (one build, each run a patched copy, levels entered by a
-real fall): all levels clean, 174 s in all. On the tree with the dead-code sweep's phase 2 (renderSym's
-column range constant, HUD-only zero page freed). Levels 5 and 6 re-paced for the v2 maps (CLEAR 2.95
-and 3.15, a quarter cell short of the wall a long leg met); their walk figures are a new route, not
-comparable with `was`. Levels 2 and 7 run their rig poses again (a BOOTLVL bug that day had
-ignored them). `was` = 2026-11-12, one build per segment.
-Updated 2026-11-15 to the rig as it stands (stage 2 and phase 3 give identical figures): level 3 spin
-125 -> 122 frames, level 6 spin 125 -> 124, level 7 walk 79 -> 78 frames, from the rig's own layout
-changing between stage 1 and stage 2, with the engine unchanged. Compare fps only between rigs of
-the same rig code. 2026-11-16: level 10 added (identical from the cartridge); level 3 spin 122 -> 124
-frames (24.72 fps), the rig layout again; the ending runs last, clean. 113 s in all.
+2026-11-24, THE PIPELINE (the flip moved into the top-of-frame IRQ; the next frame's input, move and
+cast overlap the wait for it, see flSub in src/build-iray.mjs): spin +25% and walk +15% on average.
+All clean but level 9's walk, flagged BUMPED with 0 blocked: it ends 0.70 cells from its start against
+a 0.98 slack, the end point's quantisation at the higher fps, not a wall. PAL suite clean. The ending
+clean, disk and cart, NTSC and PAL. 153 s in all. `was` = the 2026-11-14/16 suite below it in git
+history (the rig, the engine before the pipeline).
 
 | level | spin fps | was | walk fps | was |
 |---|---:|---:|---:|---:|
-| 1 | 23.12 | 22.92 | 16.22 | 16.22 |
-| 2 | 31.89 | 31.30 | 13.72 | 13.72 |
-| 3 | 24.32 | 23.05 | 15.78 | 15.78 |
-| 4 | 21.80 | 21.60 | 15.80 | 15.67 |
-| 5 | 27.91 | 27.40 | 11.89 (new route) | 11.86 BUMPED |
-| 6 | 24.80 | 24.40 | 14.76 (new route) | 14.53 BUMPED |
-| 7 | 33.00 | 32.09 | 16.25 | 15.99 |
-| 8 | 22.85 | 22.45 | 15.56 | 15.28 |
-| 9 | 20.66 | 20.20 | 19.93 | 19.57 |
-| 10 | 27.20 | (new, 2026-11-16) | 14.41 | (new) |
+| 1 | 26.51 | 23.12 | 19.19 | 16.22 |
+| 2 | 36.08 | 31.89 | 15.64 | 13.72 |
+| 3 | 34.00 | 24.32 | 17.77 | 15.78 |
+| 4 | 27.42 | 21.80 | 18.35 | 15.80 |
+| 5 | 32.80 | 27.91 | 13.44 | 11.89 |
+| 6 | 34.00 | 24.80 | 16.21 | 14.76 |
+| 7 | 41.40 | 33.00 | 18.62 | 16.25 |
+| 8 | 28.70 | 22.85 | 18.33 | 15.56 |
+| 9 | 25.12 | 20.66 | 23.87 BUMPED | 19.93 |
+| 10 | 36.00 | 27.20 | 15.96 | 14.41 |
