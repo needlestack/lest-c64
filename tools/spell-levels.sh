@@ -43,14 +43,25 @@ L2="RSTEP=2 BEATLOOP=1 CLOOP=1"
 # SUSTAIN halved for less distortion (BASSSR=69 PADSR=59: 12 and 11 of 15 -> 6 and 5; the same bytes), and in
 # robin the narrow pulse widened 180 -> 400: under the lower cutoff a $180 pulse lost most of its level, a
 # dropout rather than a change of colour)
-L5="CSWEEP=60,80,16 BASSSR=69 PADSR=59"
+# (2026-11-26, the user, on a REAL C64 with build/sidtune.d64 (tools/sid-tune.mjs): their 6581 cuts far more
+# top than VICE's reSID, so every filtered song's cutoff comes up by ear -- level 5 +$78: 60-80 -> d8-f8. The
+# other two below; level 2's is in music/deep-song-duck.sng itself (tools/song-cutoff.mjs), its source gone.)
+L5="CSWEEP=d8,f8,16 BASSSR=69 PADSR=59"
+# level 6 (2026-11-26, as above): +$40 on the cutoff of BOTH rounds, as the tuning disk played it (one offset
+# for the whole song: the high-pass round's 08-48 -> 48-88 too), and every voice's sustain 2 lower: the SRs
+# c9 / b9 -> a9 / 99 (sustain 12 / 11 -> 10 / 9)
+L6="BASSSR=a9 PADSR=99"
+# level 7 (2026-11-26, as above): +$58 by ear, 90-b0 -> e8-108, which the tuning disk held at $ff over the
+# top quarter of the sweep. A filter program cannot clamp -- past $ff its relative steps wrap to $00 -- and
+# the sweep's 16 moves of 2 need a 32-wide range, so de-fe: the same top, and no flat stretch on it
+L7="CSWEEP=de,fe,16"
 env ${=ALIGNED} ${=LP} ${=L2} CLOOPE=1 CLOOPL=1 ${=L5} CHORDS=$CA ${=G} $R/aligned2.sng >/dev/null
 env ${=ALIGNED} ${=LP} ${=L2} CLOOPE=1 CLOOPL=1 ${=L5} BEATCYCLE=7,11,13 ROBIN=1 BEATPW=800,400 CHORDS=$CA ${=G} $R/robin2.sng >/dev/null
-env ${=ALIGNED} WAVES=t,t,t FILT=1 FTYPE=hp FRES=0 FMASK=7 FLO=08 FHI=48 FSTEP=2 FCYCLE=8 CLOOP=1 CHORDS=$CA ${=G} $R/trihp2.sng >/dev/null
+env ${=ALIGNED} WAVES=t,t,t FILT=1 FTYPE=hp FRES=0 FMASK=7 FLO=48 FHI=88 FSTEP=2 FCYCLE=8 CLOOP=1 ${=L6} CHORDS=$CA ${=G} $R/trihp2.sng >/dev/null
 # (level 6's arp-tri round has no FADEIN: only a song's start plays it, and round 2 never starts the song)
-env ${=ALIGNED} ARPSAME=1 ARPT=15 ARPDIR=down ${=NZ} WAVES=p,p,t ${=LP} ${=L2} CSWEEP=90,b0,16 CHORDS=$CARP ${=G} $R/arptri2.sng >/dev/null
-env ${=ALIGNED} ${=NZ} WAVES=p,p,t ${=LP} ${=L2} CSWEEP=90,b0,16 FADEIN=0.4 CHORDS=$CA LEAD=$LEAD_A ${=G} $R/leada2.sng >/dev/null
-env ${=ALIGNED} ${=NZ} WAVES=p,p,p ${=LP} ${=L2} CSWEEP=90,b0,16 FADEIN=0.4 CHORDS=$CA LEAD=$LEAD_C ${=G} $R/leadc-pulse2.sng >/dev/null
+env ${=ALIGNED} ARPSAME=1 ARPT=15 ARPDIR=down ${=NZ} WAVES=p,p,t ${=LP} ${=L2} CSWEEP=d0,f0,16 ${=L6} CHORDS=$CARP ${=G} $R/arptri2.sng >/dev/null
+env ${=ALIGNED} ${=NZ} WAVES=p,p,t ${=LP} ${=L2} ${=L7} FADEIN=0.4 CHORDS=$CA LEAD=$LEAD_A ${=G} $R/leada2.sng >/dev/null
+env ${=ALIGNED} ${=NZ} WAVES=p,p,p ${=LP} ${=L2} ${=L7} FADEIN=0.4 CHORDS=$CA LEAD=$LEAD_C ${=G} $R/leadc-pulse2.sng >/dev/null
 # then song-rounds.mjs joins each level's two, and song-pack.mjs stores what repeats once (a figure through
 # every chord, the rounds' shared programs and instruments) -- all three play exactly as packed
 for n a b in 5 aligned2 robin2 6 trihp2 arptri2 7 leada2 leadc-pulse2; do

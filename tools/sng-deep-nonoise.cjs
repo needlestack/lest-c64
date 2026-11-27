@@ -79,6 +79,22 @@ if (!['duck', 'gentle'].includes(MIX)) throw new Error(`MIX=${MIX}: duck or gent
 const insB = k => insAt + 25 * (k - 1);                 // instrument k's bytes in b (1-based)
 const setB = (a, from, to, what) => { if (b[a] !== from) throw new Error(`${what}: expected $${from.toString(16)}, found $${b[a].toString(16)}`); b[a] = to; };
 const wt = tabs[0];
+// CUTOFF=hex (signed; the duck's default +78, 2026-11-26): every ABSOLUTE cutoff in the filter table (the
+// "$00 xx" set-cutoff rows) moved by it. The user tuned it by ear on a REAL C64 (build/sidtune.d64,
+// tools/sid-tune.mjs): their 6581 cuts far more top than VICE's reSID, so the drone's $08-$5c is now
+// $80-$d4. The modulation rows are relative and carry the shift with them -- which is also the trap: a
+// sweep pushed past $ff WRAPS to $00 (the player adds in 8 bits; the tuning disk clamped). Hence the guard
+// on the set rows here, and the check: tools/sidtrace.mjs, every $d416 write old + CUTOFF.
+const CUTOFF = parseInt(process.env.CUTOFF ?? (MIX === 'duck' ? '+78' : '0'), 16);
+let cutRows = 0;
+for (let k = 0; k < ft.n; k++) {
+  const L = ft.at + 1 + k, R = ft.at + 1 + ft.n + k;
+  if (b[L] !== 0x00) continue;
+  const v = b[R] + CUTOFF;
+  if (v < 0 || v > 0xff) throw new Error(`CUTOFF: filter row ${k + 1}'s $${b[R].toString(16)} leaves $00-$ff`);
+  b[R] = v; cutRows++;
+}
+if (CUTOFF && !cutRows) throw new Error('CUTOFF: the filter table sets no cutoff');
 let filt = b.slice(ft.at, ft.at + 1 + 2 * ft.n);
 if (MIX === 'duck') {
   //   the data's second half (instruments 12-15, "Data ..."): pulse ($41) -> triangle ($11) like the first
