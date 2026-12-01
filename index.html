@@ -173,9 +173,11 @@
     relabel('.cluster .key', ['.', 'O', 'E', 'U'], ['Period', 'KeyO', 'KeyE', 'KeyU']);
     relabel('.turn .key', ['W', 'V'], ['KeyW', 'KeyV']);
   }
-  // ?cart: THE CARTRIDGE (lest-c64.crt, EasyFlash) instead of the disk -- no drive to wait on, so no
-  // load times; to become the default later. Combines with ?dvorak (the Dvorak build writes both).
-  const CART = new URLSearchParams(location.search).has('cart');
+  // THE CARTRIDGE IS THE DEFAULT (lest-c64.crt, EasyFlash; since v1.0, 2026-12-01): no drive to wait
+  // on, so no load times -- the first impression a visitor gets. ?disk plays the disk (lest-c64.d64)
+  // instead; ?cart, the old way to ask for the cartridge, still works and changes nothing. Either
+  // combines with ?dvorak (the Dvorak build writes both).
+  const CART = !new URLSearchParams(location.search).has('disk');
   EJS_gameUrl = `${DVORAK ? 'alternates/lest-c64-dvorak' : 'lest-c64'}.${CART ? 'crt' : 'd64'}`;   // the committed games (the Dvorak one in alternates/)
   EJS_gameName = 'LEST';
   EJS_startOnLoaded = false;               // ONE click, on Play: it is the interaction the browser wants
@@ -187,8 +189,9 @@
   EJS_backgroundColor = '#000';
   EJS_volume = 0.6;
   EJS_defaultOptions = {
-    'vice_c64_model': 'C64 NTSC',          // the disk is NTSC; on a PAL machine it runs wrong and
-                                           //   its loader can stall (the user's first try, 2026-11-13)
+    'vice_c64_model': 'C64 NTSC',          // the game plays slightly better on NTSC (it runs on both,
+                                           //   detecting which at boot); and before 2026-11-15, when it
+                                           //   was NTSC only, a PAL machine stalled its loader
     'vice_drive_true_emulation': 'enabled',// the fast loader runs its own code in the 1541
     'vice_joyport': '1',                   // LEST reads joystick port 1; the core defaults to 2
     'vice_statusbar_startup': 'disabled',  // (no drive light: EmulatorJS passes the page no LED signal

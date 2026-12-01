@@ -43,6 +43,10 @@ You can play it online right now at:
 
   https://needlestack.github.io/lest-c64/
 
+That plays the cartridge. Add `?disk` to the address to play the disk image
+instead (with its 1541 load times), or `?dvorak` for the Dvorak build (see
+Building).
+
 Or if you prefer, you can use [VICE](https://vice-emu.sourceforge.io/) with
 the disk image [`lest-c64.d64`](lest-c64.d64) in this repository, or the
 cartridge image [`lest-c64.crt`](lest-c64.crt) (see below).
@@ -139,8 +143,8 @@ how to run it.
 The online version is [`index.html`](index.html), served from this repository
 by GitHub Pages. It runs [EmulatorJS](https://emulatorjs.org/) (pinned, from
 its CDN) set up for NTSC, true drive emulation, joystick port 1 and the whole
-keyboard to the C64, and plays `lest-c64.d64` straight from the repository, so
-pushing a new disk updates the site.
+keyboard to the C64, and plays `lest-c64.crt` straight from the repository
+(`lest-c64.d64` at `?disk`), so pushing a new build updates the site.
 
 ## How it works
 
