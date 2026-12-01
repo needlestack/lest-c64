@@ -3254,7 +3254,10 @@ for (const n of LEVEL_IDS) {
     const cx = Math.floor(xy[0]), cy = Math.floor(xy[1]);
     const ok = cy >= 0 && cy < m.length && cx >= 0 && cx < m[cy].length && (m[cy][cx] !== '#'
       // STAGE=n starts in a doorway, which is a wall in the map until lxIn opens it
-      || (STAGE && what === 'start' && (LEVEL_WALLS[n]?.walls ?? []).flat().some(([x, y]) => x === cx && y === cy)));
+      || (STAGE && what === 'start' && (LEVEL_WALLS[n]?.walls ?? []).flat().some(([x, y]) => x === cx && y === cy))
+      // a CLOSER cell is a wall in the map too, but clIn takes it out before play: open at the start
+      // (level 6's start since 2026-11-19, the user's: it shuts behind you when S2 is fed)
+      || (what === 'start' && (LEVEL_CLOSE[n] ?? []).some(c => c.cells.some(q => q.x === cx && q.y === cy))));
     if (!ok) throw new Error(`level ${n}'s ${what} is at cell (${cx},${cy}), which is ` +
       (cy >= m.length || cx >= (m[0]?.length ?? 0) ? `outside its ${m[0]?.length}x${m.length} map`
                                                    : 'a solid wall'));

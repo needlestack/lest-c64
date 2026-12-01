@@ -68,7 +68,11 @@ const sheetOf = LVL => {
   LEASH_GROUPS.forEach((grp, k) => grp.forEach(([x, y]) => put(x, y, `L${k + 1}`, 'leash')));
   const [sx, sy, sa, saf] = LEVEL_START[LVL] ?? LEVEL_START[1];
   const ang = (sa * 256 + saf) / 65536 * 360;   // 0 = east (+x), rising toward +y = south
-  put(sx / 256, sy / 256, 'P' + '>v<^'[Math.round(ang / 90) % 4], 'player');
+  // the start may be a CLOSER cell (level 6 since 2026-11-19): open at the start, so the player can
+  // stand there. The cell keeps its Wn (it says more), and the start line says the player is on it.
+  const startOn = g[Math.floor(sy / 256)][Math.floor(sx / 256)];
+  if (/^W\d$/.test(startOn)) { /* the start line carries it */ }
+  else put(sx / 256, sy / 256, 'P' + '>v<^'[Math.round(ang / 90) % 4], 'player');
   if (clash.length) throw new Error(`level sheet ${LVL}: two things in one cell: ${clash.join('; ')}`);
 
   const ink = c => `${c} ${C64N[c]}`;
@@ -79,7 +83,7 @@ const sheetOf = LVL => {
   out.push('    ' + [...Array(W)].map((_, x) => pad(x % 10, 2)).join(' '));
   g.forEach((r, y) => out.push(`${pad(y, 2)}  ${r.join(' ')}`));
   out.push('', `size     ${W} x ${H} = ${W * H} cells`);
-  out.push(`start    (${(sx / 256).toFixed(2)}, ${(sy / 256).toFixed(2)}) facing ${ang.toFixed(0)} deg (0 east, 90 south)  [PX=${sx.toString(16).padStart(4, '0')} PY=${sy.toString(16).padStart(4, '0')} PA=${sa.toString(16).padStart(2, '0')} PAF=${saf.toString(16).padStart(2, '0')}]`);
+  out.push(`start    (${(sx / 256).toFixed(2)}, ${(sy / 256).toFixed(2)}) facing ${ang.toFixed(0)} deg (0 east, 90 south)  [PX=${sx.toString(16).padStart(4, '0')} PY=${sy.toString(16).padStart(4, '0')} PA=${sa.toString(16).padStart(2, '0')} PAF=${saf.toString(16).padStart(2, '0')}]${/^W\d$/.test(startOn) ? `, on ${startOn}: a closer cell, open until it shuts` : ''}`);
   out.push(`inks     ground ${ink(pal.ceil)}, walls ${ink(pal.wall)}, seams ${ink(pal.seam)}`);
   if (LEVEL_FLICKER[LVL]) { const f = LEVEL_FLICKER[LVL];
     out.push(`flicker  lit for single frames: ground ${ink(f.gnd)}, walls ${ink(f.wall)}, seams ${ink(f.seam)}`); }
