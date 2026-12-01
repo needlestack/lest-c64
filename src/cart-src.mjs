@@ -197,6 +197,9 @@ ${load({ tag: 'Q' })}
         sta $d016               ; 40 columns, hi-res: the quote is a hi-res charset
         ldx #$00
         lda #$0c                ; grey2 over all of colour RAM, which the charset assumes
+                                ; GREY2, NOT GREY1, tuned in VICE (2026-11-29, the user): grey1 -> grey3 was
+                                ;   tried for a real C64, where grey2 -> grey3 is too subtle, but monitor gamma
+                                ;   varies and the emulator is what most players see
 qcol:   sta $d800,x
         sta $d900,x
         sta $da00,x
