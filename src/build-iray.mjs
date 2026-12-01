@@ -265,6 +265,28 @@ import {
 } from './levels.mjs';
 import { parseTune } from './end-tunes.mjs';
 
+// ---- TWIN SOCKETS: two sockets that open one wall are ONE door (2026-12-01) ----
+// Level 6's two S1s each open group 1, from either side of the level. Feeding one used to open the
+// wall and leave the other standing, a socket that could only ever eat an orb for nothing. Now
+// feeding either takes both out of the world (the user: "when either is used they should both
+// disappear"). It is LEVEL CODE, not engine: the closer module's lxSock (clGo) already runs when a
+// socket opens its wall, and each socket's sockStgT says which event -- so a twin's entry is
+// $80 + its twin's hole-like index, and clGo consumes that one. (In the engine, the general loop
+// over the sockets was ~32 bytes the pinned layout does not have.) So, asserted for every level:
+// twins come in PAIRS, only on a level with the closer module, and a twin starts no closer itself.
+// Pedestals (level 4's three) are not sockets here: they share a wall by design, all-three-to-open.
+const twinOf = n => {
+  const sw = (LEVEL_WALLS[n]?.sockWall ?? []).slice(0, socketsOf(n).split(';').filter(Boolean).length);
+  return sw.map((w, i) => { const t = sw.map((v, j) => j !== i && v === w && w !== 0xff ? j : -1).filter(j => j >= 0);
+    if (t.length > 1) throw new Error(`level ${n}: ${t.length + 1} sockets open one wall; twins come in pairs (clGo consumes one)`);
+    return t.length ? t[0] : -1; });
+};
+for (const n of LEVEL_IDS) twinOf(n).forEach((t, i) => {
+  if (t < 0) return;
+  if (!LEVEL_CLOSE[n]) throw new Error(`level ${n}: sockets ${i} and ${t} open one wall, but twins are consumed by the closer module (LEVEL_CLOSE) and this level has none`);
+  if (LEVEL_CLOSE[n].some(c => c.sock === i)) throw new Error(`level ${n}: socket ${i} is a twin AND starts a closer; sockStgT holds one event`);
+});
+
 const DIETEST = process.env.DIETEST === '1';
 if (DIETEST) {                       // defaults only: each is still overridable on its own
   process.env.PX ??= '0480';         // cell 4.5, 4.5 -- the middle of the room
@@ -9142,7 +9164,8 @@ const LVL_TABLES = [
   // per socket, the LEVEL-CODE EVENT feeding it starts, 0 = none: on level 9 the stage it begins
   // (stGo), on a closer level the closer it shuts, 1-based (clGo) -- either way, A for lxSock
   ...(HAS_SILVER || HAS_CLOSE ? [['sockStgT', pad(LVL === 9 ? L9.socks.map(sk => sk.n < STN ? sk.n : 0)
-      : LEVEL_CLOSE[LVL] ? SOCKETS_AT.map((_, i) => LEVEL_CLOSE[LVL].findIndex(c => c.sock === i) + 1) : [], Math.max(1, NSOCK))]] : []),
+      : LEVEL_CLOSE[LVL] ? SOCKETS_AT.map((_, i) => { const tw = twinOf(LVL)[i];   // a twin: $80 + its twin's hole-like index
+          return tw >= 0 ? 0x80 | (HOLES_AT.length + tw) : LEVEL_CLOSE[LVL].findIndex(c => c.sock === i) + 1; }) : [], Math.max(1, NSOCK))]] : []),
   ...(HAS_SILVER ? [['svNT', [SVN]],
                     ['stNT', [STN]],
 
@@ -25330,10 +25353,18 @@ clILp:  sty clK
         dey
         bpl clILp
         rts
+; clTw: a twin socket was fed and its wall is opening: its twin (hole-like index A - $80) goes out of
+; the world with it, as if fed -- one door, two ways to open it
+clTw:   and #$7f
+        tay
+        lda #$ff
+        sta hlSeat,y
+        rts
 ; clGo: 1. anything standing in one of its cells is PUSHED to that cell's floor neighbour nearer
 ; the socket (clAXT/clAYT, chosen at build time), standing, no glide; 2. the wall goes back, at once.
 ; The player cannot be in one: LEVEL_CLOSE keeps every closer cell 3+ cells from its socket.
 clGo:   tay
+        bmi clTw                ; $80+: a TWIN socket was fed (see twinOf)
         dey                     ; -> the closer's index
         lda clWT,y
         sta clW
