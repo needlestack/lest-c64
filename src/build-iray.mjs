@@ -20737,32 +20737,19 @@ anAdjG:
         sta anKy
         cmp #$03
         bcs aaNo
-        ; ---- ON THE DIAGONAL, BOTH corner cells have to be clear ----
-        ; "if it's at an angle but there's nothing at all between you, death. But if you're
-        ; around a corner, it has to clear the corner." Orthogonally adjacent there is nothing
-        ; between you by definition, so this only runs for the corner case. blkT is non-zero for
-        ; a wall AND for an entity, so an orb parked in the gap blocks the reach too, which is
-        ; the same answer for the same reason.
+        ; ---- SIDE BY SIDE ONLY: a diagonal never reaches (the user, 2026-11-28) ----
+        ; It used to, when both corner cells between were clear ("if it's at an angle but there's
+        ; nothing at all between you, death"). But the test is by CELL, and from the far corner of
+        ; your own cell a diagonal angel's centre is up to 1.98 cells away (0.85 at the closest),
+        ; against 0.60-1.45 side by side: "the angel is (and looks) physically further away than it
+        ; feels like they're up on you". Nothing is lost to the chase: the distance map counts only
+        ; side steps, so from the diagonal (2 away) the angel's next unseen step is beside you (1).
         lda anKx
         cmp #$01
-        beq aaYes               ; same column: orthogonal, nothing to clear
+        beq aaYes               ; same column
         lda anKy
         cmp #$01
-        beq aaYes               ; same row
-        lda py+1                ; corner one: the angel's column, your row
-        jsr mulW                ; mulW leaves X alone -- anGo relies on that too
-        clc
-        adc orbXCT,x
-        tay
-        lda blkT,y
-        bne aaNo
-        lda orbYCT,x            ; corner two: your column, the angel's row
-        jsr mulW
-        clc
-        adc px+1
-        tay
-        lda blkT,y
-        bne aaNo
+        bne aaNo                ; neither: a diagonal
 aaYes:  sec
         rts
 aaNo:   clc
