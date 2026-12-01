@@ -20,9 +20,23 @@
        NTSC frame to start with -- 384 x 247 at VICE's NTSC pixel aspect of 0.75 -- so the Play screen
        is already close. It is not 4:3: that left a black bar either side of the picture. */
     --ar: 1.166;
-    /* The monitor is as wide as the window allows, but never so wide that the SCREEN runs off the
-       bottom: its height is the window less the title and the frame, and its width follows. */
-    --page: min(100%, 860px, calc((100svh - 128px) * var(--ar) + 24px));
+    /* The monitor is as wide as the window allows, but never so wide that the SCREEN -- and the
+       one-line controls under it (.hint) -- run off the bottom: its height is the window less the
+       title, the frame and that line, and its width follows. */
+    --hint: 30px;
+    --page: min(100%, 860px, calc((100svh - 128px - var(--hint)) * var(--ar) + 24px));
+    --side: 390px;                   /* the controls' column, on a wide screen: MOVE and TURN side by side */
+  }
+  /* A WIDE SCREEN puts the controls BESIDE the monitor (2026-12-01): a desktop browser has width to
+     spare and little height, and below the monitor they were out of sight, unnoticed. A narrow one
+     keeps them under it, where on a phone they are the touch controls. */
+  @media (min-width: 900px) and (min-aspect-ratio: 5/4) {
+    :root { --page: min(calc(100vw - 32px - var(--side) - 36px), 1000px, calc((100svh - 128px - var(--hint)) * var(--ar) + 24px)); }
+    .layout { display: flex; gap: 36px; align-items: flex-start; justify-content: center; }
+    .controls { width: var(--side); padding-top: 18px; }
+    .controls h2:first-child { margin-top: 0; }
+    .controls .keys { gap: 40px; }
+    .controls table { font-size: 13px; }
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; background: var(--room); color: var(--ink); }
@@ -32,6 +46,21 @@
     padding: 18px 16px 40px;
   }
   .page { width: var(--page); min-width: min(100%, 320px); }
+  /* THE CONTROLS IN ONE LINE, just under the monitor, whenever the full ones are mostly out of sight
+     (an IntersectionObserver says so: see HINT below). Its height is always kept -- only its opacity
+     changes -- so showing it never moves the page under the reader. */
+  .hint {
+    height: var(--hint); display: flex; align-items: flex-end; justify-content: center;
+    color: var(--dim); font-size: 12px; letter-spacing: 0.04em; white-space: nowrap; overflow: hidden;
+    opacity: 0; transition: opacity .25s;
+  }
+  /* ...and it stays ONE whole line on a small screen: its ~53 characters are scaled to the width
+     (a monospace character is 0.6em), down to 8px. Clipped at both ends before (the user, 2026-12-01). */
+  @media (max-width: 480px) {
+    .hint { font-size: clamp(8px, calc((100vw - 34px) / 32.5), 12px); letter-spacing: 0; }
+  }
+  .hint.on { opacity: 1; }
+  .hint b { color: var(--ink); font-weight: 600; }
   h1 { margin: 0 0 14px; font-size: 17px; font-weight: 600; }
   h1 .sub { color: var(--dim); font-weight: 400; font-size: 12px; margin-left: 6px; }
 
@@ -100,12 +129,13 @@
 
   table { border-collapse: collapse; margin: 0 auto; }
   td { padding: 3px 0; vertical-align: top; }
-  td:first-child { padding-right: 28px; white-space: nowrap; }
+  td:first-child { padding-right: 28px; white-space: nowrap; text-align: right; }
   .note { margin-top: 28px; color: var(--dim); font-size: 13px; text-align: center; }
   .note a { color: var(--ink); }
 </style>
 </head>
 <body>
+<div class="layout">
 <div class="page">
   <h1>LEST <span class="sub">a new C64 game by Jonathan Field</span></h1>
 
@@ -116,7 +146,10 @@
       <span class="led" title="power"></span>
     </div>
   </div>
+  <div class="hint" id="hint"><span><b id="hMove">E S D F</b> move &nbsp;&middot;&nbsp; <b id="hTurn">&lt; &gt;</b> turn &nbsp;&middot;&nbsp; <b>SPACE</b> pick up, put down</span></div>
+</div>
 
+<div class="controls" id="controls">
   <h2>KEYBOARD</h2>
   <div class="keys">
     <div>
@@ -138,16 +171,18 @@
   </div>
   <div class="space-row">
     <div class="key space" data-code="Space">SPACE</div>
-    <div class="space-note">pick up, put down, restart</div>
+    <div class="space-note">pick up, put down, continue</div>
   </div>
 
   <h2>JOYSTICK</h2>
   <table class="joy">
-    <tr><td>button</td><td>pick up, put down, restart</td></tr>
-    <tr><td>button + left, right</td><td>strafe</td></tr>
+    <tr><td>button</td><td>pick up, put down, continue</td></tr>
+    <tr><td>hold button + left/right</td><td>strafe</td></tr>
   </table>
 
   <p class="note"><a href="https://github.com/needlestack/lest-c64">github.com/needlestack/lest-c64</a></p>
+</div>
+</div>
 </div>
 
 <script>
@@ -172,6 +207,8 @@
     });
     relabel('.cluster .key', ['.', 'O', 'E', 'U'], ['Period', 'KeyO', 'KeyE', 'KeyU']);
     relabel('.turn .key', ['W', 'V'], ['KeyW', 'KeyV']);
+    document.getElementById('hMove').textContent = '. O E U';
+    document.getElementById('hTurn').textContent = 'W V';
   }
   // THE CARTRIDGE IS THE DEFAULT (lest-c64.crt, EasyFlash; since v1.0, 2026-12-01): no drive to wait
   // on, so no load times -- the first impression a visitor gets. ?disk plays the disk (lest-c64.d64)
@@ -297,6 +334,15 @@
     document.addEventListener('pointermove', (ev) => { if (ev.pointerType !== 'touch' && fingers.has(ev.pointerId)) hold(ev.pointerId, keyAt(ev.clientX, ev.clientY)); });
     for (const type of ['pointerup', 'pointercancel'])
       document.addEventListener(type, (ev) => { if (ev.pointerType !== 'touch') lift(ev.pointerId); });
+  }
+
+  // ---- HINT: the one-line controls show while the full ones are mostly out of sight ----
+  // Measured, not guessed from the layout: under the monitor on a short window, beside it on a wide
+  // one, scrolled away -- whichever, under 40% of the controls visible puts the line up.
+  {
+    const hint = document.getElementById('hint');
+    new IntersectionObserver(([en]) => hint.classList.toggle('on', en.intersectionRatio < 0.4),
+      { threshold: [0, 0.2, 0.4, 0.6, 1] }).observe(document.getElementById('controls'));
   }
 
   // ---- LEAVING: let go of the heavy parts now ----
