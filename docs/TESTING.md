@@ -25,8 +25,12 @@ is the last hole, `FALLNOW=64` falls through it, `ENDAUTO=120` presses fire 2 s 
 quote's hold (6 s on both machines); the cart runs check its skip (a press held from the start skips
 nothing, a fresh one does; the cart's hold is 11 s). Every run counts the tree's ticks through the
 whole dissolve (1 a frame on NTSC, 1.2 on PAL), checks that no frame is lost and no gust starts
-during it, that the first gust comes 5 s after it and the flute's clock runs out 8 s after it (2026-11-19), then follows REBOOT to the game's
-entry with the PAL flag intact. (Until 2026-11-16 gusts ran during the dissolve, and one at its
+during it, that the first gust comes 5 s after it and the flute's clock runs out 8 s after it (2026-11-19), that
+THE SWAY (src/end-warp.mjs, 2026-11-30) loses no frame while that gust crosses -- ticks against the
+stopwatch, with the canopy's updates a second printed beside it -- then follows REBOOT to the game's
+entry with the PAL flag intact. It waits for the game's `endGo` before setting any breakpoint on IEND
+or ITRE: they load over memory the game runs code in, and until 2026-11-30 a breakpoint on one of
+their addresses was now and then hit by the game first ("the hold is 255 s" on a disk run). (Until 2026-11-16 gusts ran during the dissolve, and one at its
 full-speed end overran frames: 2-8 of 387 lost on NTSC, 0-16 of 322 on PAL. The gusts now wait.) About 20-40 s; exit 1 on any failure.
 
 ## 1. Functionality and fps: `fpsr.mjs suite`

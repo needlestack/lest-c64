@@ -56,6 +56,12 @@ async function run(medium, machine, test, n) {
   const holdS = medium === 'cart' ? cartHold : 6;
   console.log(`  ${medium}, ${machine.toUpperCase()}: ${test}`);
   try {
+    // THE GAME'S OWN JUMP INTO THE ENDING FIRST. IEND and ITRE load over memory the game runs code in,
+    // so a breakpoint on one of their addresses can be hit by the GAME's code there, before they are
+    // in: the test then read a hold that was never set -- "the hold is 255 s", "held 47.7 s" -- now and
+    // then, on a disk run (found 2026-11-30, when a capture broke on ITRE's gnew at $09fc mid-boot).
+    // endGo is the game's, and runs once, just before IEND's entry: past it, every address is theirs.
+    await go(R.endGo);
     await go(Q.qhL);                                  // the hold has begun (IEND, ITRE loaded behind it)
     check(await b(Q.qPal) === (pal ? 1 : 0), `IEND read palF = ${await b(Q.qPal)}`);
     check(await b(Q.qSec) === holdS, `the hold is ${await b(Q.qSec)} s (wants ${holdS})`);
@@ -102,13 +108,23 @@ async function run(medium, machine, test, n) {
     // ...then THE CLOCK AFTER THE TREE (2026-11-19): the first gust 5 s (300 ticks) after it, and the
     // clock out -- the flute's start, mel0, which the clock reaches only at 0 -- 8 s (480 ticks) after it
     await m.cmd(`break ${h(T.mel0)}`);
-    let after = 0, gustAt = -1;
+    // ...and THE SWAY (2026-11-30, src/end-warp.mjs): from the first gust to the clock out (180 ticks,
+    // the gust still crossing), the canopy redraws on a raster deadline, so no frame may be lost to it:
+    // ticks against the frames the stopwatch says passed. The updates it finished say how often the
+    // canopy was redrawn (the user approved ~15 a second in the mock-ups).
+    let after = 0, gustAt = -1, sw0 = 0;
+    const sweeps = async () => { const [lo, hi] = await m.mem(T.wswn, 2); return lo | hi << 8; };
     while (after < 600) { const p = m.pcOf(await m.cmd('x'));
-      if (p === T.gnew && gustAt < 0) gustAt = after;
+      if (p === T.gnew && gustAt < 0) { gustAt = after; await m.cmd('sw reset'); sw0 = await sweeps(); }
       if (p === T.mel0) break;
       if (p === T.tick) after++; }
     check(gustAt >= 298 && gustAt <= 302, `the first gust came ${gustAt} ticks after the dissolve (wants 300)`);
     check(after >= 478 && after <= 482, `the flute's clock ran out ${after} ticks after the dissolve (wants 480)`);
+    if (gustAt >= 0) {
+      const gs = await sw() / C.hz, gt = after - gustAt, want = gs * 60;   // ticks are 1/60 s on both machines
+      check(gt >= want - 1, `the sway lost no frame in the gust: ${gt} ticks in ${gs.toFixed(2)} s (wants ${want.toFixed(1)}), ` +
+        `${((await sweeps() - sw0) / gs).toFixed(1)} canopy updates a second`);
+    }
     // ENDAUTO presses fire: THE NOTE (the level select revealed) comes up. A press held from the tree
     // must not dismiss it -- ENDAUTO then lets it go after its own 120 frames -- and a fresh one must,
     // at once. Then REBOOT reloads the game and starts it.

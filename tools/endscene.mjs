@@ -25,9 +25,10 @@
 //     second to two and a half seconds, the gaps between bursts of activity.
 // "Off" is pixel code 00, the black background every block has.
 //
-// LEAVES TURN (--noleaves to stop them): small squares of leaf pixels, 2x2 or 3x3, rotate 90 degrees
-// and STAY, only inside a GUST that drifts across the canopy, with calm between gusts. See LEAVES and
-// the gust notes in ending-src.mjs.
+// LEAF SITES (--noleaves to leave them out): small squares of leaf pixels, 2x2 or 3x3, that the ending
+// once turned 90 degrees in each gust. NO LONGER USED (2026-11-30): the canopy now sways as a field,
+// src/end-warp.mjs, which finds its leaves from the picture and the masks itself. Still written, so
+// end-scene.json stays byte for byte what this recipe makes.
 // ADDRESSES ARE BITMAP OFFSETS (0..7999), not addresses: where the bitmap lives is the player's
 // business, and it keeps the picture twice (see ending-src.mjs).
 import { readFileSync, writeFileSync } from 'fs';

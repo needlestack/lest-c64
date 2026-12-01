@@ -6,8 +6,8 @@
 //                      loads ITRE behind it, holds it for reading, cuts to black -- and, at the very
 //                      end, REBOOT: reloads the game's files and starts it again at level 1.
 //   ITRE  $0800-$6bff  the tree (from end-scene.json, see tools/endscene.mjs) and its player: the
-//                      picture DISSOLVES in, lights blinking and leaves turning all the while, then
-//                      just stays. Fire blanks the screen and jumps to REBOOT.
+//                      picture DISSOLVES in, lights blinking all the while, then stays -- its canopy
+//                      swaying in the gusts (src/end-warp.mjs). Fire blanks the screen and jumps to REBOOT.
 //
 // The game hands over in lvlLoad (build-iray.mjs): a hole whose destination is END_DST is not a
 // level, so instead of a level file it loads IEND with the same live Krill resident and jumps in.
@@ -15,13 +15,14 @@
 // until REBOOT has reloaded everything, so nothing here touches $0400-$07ff.
 //
 // THE PICTURE IS KEPT TWICE, plus a MASK, because it is animated while it dissolves in:
-//   SRC  the picture as it is NOW. Lights and turning leaves change THIS, never the screen directly.
+//   SRC  the picture as it is NOW. The lights change THIS, never the screen directly. (The swaying
+//        canopy writes SRC and DSP both: it only ever runs once the dissolve is done.)
 //   MASK one bit pair per pixel: has the dissolve reached it yet?
 //   DSP  the bitmap the VIC shows. Every byte of it is always exactly SRC AND MASK.
-// A leaf that turns before the dissolve reaches it is turned in SRC and stays invisible until its
-// pixels come up -- already turned. Without the mask, a turn would either show pixels early or be
-// overwritten by stale ones when the dissolve arrived. Once the dissolve is done the mask is all
-// ones and the same code just copies.
+// A light that blinks before the dissolve reaches it changes SRC and stays invisible until its
+// pixels come up. Without the mask, it would either show pixels early or be overwritten by stale
+// ones when the dissolve arrived. Once the dissolve is done the mask is all ones and the same code
+// just copies.
 //
 // RANDOM WITH NO REPEATS: a 15-bit maximal-length LFSR (Galois form, x^15 + x^14 + 1) steps through
 // every value 1..32767 exactly once before it repeats -- the trick Wolfenstein 3D's "fizzlefade"
@@ -29,6 +30,7 @@
 // values past the picture are simply skipped. When the register is back at its seed, every pixel has
 // been drawn exactly once: no pixel twice, none left over, no bookkeeping.
 import { assemble } from './asm6502.mjs';
+import { warpScene, warpCode, warpZp, W_ORIG, W_CODE, W_RAM, W_LATE, WARP_DEF } from './end-warp.mjs';
 import { renderNote } from './note-font.mjs';
 import { TUNE_ROW, TUNE_GAP, sidFreq, GEN_LOW, GEN_MODES, GEN_CELLS, GEN_LEN, GEN_ENDS, GEN_TRILL, GEN_TRILL_LAND, GEN_TRILL_IN, GEN_QUOTES, GEN_MOVES, GEN_HOMES, GEN_ENDINGS, GEN_OPEN, GEN_GLIDE_IN, GEN_BEND_IN, GEN_BEND_MIN, GEN_SLUR, GEN_SLUR_RUN, VIB_DEEP_IN, VIB_TURN, VIB_SWING } from './end-tunes.mjs';
 
@@ -41,8 +43,7 @@ const Q_CHR = 0xc000, Q_SCR = 0xc800, Q_RUN = 0xcc00;
 export const IEND_RUN = Q_RUN;      // the game's endGo jumps here once IEND is in
 // ---- ITRE: VIC bank 2 for the display; everything else below it ----
 const T_RUN = 0x0800;               // code and light tables, to $0fff
-const SITE = 0x1000;                // five 1K leaf-site fields, to $23ff
-const RINGS = 0x2400;               // 1024 rings of 8 bytes, to $43ff
+// $1000-$43ff: THE WIND IN THE LEAVES -- the pristine canopy, its state and its code (end-warp.mjs)
 const SRC = 0x4400;                 // the picture as it is now (8000)
 const SRC_COL = 0x6400;             // colour RAM data (1000), copied to $d800 at the switch
 const SRC_SCR = 0x6800;             // screen data (1000), copied to DSP_SCR at the switch
@@ -80,6 +81,13 @@ const NOTE_CHR = 0xa000, NOTE_SCR = 0xa400;   // bank 2: charset at +$2000, scre
 // NOTESCALE=sx,sy: each dot's size in hi-res pixels. 2,1 since 2026-11-21: one hi-res pixel a dot (the
 // user's choice in VICE) was illegible on a real C64's CRT; 2 wide is how GMC64 draws the face.
 const NOTE_SCALE = (process.env.NOTESCALE ?? '2,1').split(',').map(Number);
+// WINDLIFT (hex; 0, or 68 under HEAVYSID=1, the user's own C64 -- its 6581 cuts far more top than VICE's
+// reSID, which the game is tuned for; 2026-11-27): the wind's every cutoff -- its floor, its gusts' peaks,
+// where it starts -- raised by this much. The resonance follows the cutoff measured from the floor, so it
+// is the same either way.
+const WLIFT = parseInt(process.env.WINDLIFT ?? (process.env.HEAVYSID === '1' ? '68' : '0'), 16);
+if (!(WLIFT >= 0 && 0x37 + (0x37 >> 1) + 0x08 + WLIFT <= 0xff)) throw new Error(`WINDLIFT=${process.env.WINDLIFT}: the fastest gust's peak ($5a + it) must stay inside the register`);
+const WFLOOR = 0x10 + WLIFT;
 const note = renderNote(NOTE, { sx: NOTE_SCALE[0], sy: NOTE_SCALE[1] });
 const NOTE_ROWS = Math.max(...note.screen.map((c, i) => c ? Math.floor(i / 40) + 1 : 0));
 if (NOTE_CHR + note.chars.length > NOTE_SCR) throw new Error(`the note's ${note.chars.length / 8} glyphs run into its screen`);
@@ -96,12 +104,14 @@ if (1000 - NOTE_ROWS * 40 > 512 || 1000 - NOTE_ROWS * 40 < 256) throw new Error(
 // final screen, there could be a song in the distance"): tune = parseTune()'s events, tuneS = seconds
 // after the TREE IS WHOLE (the dissolve done) before it first plays, gustS the same for the first
 // gust (the user, 2026-11-19: gusts 5 s after the tree, the flute 3 s after that), breath = voice 3's noise pitch (high byte; 0 = no breath),
-// brSus its sustain. wind/gust/calm: see leafCode, and soundCode for the wind's filter steps.
+// brSus its sustain. calm: see gustCode, and soundCode for the wind's filter steps.
+// canopy: { labels, nb } (art/tree/regions.json, nobrown.json): which pixels are leaves, for the sway;
+// warp: its strength (end-warp.mjs).
 // ramp: the dissolve's ending, { at: frames at the base pace, cap: pixels a frame at the end, climb:
 // pixels a frame more each frame }.
 export function buildEnding({ scene, quote, files, entry, krill, palF = null, holdS = 6, dissolveS = 8, autoF = 0, flute = null,
                               tune = [], tuneS = 8, gustS = 5, breath = 0x38, brSus = 1,
-                              genOpts = {}, grate = 384, gust = [5, 4], calm = 60, ramp = { at: 30, cap: 119, climb: 2 } }) {
+                              genOpts = {}, canopy, warp = WARP_DEF, calm = 60, ramp = { at: 30, cap: 119, climb: 2 } }) {
   if (autoF > 255) throw new Error('autoF counts frames in one byte');
   if (!(holdS >= 1 && holdS <= 255 && Number.isInteger(holdS))) throw new Error('holdS: whole seconds, 1-255');
   const GEN = tune === 'gen';         // the generative flute (genCode), else a fixed tune's events
@@ -279,26 +289,12 @@ ${G ? G.code : ''}`;
     `REBOOT (${hx(Q_RUN, 4)}-${hx(qa.end, 4)}) would be overwritten by ${f.name} (${hx(f.at, 4)}+${f.length}) while it runs`);
 
   // ======================================================================================== ITRE
-  const { lights, sites, bg } = scene;
+  const { lights, bg } = scene;
+  if (W_LATE[0] !== Q_SCR || W_LATE[1] > Q_RUN) throw new Error("the sway's late tables must lie in the end quote's screen, dead after the cut");
+  const W = warpScene(scene, canopy, warp);   // the canopy's cells renumbered, and the sway's data
   const flat = lights.flatMap(l => l.bytes), NL = lights.length;
   if (flat.length > 255) throw new Error(`${flat.length} light bytes; the table holds 255`);
   let first = 0; const lfirst = lights.map(l => { const f = first; first += l.bytes.length; return f; });
-  const NSITES = sites.length;
-  if (NSITES !== 1024) throw new Error(`the player indexes 1024 leaf sites with 10 random bits; the scene has ${NSITES}`);
-  const FIELDS = ['alo', 'ahi', 'len', 'sx', 'sy'];
-  // sx/sy: the site's character cell (column + 16, so a gust can start off-screen without going
-  // negative; row), for the gust test
-  const fieldOf = (f, st) => f === 'alo' ? (SRC + st.o) & 255 : f === 'ahi' ? (SRC + st.o) >> 8
-    : f === 'len' ? st.ring.length : f === 'sx' ? st.cx + 16 : st.cy;
-  // load field f of the current site (idxlo/idxhi) into A; clobbers Y and ptr
-  const fld = f => `        lda idxlo
-        sta ptr
-        lda idxhi
-        clc
-        adc #>${hx(SITE + FIELDS.indexOf(f) * 0x400, 4)}
-        sta ptr+1
-        ldy #$00
-        lda (ptr),y`;
   // THE DISSOLVE'S PACE: the whole period over dissolveS seconds at 60 frames a second -- at first;
   // see the ramp below, and PSTEPS for PAL.
   // A step is ~95 cycles since the table-driven dslv (2026-11-10; it was ~150), so 120 a frame is
@@ -330,12 +326,6 @@ ${G ? G.code : ''}`;
   const PA = dsRun(PSTEPS, PRAMPAT, PRAMPCAP, () => CLIMB + (pTog++ & 1)), dsFramesPal = PA.f;
   if (PA.top > 146) throw new Error(`the PAL dissolve reaches ${PA.top} pixels a frame; 146 is what fits a PAL frame`);
   if (Math.abs(dsFramesPal / 50 - dsFrames / 60) > 0.1) throw new Error(`PAL dissolve ${(dsFramesPal / 50).toFixed(2)} s against NTSC ${(dsFrames / 60).toFixed(2)} s`);
-  // TURNS PER FRAME inside a gust, in 256ths: 171 was 2 every 3 frames, 128 before the user's "a bit
-  // more wind in the leaves -- not a lot, just a little more"; 384 (1.5 a frame) since 2026-11-10 ("I
-  // also think the tree could move more ... in gusts that move across the tree")
-  const GRATE = grate;
-  if (!(GRATE > 0 && GRATE < 1024)) throw new Error('grate: 1..1023 (256ths of a turn a frame)');
-  const [GUSTW, GUSTH] = gust;   // half-width (cells) and half-height (rows) of the gust window (4,3 before)
   // the tune: one event a note or rest, frames long; a rest over 255 frames is cut in pieces. Notes
   // are indices into the frequency table, 1-based (0 = rest), with 3 semitones to spare above the
   // highest for the flute's scoop
@@ -359,7 +349,7 @@ ${G ? G.code : ''}`;
   const TB = RAM_TB, LO2 = TB, PBT = TB + 0x100, HI6 = TB + 0x200, SRCH = TB + 0x280, MSKH = TB + 0x300, DSPH = TB + 0x380;
 
   // the $9000 map: no two users of it may overlap, and all of it lies below the display at DSP
-  const ram = [[TB, TB + 0x400, "the dissolve's tables"], ...(GEN ? [[GEN_PHRASE, GEN_PHRASE + 2 * GEN_PMAX, "the flute's phrase"]] : []),
+  const ram = [[TB, TB + 0x400, "the dissolve's tables"], ...W_RAM, ...(GEN ? [[GEN_PHRASE, GEN_PHRASE + 2 * GEN_PMAX, "the flute's phrase"]] : []),
                [RAM_LIGHTS, RAM_LIGHTS + 2 * NL, "the lights' timers"]];
   for (const [a0, a1, an] of ram) {
     if (a0 < 0x9000 || a1 > 0xa000) throw new Error(`${an} (${hx(a0, 4)}-${hx(a1 - 1, 4)}) is outside $9000-$9fff`);
@@ -372,20 +362,10 @@ seedhi  = $fc
 ptr     = $fd               ; and $fe
 tgt     = $f9               ; and $fa: the SRC byte being changed
 cnt     = $f6
-cnt2    = $f5
-idxlo   = $f4
-idxhi   = $f3
-tlen    = $10
-trp     = $11
-tv      = $12
-tm      = $13
-tm2     = $14
 tmp     = $15
-rptr    = $16               ; and $17
 fcount  = $18
 gact    = $19
 gdir    = $1a
-gy      = $1b
 gspd    = $1c
 gxlo    = $1d
 gxhi    = $1e
@@ -401,8 +381,6 @@ plo     = $2a
 phi     = $2b
 krel    = $2c               ; fire has been seen UP since the scene began
 kauto   = $2d               ; ENDAUTO's countdown
-gacc    = $2e               ; the gust's turn rate, accumulated
-gturns  = $30               ; turns left this frame
 wtk     = $31               ; the wind: frames to its next filter step
 wcut    = $32               ;   its cutoff
 wst     = $33               ;   the silent attack's countdown (0 = the noise is on)
@@ -427,7 +405,7 @@ lstate  = ${hx(RAM_LIGHTS + NL, 4)}             ;   only (li sets both), so they
                             ;   in the file's code page (2026-11-15: that page was full)
 dsteps  = $3e               ; the dissolve's pixels a frame
 dwait   = $3f               ; frames before it starts to speed up
-
+${warpZp}
         * = ${hx(T_RUN, 4)}
         jmp tStart          ; IEND, when the quote has had its time
         jmp tPrep           ; IEND, as soon as this file is in
@@ -474,7 +452,6 @@ cp:     lda ${hx(SRC_SCR, 4)},x     ;   24 -- harmless: past the end of the data
         sta kauto
         lda #$00            ; no gust yet: the first comes gustS after the dissolve (gc1)
         sta gact
-        sta gacc
         lda #$01            ; the first gust: as soon as the clock lets it (gc1)
         sta gcalm
         lda #${STEPS}       ; the dissolve's pace, and when it starts to climb
@@ -494,7 +471,7 @@ cp:     lda ${hx(SRC_SCR, 4)},x     ;   24 -- harmless: past the end of the data
 tpN:
         lda #$01            ; the wind's first filter step on the first frame
         sta wtk
-        lda #$10
+        lda #${hx(WFLOOR)}            ; the floor (WINDLIFT)
         sta wcut
         lda #$08            ; 8 frames of silent attack (tStart gates it with no waveform)
         sta wst
@@ -565,7 +542,7 @@ li:     lda #$01            ;   in its cycle
         sta ltimer,x
         dex
         bpl li
-        rts
+        jmp wPrep           ; the sway's tables and state (end-warp.mjs)
 
 ; ---- tStart: THE CUT. In the bottom border, so no frame shows half of each ----
 ; The bitmap goes up first, every byte of it still zero, so the screen is black whatever colour RAM
@@ -601,7 +578,7 @@ ts0:    sta $d400,x
         sta $d401
         lda #$2a
         sta $d406
-        lda #$10            ; band-pass, closed down, resonance 8, voice 1 only: the tune plays straight
+        lda #${hx(WFLOOR)}            ; band-pass, closed down, resonance 8, voice 1 only: the tune plays straight
         sta $d416           ;   (the user: "leave it on the wind and let the triangle wave play straight")
         lda #$81
         sta $d417
@@ -630,6 +607,7 @@ tc:     lda ${hx(SRC_COL, 4)},x
         sta $db00,x
         inx
         bne tc
+        jsr wCut            ; the sway's rounding tables, into the quote's screen now it is gone
 
 frame:  lda $d012           ; once per frame: raster line 250, the bottom border -- the line, and
         cmp #$fa            ;   then the line PASSING, so a short frame cannot run twice on it
@@ -649,6 +627,7 @@ fw:     lda $d012
         sta t5
         jsr tick
 fOne:   jsr dslv            ; the dissolve is per FRAME, with its own pace for each machine (tPrep)
+        jsr wSweep          ; THE SWAY: redraw what the wind moved, until the frame's deadline
         ; ---- FIRE: the end of the end. A PRESS, not a key held since before the scene ----
 ${autoF ? `        lda mdlo            ; ENDAUTO (a test): fire presses itself, autoF frames after the
         ora mdhi            ;   clock after the tree runs out (past the first gust, which endcheck
@@ -680,7 +659,7 @@ kdn:    jmp frame
 
 ; ---- tick: one 1/60 s of the sound, the wind in the leaves and the lights ----
 tick:   jsr snd             ; first, so the sound's tick is the same point of every frame
-${leafCode(fld, GRATE, GUSTW, GUSTH, calm, GATEF)}
+${gustCode(calm, GATEF)}
         ; ---- lights: when a light's time is up it toggles, then picks its next wait ----
         ldx #${NL - 1}
 lt:     dec ltimer,x
@@ -835,16 +814,7 @@ f0:     sta $ff00,x
         dey
         bne f0
         rts
-${turnCode(fld, RINGS)}
 ${soundCode({ breath: breath ? { pitch: breath, sus: brSus } : 0, freqs, ev, gen: GEN && QL })}
-; a random site (10 bits) into idxlo/idxhi
-pick:   jsr rnd
-        sta idxlo
-        lda seedhi
-        and #$03
-        sta idxhi
-        rts
-
         ; 16-bit Galois LFSR (taps $b400); returns the low byte in A
 rnd:    lsr seedhi
         ror seedlo
@@ -864,12 +834,10 @@ ${rows(flat.map(b => b.on))}
 boff:
 ${rows(flat.map(b => b.off))}
 tCodeEnd:
-${FIELDS.map((f, k) => `        * = ${hx(SITE + k * 0x400, 4)}\nsite_${f}:\n${rows(sites.map(st => fieldOf(f, st)))}`).join('\n')}
-        * = ${hx(RINGS, 4)}
-rings:
-${rows(sites.flatMap(st => [...st.ring, ...Array(8 - st.ring.length).fill(0)]))}
+        * = ${hx(W_CODE, 4)}
+${warpCode(W, { SRC, DSP })}
         * = ${hx(SRC, 4)}
-${rows(scene.bm)}
+${rows(W.bm)}
 ; ---- THE NOTE: kgo jumps here on fire, with the display blanked ----
 ; The ending's last gift (the user, 2026-11-17): the level select, revealed. A picture of text in the
 ; user's pixel face (note-font.mjs), its own file INOT, loaded now by IEND's qNote into the tree's
@@ -931,13 +899,14 @@ lphase:
 ${rows(lights.map(l => l.phase))}
 tailEnd:
         * = ${hx(SRC_COL, 4)}
-${rows(scene.col)}
+${rows(W.col)}
         * = ${hx(SRC_SCR, 4)}
-${rows(scene.scr)}
+${rows(W.scr)}
 `;
   const ta = assemble(tsrc), TL = ta.labels;
   if (TL.tFl !== T_RUN + 6 || TL.tPal !== T_RUN + 7) throw new Error('ITRE: IEND writes tFl and tPal at T_RUN+6 and +7');
-  if (TL.tCodeEnd > SITE) throw new Error(`ITRE's code and light tables run to ${hx(TL.tCodeEnd, 4)}, into the leaf sites at ${hx(SITE, 4)}`);
+  if (TL.tCodeEnd > W_ORIG) throw new Error(`ITRE's code and light tables run to ${hx(TL.tCodeEnd, 4)}, into the sway's canopy at ${hx(W_ORIG, 4)}`);
+  if (TL.wEnd > SRC) throw new Error(`the sway's code and tables run to ${hx(TL.wEnd, 4)}, into the picture at ${hx(SRC, 4)}`);
   if (TL.tailEnd > SRC_COL) throw new Error(`ITRE's note and light tables run to ${hx(TL.tailEnd, 4)}, into the colour data at ${hx(SRC_COL, 4)}`);
   if (scene.bm.length !== 8000) throw new Error('the note sits right after an 8000-byte bitmap');
   // INOT: the glyphs, then the screen's first NOTE_ROWS rows. It loads over the tree's display (DSP),
@@ -959,24 +928,19 @@ ${rows(note.screen.slice(0, NOTE_ROWS * 40))}
 }
 
 // THE WIND IS A GUST THAT TRAVELS (the user: "too much movement -- half as much at half the speed",
-// and "I like your wind spatial idea"). A gust is a window GUSTW x GUSTH cells that drifts across the
-// canopy from one side to the other (random side, height and speed: 3-7 s to cross); leaves turn
-// only inside it, at most GRATE/256 turns a frame, so neighbouring leaves stir together and then
-// settle. Between gusts, 1.5-2.5 s of CALM with only the odd lone turn anywhere (one in 16 frames).
-// (Calm was 2-4 s and lone turns one in 32 until the user's "a little more wind"; then 1.5-2.5 s and
-// GRATE 171 in a 4x3 window until 2026-11-10: now 1-2 s, 1.5 turns a frame, 5x4 -- see buildEnding.)
-// A turn picks a random site and keeps it only if it lies inside the gust -- up to 6 tries a frame.
-const leafCode = (fld, GRATE, GUSTW, GUSTH, CALM, GATEF) => `
+// and "I like your wind spatial idea"). A gust is a band that drifts across the tree from one side to
+// the other (random side and speed: 3-7 s to cross); between gusts, CALM..CALM+63 frames of calm.
+// What it moves is the canopy (end-warp.mjs: wTick reads gact, gdir and gxhi for its bell and lean),
+// and the wind's sound (soundCode: gact, gspd). Until 2026-11-30 it turned leaf squares inside a
+// window round it; the window's height is gone with them (the sway's bell is across only, as the JS's).
+// (Gusts that start and die anywhere along the tree, fading in and out, were tried on 2026-11-30 and
+// set aside: the user preferred these, that cross the whole tree.)
+const gustCode = (CALM, GATEF) => `
         inc fcount
         lda gact
         bne gmove
-        lda fcount          ; ---- CALM: the odd lone turn, anywhere ----
-        and #$0f
-        bne gc1
-        jsr pick
-        jsr turn
 gc1:    lda ddone           ; NO GUST WHILE THE PICTURE DISSOLVES IN (the user, 2026-11-16): a gust
-        beq gcw             ;   turning many leaves in the dissolve's full-speed end ran the frame over
+        beq gcw             ;   moving leaves in the dissolve's full-speed end ran the frame over
         lda mdlo            ;   (endcheck counted 2-8 frames lost on NTSC, 0-16 on PAL). And none
         cmp #${(GATEF + 1) & 255}            ;   until the clock after the tree has GATEF ticks left,
         lda mdhi            ;   gustS after it (2026-11-19): clock - (GATEF+1), carry set = still more
@@ -985,15 +949,9 @@ gc1:    lda ddone           ; NO GUST WHILE THE PICTURE DISSOLVES IN (the user, 
         dec gcalm
         beq gnew
 gcw:    jmp sdone
-gnew:   jsr rnd             ; ---- a new GUST: which way, how high, how fast ----
+gnew:   jsr rnd             ; ---- a new GUST: which way, how fast ----
         and #$01
         sta gdir
-gyR:    jsr rnd             ; rows 2..13, the canopy, EVENLY: 0..11 by rejection. It was "and #$0b",
-        and #$0f            ;   a mask, not a range -- 0-3 and 8-11, so no gust ever centred on rows
-        cmp #$0c            ;   6-9 (2026-11-13 audit)
-        bcs gyR
-        adc #$02            ; (C clear: the bcs fell through)
-        sta gy
         jsr rnd
         and #$1f
         clc
@@ -1029,43 +987,7 @@ gm2:    lda gxhi
         cmp #$0a
         bcc gend
         cmp #$3f
-        bcs gend
-        lda gacc            ; GRATE/256 turns a frame: the whole part every frame, and one more
-        clc                 ;   whenever the fraction carries
-        adc #${GRATE & 255}
-        sta gacc
-        lda #${GRATE >> 8}
-        adc #$00
-        beq sdone
-        sta gturns
-gturn:  lda #$06            ; up to 6 tries for a site inside the gust
-        sta cnt2
-gtry:   jsr pick
-${fld('sx')}
-        sec
-        sbc gxhi
-        bpl gax
-        eor #$ff
-        clc
-        adc #$01
-gax:    cmp #${GUSTW + 1}
-        bcs gno
-${fld('sy')}
-        sec
-        sbc gy
-        bpl gay
-        eor #$ff
-        clc
-        adc #$01
-gay:    cmp #${GUSTH + 1}
-        bcs gno
-        jsr turn
-        jmp gnext
-gno:    dec cnt2
-        bne gtry
-gnext:  dec gturns
-        bne gturn
-        jmp sdone
+        bcc sdone
 gend:   lda #$00            ; the gust has gone: CALM for CALM..CALM+63 frames (1-2 s at 60; it
         sta gact            ;   was 90-153 before 2026-11-10's "the tree could move more")
         jsr rnd
@@ -1074,7 +996,7 @@ gend:   lda #$00            ; the gust has gone: CALM for CALM..CALM+63 frames (
         clc
         adc #${CALM}
         sta gcalm
-sdone:`;
+sdone:  jsr wTick           ; the sway's clocks and strengths (end-warp.mjs)`;
 
 // THE GENERATIVE FLUTE (ENDTUNE=gen; the music is described in end-tunes.mjs). Its CODE lives in IEND
 // after REBOOT, its TABLES in the quote charset's unused tail (the quote has 180 of 256 glyphs; codes
@@ -1598,7 +1520,7 @@ grn1:   lda grl
 // gust; here the swell is driven by the leaves' own gust (gact, gspd), so it is heard as the gust
 // crosses the tree. In a gust the cutoff climbs one unit every 3 frames toward a peak set by the
 // gust's speed (gspd $18-$37 -> $2c-$5a: a faster gust is a brighter one); in calm it sinks one unit
-// every 6 frames to the floor ($10, as level 4's). Resonance follows the cutoff, 8 at the floor to F
+// every 6 frames to the floor ($10, as level 4's) -- all of them + WINDLIFT under HEAVYSID. Resonance follows the cutoff, 8 at the floor to F
 // by $48 -- one variable, so the two can never drift apart.
 //
 // THE TUNE, in the distance: the user's flute, as the trace of their GoatTracker instrument plays it
@@ -1625,10 +1547,10 @@ wgo:    dec wtk
         lsr
         clc
         adc gspd
-        adc #$08
+        adc #${hx(0x08 + WLIFT)}            ; (+WINDLIFT)
         jmp wg2
 wcl:    ldx #$06            ; calm: down every 6 frames, to the floor
-        lda #$10
+        lda #${hx(WFLOOR)}
 wg2:    stx wtk
         cmp wcut
         beq wset
@@ -1639,7 +1561,7 @@ wdn:    dec wcut
 wset:   lda wcut
         sta $d416
         sec
-        sbc #$10
+        sbc #${hx(WFLOOR)}            ; the resonance from the cutoff's height over the floor
         lsr
         lsr
         lsr
@@ -1895,117 +1817,3 @@ edur:
 ${rows([...ev.map(e => e[1]), 0])}`}`;
 
 
-// TURN the site in idxlo/idxhi: read its ring's pixels out of SRC, write them back moved round the
-// ring, then show the result (sync3). The ring is the site's pixel positions, row*4 + pixel, in
-// clockwise order; a turn moves every pixel 1 or 3 places (ring of 4) or 2 or 6 (ring of 8) round it.
-// WHY THIS CANNOT WEAR THE PICTURE OUT: see tools/endscene.mjs -- every square is leaf pixels inside
-// one character cell, so each cell keeps exactly the pixels it started with.
-const turnCode = (fld, RINGS) => `
-turn:
-${fld('alo')}
-        sta tgt
-${fld('ahi')}
-        sta tgt+1
-${fld('len')}
-        sta tlen
-        lda idxlo           ; rptr = RINGS + site*8
-        asl
-        asl
-        asl
-        sta rptr
-        lda idxlo
-        lsr
-        lsr
-        lsr
-        lsr
-        lsr
-        sta tmp
-        lda idxhi
-        asl
-        asl
-        asl
-        ora tmp
-        clc
-        adc #>${'$' + RINGS.toString(16)}
-        sta rptr+1
-        ldx #$00            ; READ: tbuf[i] = the pixel at ring position i
-trd:    txa
-        tay
-        lda (rptr),y
-        sta trp
-        lsr
-        lsr
-        tay                 ; its row
-        lda (tgt),y
-        sta tv
-        lda trp
-        and #$03
-        tay                 ; its pixel: shift right 2*(3-pixel)
-        lda tv
-tsh:    cpy #$03
-        beq tshd
-        lsr
-        lsr
-        iny
-        jmp tsh
-tshd:   and #$03
-        sta tbuf,x
-        inx
-        cpx tlen
-        bne trd
-        jsr rnd             ; how far round: 1 or 3 places in a ring of 4, 2 or 6 in a ring of 8
-        and #$01
-        tay
-        lda tlen
-        cmp #$08
-        beq t8
-        lda m4,y
-        jmp tm0
-t8:     lda m8,y
-tm0:    sta tm
-        ldx #$00            ; WRITE: position j gets tbuf[(j + m) mod len]
-twr:    txa
-        clc
-        adc tm
-        cmp tlen
-        bcc twr1
-        sec
-        sbc tlen
-twr1:   tay
-        lda tbuf,y
-        sta tv
-        txa
-        tay
-        lda (rptr),y
-        sta trp
-        and #$03
-        tay                 ; shift left 2*(3-pixel)
-        lda tv
-tsl:    cpy #$03
-        beq tsld
-        asl
-        asl
-        iny
-        jmp tsl
-tsld:   sta tv
-        lda trp
-        and #$03
-        tay
-        lda clrm,y
-        sta tm2
-        lda trp
-        lsr
-        lsr
-        tay
-        lda (tgt),y
-        and tm2
-        ora tv
-        sta (tgt),y
-        inx
-        cpx tlen
-        bne twr
-        jmp sync3           ; ...and show it, as far as the dissolve has come
-m4:     !byte 1,3
-m8:     !byte 2,6
-clrm:   !byte $3f,$cf,$f3,$fc
-tbuf:   !fill 8,0`;

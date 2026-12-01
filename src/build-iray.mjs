@@ -30466,13 +30466,16 @@ try {
     flute: HAS_FLUTE ? r.labels.fluteGot : null,   // the ending plays its tune only if the flute was taken
     // the ending's sound and wind (2026-11-10): ENDTUNE = gen (the generative flute, default) or a fixed tune's name in src/end-tunes.mjs, ENDTUNE_S =
     // seconds after the tree is whole (the dissolve done) before it plays, ENDGUST_S the same for the first gust, ENDBREATH = the breath's noise pitch (hex high byte, 0 =
-    // none) and ENDBRSUS its sustain; ENDGRATE = leaf turns a frame in a gust (256ths), ENDGUST = the
-    // gust window's half-width,half-height (cells), ENDCALM = the shortest calm (frames); ENDRAMP =
+    // none) and ENDBRSUS its sustain; ENDWARP = the canopy's sway at a gust's centre, in pixels (src/end-warp.mjs:
+    // 1.3, the user's "less dramatic" of the mock-ups' 2.0), ENDCALM = the shortest calm (frames); ENDRAMP =
     // frames at the base pace,pixels a frame at the end,pixels a frame more each frame
     tune: (t => t === 'gen' ? t : parseTune(t))(process.env.ENDTUNE ?? 'gen'), tuneS: +(process.env.ENDTUNE_S ?? 8),   // the user, 2026-11-19: gusts 5 s after the tree, the flute 3 s after them
     gustS: +(process.env.ENDGUST_S ?? 5),
     breath: parseInt(process.env.ENDBREATH ?? '38', 16), brSus: +(process.env.ENDBRSUS ?? 1),
-    grate: +(process.env.ENDGRATE ?? 384), gust: (process.env.ENDGUST ?? '5,4').split(',').map(Number),
+    // the sway's leaves: the same canopy test tools/endscene.mjs used for the old turning squares
+    canopy: { labels: JSON.parse(readFileSync('./art/tree/regions.json', 'utf8')).labels,
+              nb: JSON.parse(readFileSync('./art/tree/nobrown.json', 'utf8')).mask },
+    warp: { amp: +(process.env.ENDWARP ?? 1.3), bell: +(process.env.ENDBELL ?? 11) },   // ENDBELL: the gust's width (C64 px; end-warp.mjs)
     calm: +(process.env.ENDCALM ?? 60),
     // ENDGENNOW=1 (a TEST): the generative flute skips the user's two opening phrases; ENDGAP=base,mult:
     // its long silences are base + mult * 0..255 frames (default 300,4: 5-22 s)
