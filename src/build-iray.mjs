@@ -2937,6 +2937,30 @@ const dvKey = (col, bit) => `        ldx #$${col.toString(16)}
         jsr dvK
         and #$${bit.toString(16).padStart(2, '0')}`;
 const DVK_PAD = 1;                               // 83 - 82: see above
+// ---- CREEP: SHIFT (or SHIFT LOCK) halves the player's speed (the user, 2026-11-30) ----
+// No play purpose, and none is wanted: "I would use it to get smoother footage and people can use it
+// if they want to creep around". Slowing a clip in an editor repeats frames; creeping keeps the frame
+// rate and halves each frame's step, which is what reads as smooth. SHIFT LOCK latches the same
+// matrix line (column $fd, bit 7), so it films hands-free. It cannot be abused: the angels keep their
+// speed, so creeping only makes them relatively faster -- so much faster that the game cannot be won
+// creeping (level 1's second loop: the angel always blocks you). So it is DELIBERATELY UNDOCUMENTED,
+// a hidden demo feature like the Mac's shift-minimize slow-motion genie (the user, 2026-11-30): keep
+// it out of the controls text, where it would read as a "hard mode" that cannot be beaten.
+// Spliced in right after a read of column $fd (A = its lines), BEFORE the first move and before the
+// turn, so both see the halved values. Halving dtm/dtt (elapsed ticks x the run multipliers, tdDn)
+// rather than the step keeps it frame-rate independent like everything else. Turning halves exactly
+// (dtt = 2 dtv); movement drops half a unit on an odd dtv (3 dtv / 2), at most ~5% slow -- unseen.
+// Neither can reach 0: dtv >= 1, so dtm >= 3 and dtt >= 2 before the halving (moveApply loops dtm times).
+// Leaves A alone: the caller goes on to test its own key bit.
+const CREEP = `        bmi rkRun               ; SHIFT up: full speed
+        lsr dtm                 ; SHIFT held: CREEP, half speed (see CREEP)
+        lsr dtt
+rkRun:`;
+// Its size, taken out of anAdj's layout pad so the pinned hot loops stay put. Only builds that HAVE
+// readKeys (not the auto-movers or the rig) grow by it, so only they give the pad back.
+const CREEP_BYTES = 8;                           // bmi 2 + lsr abs 3 + lsr abs 3
+// entry's wait for the frame's end after DEN goes off (enDen): in EVERY build, so every build's pad gives it back
+const ENDEN_BYTES = 7;                           // lda abs 3 + cmp # 2 + bne 2
 // dvK: X = the $dc00 column; A = that column's $dc01 lines, with the stick's forced high (joyEor).
 const DVK_CODE = `        * = $bd00               ; @FLOAT (see compact.mjs): DVORAK's key read, outside the stream
 dvK:    stx $dc00
@@ -4178,6 +4202,9 @@ const SILV_BLUE = parseInt(process.env.SILVBOLT ?? '0e', 16);
 // One cell per SVSLIDE 60ths. The player runs 12/256 a tick, so 43 is 50% of their speed -- the
 // user, 2026-10-13, "at least for testing ... I can't get a good look at it in the distance". It
 // was 27 (79%, for the first ask of "something like 80%").
+// 50% is also exactly CREEP's speed (SHIFT, see CREEP): creeping, you move in step with a sentry,
+// which makes level 9's sentries easier to slip past -- a hidden edge the user likes (2026-11-30:
+// "this is fine. i like it"). Retuning SVSLIDE loses that match.
 const SVSLIDE = +(process.env.SVSLIDE ?? 43);
 // The HIT: touching a sentry is an octagon of "radius" SVHITR cells between its true position and
 // yours. 0.45: a sentry rides the middle of a one-cell lane, and you can stand COLL_R (0.10) from
@@ -13870,7 +13897,8 @@ tdCl:   lda dtv
 tdDn:   ; ---- THE PLAYER ALWAYS RUNS (2026-10-09) ----
         ; 3 cells/s and 127 deg/s. There used to be a walk at 0.94 and 63 with SHIFT to run, but
         ; the walk was barely twice an angel's 0.5 cells/s and nothing in the game rewarded it, so
-        ; the run is now simply the speed. Done HERE, not in readKeys, so the benchmark movers
+        ; the run is now simply the speed. (SHIFT is back, the other way round, as CREEP in readKeys:
+        ; half speed for smooth footage and for creeping about, never needed to play.) Done HERE, not in readKeys, so the benchmark movers
         ; (WALK, STRAFE, SPIN...) move at the speed a player does -- the reason tickDelta lives
         ; in the main loop at all. Movement and turning get their own multipliers so running
         ; does not spin the world faster than it moves through it; scaling elapsed TIME rather
@@ -13906,6 +13934,18 @@ readKeys:
         eor #$ff
         sta joyEor
 ${DVORAK ? `        ; DVORAK: each key read on its own (no two share a column the way E/S and D/F do)
+        ; E's column comes first: it is also SHIFT's, and CREEP must halve the speed before any move.
+        ; (Back before forward: with both held they cancel either way.)
+        ldx #$fd
+        jsr dvK
+${CREEP}
+        and #$40
+        beq rkBack              ; E (where QWERTY has D)
+        lda joyv
+        and #$02
+        bne rkNotD              ; joystick-1 down also moves back
+rkBack: jsr moveBack
+rkNotD:
 ${dvKey(0xdf, 0x10)}
         beq rkFwd               ; '.' held (Dvorak's letter where QWERTY has E)
         lda joyv
@@ -13917,20 +13957,14 @@ ${dvKey(0xef, 0x40)}
         bne rkNotS              ; O (where QWERTY has S)
         jsr strafeL
 rkNotS:
-${dvKey(0xfd, 0x40)}
-        beq rkBack              ; E (where QWERTY has D)
-        lda joyv
-        and #$02
-        bne rkNotD              ; joystick-1 down also moves back
-rkBack: jsr moveBack
-rkNotD:
 ${dvKey(0xf7, 0x40)}
         bne rkNotF              ; U (where QWERTY has F)
         jsr strafeR` : `        lda #$fd
         sta $dc00
         lda $dc01
         ora joyEor
-        sta rowv                ; E and S live in this row -- read it once
+        sta rowv                ; E and S live in this row -- read it once, and SHIFT
+${CREEP}
         and #$40
         beq rkFwd               ; E held
         lda joyv
@@ -20797,6 +20831,11 @@ aaYes:  sec
         rts
 aaNo:   clc
         rts
+        !fill ${30 - ENDEN_BYTES - (!AUTOMOVE && !TESTRIG ? CREEP_BYTES : 0)}, $ea           ; LAYOUT PAD, never run: the 30 bytes the corner-cell test took. anAdj is
+                                ;   engine code before the pinned hot loops, so keeping its size keeps
+                                ;   every later byte where it was and the timing suite's results stand.
+                                ;   Less CREEP_BYTES where readKeys exists: CREEP spent them; less
+                                ;   ENDEN_BYTES everywhere: entry's wait for the frame's end (enDen)
 ` : ''}
 ; ---- anTry: is the step in amTX/amTY legal? C set and amCell/amX/amY filled if so ----
 ; Only ever after anPath (angPick), which has already refused a zero step, a taken cell (blkT) and
