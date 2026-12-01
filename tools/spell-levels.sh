@@ -1,7 +1,7 @@
 #!/bin/zsh
 # spell-levels.sh -- music/spell-level-5/6/7.sng: each level's song is two rounds of Spell (song-glide.mjs
 # songs on the aligned grid) joined by song-rounds.mjs, then packed by song-pack.mjs. Run from the repo root;
-# the rounds go to $TMPDIR.
+# the rounds go to $TMPDIR. HEAVYSID=1 writes the user's real-C64 tuning to music/heavysid/ instead (below).
 #   5: spell-aligned -> spell-robin           the theme plain, then the voices' waveforms start to walk
 #   6: spell-tri-hp  -> spell-aligned-arp-tri  soft triangles, then the arps and the beat arrive
 #   7: spell-lead-a  -> lead C, all pulse      the arps become a melody; round 2 a second line, brighter
@@ -43,27 +43,34 @@ L2="RSTEP=2 BEATLOOP=1 CLOOP=1"
 # SUSTAIN halved for less distortion (BASSSR=69 PADSR=59: 12 and 11 of 15 -> 6 and 5; the same bytes), and in
 # robin the narrow pulse widened 180 -> 400: under the lower cutoff a $180 pulse lost most of its level, a
 # dropout rather than a change of colour)
-# (2026-11-26, the user, on a REAL C64 with build/sidtune.d64 (tools/sid-tune.mjs): their 6581 cuts far more
-# top than VICE's reSID, so every filtered song's cutoff comes up by ear -- level 5 +$78: 60-80 -> d8-f8. The
-# other two below; level 2's is in music/deep-song-duck.sng itself (tools/song-cutoff.mjs), its source gone.)
-L5="CSWEEP=d8,f8,16 BASSSR=69 PADSR=59"
-# level 6 (2026-11-26, as above): +$40 on the cutoff of BOTH rounds, as the tuning disk played it (one offset
-# for the whole song: the high-pass round's 08-48 -> 48-88 too), and every voice's sustain 2 lower: the SRs
-# c9 / b9 -> a9 / 99 (sustain 12 / 11 -> 10 / 9)
-L6="BASSSR=a9 PADSR=99"
-# level 7 (2026-11-26, as above): +$58 by ear, 90-b0 -> e8-108, which the tuning disk held at $ff over the
-# top quarter of the sweep. A filter program cannot clamp -- past $ff its relative steps wrap to $00 -- and
-# the sweep's 16 moves of 2 need a 32-wide range, so de-fe: the same top, and no flat stretch on it
-L7="CSWEEP=de,fe,16"
+# THE TWO TUNINGS. The game is tuned for VICE's reSID, where nearly everyone plays (the user, 2026-11-27: "this
+# is tuned for reSID and sounds great"). HEAVYSID=1 writes the songs for the user's own C64 instead, into
+# music/heavysid/ for the build's HEAVYSID=1 disk: their 6581 cuts far more top than reSID, and they tuned these
+# by ear on it with build/sidtune.d64 (tools/sid-tune.mjs; 2026-11-26) -- every cutoff up (level 5 +$78, 6 +$40
+# on both rounds, the high-pass's too, as the tuning disk played it; 7 +$58) and level 6's sustain 2 lower on
+# every voice (SR c9/b9 -> a9/99). Level 7: +$58 would be 90-b0 -> e8-108, which the tuning disk held at $ff
+# over the sweep's top quarter; a filter program cannot clamp (past $ff its relative steps wrap to $00) and
+# the 16 moves of 2 need a 32-wide range, so de-fe: the same top.
+if [[ $HEAVYSID == 1 ]]; then
+  OUT=music/heavysid; mkdir -p $OUT
+  L5="CSWEEP=d8,f8,16 BASSSR=69 PADSR=59"
+  L6HP="FLO=48 FHI=88" L6LP="CSWEEP=d0,f0,16" L6="BASSSR=a9 PADSR=99"
+  L7="CSWEEP=de,fe,16"
+else
+  OUT=music
+  L5="CSWEEP=60,80,16 BASSSR=69 PADSR=59"
+  L6HP="FLO=08 FHI=48" L6LP="CSWEEP=90,b0,16" L6=""
+  L7="CSWEEP=90,b0,16"
+fi
 env ${=ALIGNED} ${=LP} ${=L2} CLOOPE=1 CLOOPL=1 ${=L5} CHORDS=$CA ${=G} $R/aligned2.sng >/dev/null
 env ${=ALIGNED} ${=LP} ${=L2} CLOOPE=1 CLOOPL=1 ${=L5} BEATCYCLE=7,11,13 ROBIN=1 BEATPW=800,400 CHORDS=$CA ${=G} $R/robin2.sng >/dev/null
-env ${=ALIGNED} WAVES=t,t,t FILT=1 FTYPE=hp FRES=0 FMASK=7 FLO=48 FHI=88 FSTEP=2 FCYCLE=8 CLOOP=1 ${=L6} CHORDS=$CA ${=G} $R/trihp2.sng >/dev/null
+env ${=ALIGNED} WAVES=t,t,t FILT=1 FTYPE=hp FRES=0 FMASK=7 ${=L6HP} FSTEP=2 FCYCLE=8 CLOOP=1 ${=L6} CHORDS=$CA ${=G} $R/trihp2.sng >/dev/null
 # (level 6's arp-tri round has no FADEIN: only a song's start plays it, and round 2 never starts the song)
-env ${=ALIGNED} ARPSAME=1 ARPT=15 ARPDIR=down ${=NZ} WAVES=p,p,t ${=LP} ${=L2} CSWEEP=d0,f0,16 ${=L6} CHORDS=$CARP ${=G} $R/arptri2.sng >/dev/null
+env ${=ALIGNED} ARPSAME=1 ARPT=15 ARPDIR=down ${=NZ} WAVES=p,p,t ${=LP} ${=L2} ${=L6LP} ${=L6} CHORDS=$CARP ${=G} $R/arptri2.sng >/dev/null
 env ${=ALIGNED} ${=NZ} WAVES=p,p,t ${=LP} ${=L2} ${=L7} FADEIN=0.4 CHORDS=$CA LEAD=$LEAD_A ${=G} $R/leada2.sng >/dev/null
 env ${=ALIGNED} ${=NZ} WAVES=p,p,p ${=LP} ${=L2} ${=L7} FADEIN=0.4 CHORDS=$CA LEAD=$LEAD_C ${=G} $R/leadc-pulse2.sng >/dev/null
 # then song-rounds.mjs joins each level's two, and song-pack.mjs stores what repeats once (a figure through
 # every chord, the rounds' shared programs and instruments) -- all three play exactly as packed
 for n a b in 5 aligned2 robin2 6 trihp2 arptri2 7 leada2 leadc-pulse2; do
   node tools/song-rounds.mjs $R/level-$n.sng $R/$a.sng $R/$b.sng 2>&1 | grep -v "^ *at \|^$\|Node.js"
-  node tools/song-pack.mjs $R/level-$n.sng music/spell-level-$n.sng; done
+  node tools/song-pack.mjs $R/level-$n.sng $OUT/spell-level-$n.sng; done

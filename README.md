@@ -110,10 +110,21 @@ are part of the project. The test tools in `tools/` also need
 ```sh
 node src/build-iray.mjs                               # the whole game, levels 1-10 -> lest-c64.d64 and lest-c64.crt
 D64=build/test.d64 node src/build-iray.mjs            # the same, to another disk
+DVORAK=1 node src/build-iray.mjs                      # -> alternates/lest-c64-dvorak.d64 and .crt
+HEAVYSID=1 node src/build-iray.mjs                    # -> alternates/lest-c64-heavysid.d64 and .crt
 ```
 
 Every disk is the whole game, starting at level 1. `D64` names the disk to write;
-without it, any build replaces `lest-c64.d64`. Each level and each removable wall
+without it, a build replaces `lest-c64.d64`, or its alternate in `alternates/`:
+
+- **`DVORAK=1`** reads the keys a Dvorak layout puts where QWERTY has E S D F
+  and , . -- for a keyboard that does Dvorak in its own firmware. (A Dvorak
+  layout set in the operating system needs nothing: the emulators read the
+  physical keys.) The online version plays it at `?dvorak`.
+- **`HEAVYSID=1`** opens every filter cutoff further, for a real C64 whose 6581
+  SID cuts more of the top than VICE's reSID, which the game is tuned for.
+
+The two combine (`alternates/lest-c64-dvorak-heavysid.d64`). Each level and each removable wall
 is built as its own sub-build first, so the engine can be laid out around all of
 them; the sub-builds run in parallel and are cached in `build/.cache/` under a hash
 of every input they read (src/, data/, art/, music/, krill/, the environment, node

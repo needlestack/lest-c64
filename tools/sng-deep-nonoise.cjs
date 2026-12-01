@@ -79,13 +79,15 @@ if (!['duck', 'gentle'].includes(MIX)) throw new Error(`MIX=${MIX}: duck or gent
 const insB = k => insAt + 25 * (k - 1);                 // instrument k's bytes in b (1-based)
 const setB = (a, from, to, what) => { if (b[a] !== from) throw new Error(`${what}: expected $${from.toString(16)}, found $${b[a].toString(16)}`); b[a] = to; };
 const wt = tabs[0];
-// CUTOFF=hex (signed; the duck's default +78, 2026-11-26): every ABSOLUTE cutoff in the filter table (the
-// "$00 xx" set-cutoff rows) moved by it. The user tuned it by ear on a REAL C64 (build/sidtune.d64,
-// tools/sid-tune.mjs): their 6581 cuts far more top than VICE's reSID, so the drone's $08-$5c is now
-// $80-$d4. The modulation rows are relative and carry the shift with them -- which is also the trap: a
+// CUTOFF=hex (signed): every ABSOLUTE cutoff in the filter table (the "$00 xx" set-cutoff rows) moved by
+// it. Default 0: the game is tuned for VICE's reSID (2026-11-27), the drone's $08-$5c. HEAVYSID=1 (MIX=duck)
+// is the user's own C64 -- +78, tuned by ear on it (build/sidtune.d64, tools/sid-tune.mjs; 2026-11-26), their
+// 6581 cutting far more top than reSID -- written to music/heavysid/ for the build's HEAVYSID=1 disk. The modulation rows are relative and carry the shift with them -- which is also the trap: a
 // sweep pushed past $ff WRAPS to $00 (the player adds in 8 bits; the tuning disk clamped). Hence the guard
 // on the set rows here, and the check: tools/sidtrace.mjs, every $d416 write old + CUTOFF.
-const CUTOFF = parseInt(process.env.CUTOFF ?? (MIX === 'duck' ? '+78' : '0'), 16);
+const HEAVY = process.env.HEAVYSID === '1';
+if (HEAVY && MIX !== 'duck') throw new Error('HEAVYSID=1: only the duck mix (level 2) has a real-C64 tuning');
+const CUTOFF = parseInt(process.env.CUTOFF ?? (HEAVY ? '+78' : '0'), 16);
 let cutRows = 0;
 for (let k = 0; k < ft.n; k++) {
   const L = ft.at + 1 + k, R = ft.at + 1 + ft.n + k;
@@ -149,6 +151,7 @@ const insStart = 4 + 97 + old.reduce((s, ol) => s + ol.length + 3, 0);
 out.push(...b.slice(insStart, ft.at), ...filt, ...b.slice(tabs[3].at, tabs[3].at + 1 + 2 * tabs[3].n));
 out.push(pats.length);
 for (const p of pats) out.push(p.length / 4, ...p);
-const OUT = MIX === 'duck' ? 'music/deep-song-duck.sng' : 'music/deep-song-nonoise.sng';
+const OUT = MIX === 'duck' ? (HEAVY ? 'music/heavysid/deep-song-duck.sng' : 'music/deep-song-duck.sng') : 'music/deep-song-nonoise.sng';
+fs.mkdirSync(require('path').dirname(OUT), { recursive: true });
 fs.writeFileSync(OUT, Buffer.from(out));
 console.log(`${OUT} (${MIX}): ${out.length} bytes; pass one ${nv1.length} patterns, then 24; held note $${last.toString(16)} (instrument ${lastIns}); ${routed} filter routings now voices 1-2`);

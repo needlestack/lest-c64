@@ -299,7 +299,19 @@ for (const k of ['CHAIN', 'BOOTLVL', 'LAB', 'WIP']) if (process.env[k] !== undef
 // game plays slightly better on NTSC. PAL=1 no longer changes the build; the tools still read it to run
 // VICE as a PAL machine. (It was a separate PAL build, lest-c64-pal.d64, from 2026-10-23 to 2026-11-15.)
 const CLOCK = 1022727;                           // the SID's clock, Hz (NTSC's: see above)
-const D64OUT = process.env.D64 ?? 'lest-c64.d64';
+// HEAVYSID=1 (2026-11-27): the user's own disk, for their own C64. The game is tuned for VICE's reSID, where
+// nearly everyone plays ("this is tuned for reSID and sounds great"); the user's 6581 cuts far more top, so
+// this build lifts every filter cutoff -- the engine's sounds by FCLIFT (below), the songs from their
+// music/heavysid/ tunings (tools/spell-levels.sh, sng-deep-nonoise.cjs, song-organ-atmos.mjs, song-hub.mjs,
+// each with HEAVYSID=1), the ending's wind by WINDLIFT -- and takes level 6's sustain 2 lower, all by ear on
+// that machine. It writes alternates/lest-c64-heavysid.d64/.crt, never the main game's files.
+const HEAVYSID = process.env.HEAVYSID === '1';
+// THE ALTERNATE BUILDS go to alternates/ (2026-12-01, the user: "move dvorak and heavysid into a
+// subfolder"), out of the way of the game itself: DVORAK=1 (DVORAK, below) and HEAVYSID=1, either or
+// both, are named for what they change. D64= still overrides, as every test build uses it.
+const ALT = [process.env.DVORAK === '1' && 'dvorak', HEAVYSID && 'heavysid'].filter(Boolean);
+const D64OUT = process.env.D64 ?? (ALT.length ? `alternates/lest-c64-${ALT.join('-')}.d64` : 'lest-c64.d64');
+if (D64OUT.includes('/')) mkdirSync(D64OUT.slice(0, D64OUT.lastIndexOf('/')), { recursive: true });
 const LVL = +(process.env.LVL ?? 1);
 if (!LEVEL_IDS.includes(LVL)) throw new Error(`LVL=${LVL}: the game has levels ${LEVEL_IDS[0]} to ${LEVEL_IDS[LEVEL_IDS.length - 1]}`);
 // L10OPEN="x,y;x,y" (a TEST): those cells open in the map from the start, and the corner exit counts
@@ -381,8 +393,27 @@ if (!(FS_L9.zap.sus >= 0 && FS_L9.zap.sus <= 15 && FS_L9.zap.hold[0] >= 1 && FS_
 // unfiltered) and the snaps leave the filter alone -- the SID has one filter, and a snap retuning it
 // every lit tick put clicks and a changing tone over the wall going down (the user, 2026-11-10: "the
 // wall fall sounds different here?"). $50 is a guess, not a match: level 1 never filters its effects
-// and levels 2-7 do whatever their songs do. FSFXR = its resonance (0-15).
-const FS_FXC = +(process.env.FSFXC ?? 0x50), FS_FXR = +(process.env.FSFXR ?? 4);
+// and levels 2-7 do whatever their songs do. FSFXR = its resonance (0-15). $50 + FCLIFT by default.
+// FCLIFT (hex; 0, or 68 under HEAVYSID): every ENGINE sound's filter cutoff raised by this much -- the
+// deaths' glide and boom, the shock scream, level 8-9's snaps and their effects' filter, level 10's wind
+// and track (the user, 2026-11-27, playing on their own C64 with the volume up: "lift the filter about
+// $58-$78 across the board"). Their chip's 6581 filter sits darker than reSID's, most of all low in the
+// register; $68 is the middle of the range they asked for -- FCLIFT=58 / 78 for its ends.
+// It lifts the DEFAULTS only: a knob given by hand (DSGC0, AIRLO, FSFXC ...) is the value you hear.
+// Level 1's drone too (11-27: "please lift all the wind sounds and the proximity drone"). The other
+// winds are lifted by the same amount where they are made: level 4's in its song (song-hub.mjs LIFT)
+// and the ending's (ending-src.mjs WINDLIFT).
+const FC_LIFT = parseInt(process.env.FCLIFT ?? (HEAVYSID ? '68' : '0'), 16);
+if (!(FC_LIFT >= 0 && FC_LIFT <= 0x80)) throw new Error(`FCLIFT=${process.env.FCLIFT}: 00..80 (hex)`);
+const fcUp = c => Math.min(0xff, c + FC_LIFT);   // the register stops at $ff: a lifted top clamps there
+// A RANDOM cutoff, lifted: lo + (random & mask), the mask the widest of its old width's 2^k-1 that keeps
+// lo + mask inside the register. The top cannot rise past $ff, so the lifted range is narrower (the
+// snaps' 128 values become 64 at $68), and the draws stay the same -- no extra calls on a random
+// generator that also times the flicker and inks.
+const fcMask = (lo, w) => { let m = w; while (lo + m > 0xff) m >>= 1; return m; };
+const SNAP_CL = fcUp(0x50), SNAP_CM = fcMask(SNAP_CL, 0x7f);   // fsSnap: was $50 + (r & $7f)
+const SCR_CL = FC_LIFT, SCR_CM = fcMask(SCR_CL, 0xff);         // the shock scream: was r, all of $00-$ff
+const FS_FXC = process.env.FSFXC ? +process.env.FSFXC : fcUp(0x50), FS_FXR = +(process.env.FSFXR ?? 4);
 if (!(FS_FXC >= 0 && FS_FXC <= 255 && FS_FXR >= 0 && FS_FXR <= 15)) throw new Error('FSFXC 0..255, FSFXR 0..15');
 if (!(FLK_GAP.min >= 1 && [2, 4, 8, 16, 32, 64, 128].includes(FLK_GAP.span) && FLK_GAP.min + FLK_GAP.span <= 256))
   throw new Error(`FLKGAP=${FLK_GAP.min},${FLK_GAP.span}: min >= 1, span a power of two <= 128 (it is an AND mask), min+span <= 256`);
@@ -4904,7 +4935,14 @@ const BM_F1 = BM_NT[0] * 8;
 // AIRRATE ticks (~10 s a sweep); voice 2 the HUM, a triangle at A#1 (~58 Hz), sustain 4 -- both the
 // hub's settings (song-hub). From the level's start until you first see the angel, when the SID goes
 // over to the effects and the track (bsSidT) under the first Dun.
-const AIR_LO = parseInt(process.env.AIRLO ?? '20', 16), AIR_RATE = +(process.env.AIRRATE ?? 12);
+// AIRLO is $20 + FCLIFT by default (level 4's own wind, its song, by the same: song-hub.mjs LIFT).
+const AIR_LO = process.env.AIRLO ? parseInt(process.env.AIRLO, 16) : fcUp(0x20), AIR_RATE = +(process.env.AIRRATE ?? 12);
+if (AIR_LO + 63 > 0xff) throw new Error(`AIRLO=$${AIR_LO.toString(16)}: the wind wanders to AIRLO+63, past $ff`);
+// BMCF: the track's cutoff at the top of its swing, where it starts; the swing closes it by 72 (bmDCT:
+// 3 a tick for 24 ticks) and opens it again. The user's spec was "30% to 0%", $48 -> $00; +FCLIFT
+// keeps the 72 and moves the swing up the register.
+const BM_CF = process.env.BMCF ? parseInt(process.env.BMCF, 16) : fcUp(0x48);
+if (!(BM_CF >= 72 && BM_CF <= 0xff)) throw new Error(`BMCF=$${BM_CF.toString(16)}: $48..$ff (the swing closes it by 72)`);
 const AIR_W = Math.round(BM_F(71)), AIR_H = Math.round(BM_F(34));   // B4, A#1
 // THE DUN (the user, 2026-11-12): "we lose the note slide for the drone and instead when it switches
 // there's a three note chord -- the drone continues but the other two voices do a brief 'Dun!' in a
@@ -9477,8 +9515,9 @@ const MUS_PITCH = 440 * 985248 / CLOCK;     // 423.87 on NTSC, 440 on PAL: see t
 // keyed off before its peak). The siciliano itself is music/organ.sng, the keys build-up before it
 // music/keys-build3.sng
 // levels 5-7 (2026-10-31): Spell as theme and variations, two rounds each (tools/spell-levels.sh)
-const MUS_LVSNG = { 2: 'music/deep-song-duck.sng', 3: 'music/organ-atmos.sng', 4: 'music/hub.sng',
-  5: 'music/spell-level-5.sng', 6: 'music/spell-level-6.sng', 7: 'music/spell-level-7.sng' };
+const MUS_LVSNG = Object.fromEntries(Object.entries({ 2: 'deep-song-duck.sng', 3: 'organ-atmos.sng', 4: 'hub.sng',
+  5: 'spell-level-5.sng', 6: 'spell-level-6.sng', 7: 'spell-level-7.sng' })
+  .map(([n, f]) => [n, (HEAVYSID ? 'music/heavysid/' : 'music/') + f]));   // HEAVYSID: the real-C64 tunings
 const MUS_SNG = n => !MUSIC_LV.includes(n) ? 'music/empty.sng'
   : process.env[`MUSICSNG${n}`] ?? MUS_LVSNG[n] ?? process.env.MUSICSNG ?? 'music/deep-song.sng';
 // Filled by musBuild once every level's module size is known (the level code is cut from the
@@ -9645,13 +9684,13 @@ const dsPlans = DIE_ARRS.map(T => DSG_FROM.map((h, i) => {
 }));
 const le32 = v => [0, 8, 16, 24].map(b => `$${((v < 0 ? v + 2 ** 32 : v) / 2 ** b & 255).toString(16).padStart(2, '0')}`).join(',');
 const DSG_RES = +(process.env.DSGRES ?? 0xc);               // the filter's resonance under the cluster
-const DSG_C0 = +(process.env.DSGC0 ?? 0x18), DSG_C1 = +(process.env.DSGC1 ?? 0x40);   // cutoff opens, 1 every 4 60ths
+const DSG_C0 = +(process.env.DSGC0 ?? fcUp(0x18)), DSG_C1 = +(process.env.DSGC1 ?? fcUp(0x40));   // cutoff opens, 1 every 4 60ths (+FCLIFT)
 if (DSG_FROM.length !== 3 || DSG_TO.length !== 3) throw new Error('DSGFROM/DSGTO: three voices each');
 if (DSG_C1 <= DSG_C0) throw new Error('DSGC1: the cutoff opens, so it ends above where it starts');
 const DSG_AD = +(process.env.DSGAD ?? 0x08), DSG_SR = +(process.env.DSGSR ?? 0xa9);
 const DSB_HZ = +(process.env.DSBHZ ?? 70), DSB_HZ2 = +(process.env.DSBHZ2 ?? 47);   // the two noises
 const DSB_AD = +(process.env.DSBAD ?? 0x0b);                // no attack, ~1.5 s decay, no sustain
-const DSB_C0 = +(process.env.DSBC0 ?? 0x40), DSB_C1 = +(process.env.DSBC1 ?? 0x08);   // the cutoff closes, 1 a 60th
+const DSB_C0 = +(process.env.DSBC0 ?? fcUp(0x40)), DSB_C1 = +(process.env.DSBC1 ?? fcUp(0x08));   // the cutoff closes, 1 a 60th (+FCLIFT)
 const DSK_HI = +(process.env.DSKHI ?? 80), DSK_LO = +(process.env.DSKLO ?? 24), DSK_N = +(process.env.DSKN ?? 8);
 const DSK_AD = +(process.env.DSKAD ?? 0x0a);
 const DSK_STEP = Math.round((sidFn(DSK_HI) - sidFn(DSK_LO)) / DSK_N);
@@ -9667,9 +9706,10 @@ const SFX_OFF = {};
 // rides above it to make the beat. The old drone's LOUDNESS was the master volume, and every $d418
 // write is a bump on a 6581 -- so here the nearness is the FILTER: the drone's voices (and, with DRFX3,
 // the effects on voice 3) go through a low-pass that opens as the angel closes. The volume is written once, at drIn.
-const DR = { near: 36, fall: 3, far: 2, step: 1, dmax: 8, vfall: 4, fcNear: +(process.env.DRFCNEAR ?? 0x10), fcFar: +(process.env.DRFCFAR ?? 0x00) };
+const DR = { near: 36, fall: 3, far: 2, step: 1, dmax: 8, vfall: 4, fcNear: +(process.env.DRFCNEAR ?? fcUp(0x10)), fcFar: +(process.env.DRFCFAR ?? fcUp(0x00)) };
 // (2026-10-16, the user: "more aggressively lowpass so the initial hum is more subdued", then "even
-// further", then the trial they kept: "I think I like fully filtered" -- $00 from 6 cells, $10 at 0)
+// further", then the trial they kept: "I think I like fully filtered" -- $00 from 6 cells, $10 at 0;
+// both + FCLIFT since 2026-11-27, the user on their own C64: "please lift ... the proximity drone")
 const drFn = hz => Math.round(hz * 16777216 / CLOCK);
 const drShape = d => d >= DR.dmax ? 0 : (Math.exp(-d / DR.fall) - Math.exp(-DR.dmax / DR.fall)) / (1 - Math.exp(-DR.dmax / DR.fall));
 // DRZERO: the distance (cells) at which the cutoff reaches fcFar, the same exponential shape squeezed
@@ -9858,9 +9898,9 @@ ${DIE ? `        lda dieSt               ; not over the death: it owns the SID (
 ${FS_FXC ? `        lda x8drFxA             ; an effect is playing: the filter is set for it (fsSfx)
         bne fsWv
 ` : ''}        lda fsR
-        and #$7f                ; the cutoff: the middle of its range, $50-$cf
-        clc
-        adc #$50
+        and #${hx(SNAP_CM)}                ; the cutoff: $50-$cf, the middle of its range, before FCLIFT;
+        clc                     ;   now ${hx(SNAP_CL)}-${hx(SNAP_CL + SNAP_CM)}
+        adc #${hx(SNAP_CL)}
         sta $d416
         jsr flkRnd
         and #$70                ; resonance 8-15 (the hub found low resonance reads as static),
@@ -10055,7 +10095,10 @@ ${o.snd ? `        jsr ${o.rnd}               ; a new scream for this frame: the
         ora #$10                ; ...the pulse's, a buzz from ~250 Hz to ~1.2 kHz...
         sta $d40f
         jsr ${o.rnd}
-        sta $d416               ; ...the cutoff ($d417, resonance full on voices 2 and 3: once, from SK_ScT)
+${SCR_CL ? `        and #${hx(SCR_CM)}                ; ...the cutoff, anywhere from FCLIFT up (${hx(SCR_CL)}-${hx(SCR_CL + SCR_CM)})
+        clc
+        adc #${hx(SCR_CL)}
+` : ''}        sta $d416               ; ...the cutoff ($d417, resonance full on voices 2 and 3: once, from SK_ScT)
         jsr ${o.rnd}
         and #$03
         tax
@@ -16813,11 +16856,11 @@ bmC2L:  !byte ${BM_CHF.map(c => hx(c[1] & 255)).join(',')}   ; ...and its upper
 bmC2H:  !byte ${BM_CHF.map(c => hx(c[1] >> 8)).join(',')}
 bmDPT:  !byte $fb,$05           ; a tick's change in the width (16ths of the register: $80 is 50%)...
 bmDCT:  !byte $fd,$03           ;   ...and in the cutoff: 24 ticks each way
-bmIT:   !byte 0,47,$80,$48,${BM_NT[0]},0,0,0,0,0,0,${hx(AIR_LO + 16)},${hx(AIR_LO + 16)},1   ; bmOn..bmDn (..amH) from cold
+bmIT:   !byte 0,47,$80,${hx(BM_CF)},${BM_NT[0]},0,0,0,0,0,0,${hx(AIR_LO + 16)},${hx(AIR_LO + 16)},1   ; bmOn..bmDn (..amH) from cold
 bmOn:   !byte 0                 ; 1 once you have seen the angel
 bmPh:   !byte 0                 ; ticks LEFT of the 800 ms swing (47 down to 0)
 bmPW:   !byte $80               ; the width, 16ths
-bmCf:   !byte $48               ; the cutoff
+bmCf:   !byte ${hx(BM_CF)}               ; the cutoff (BMCF)
 bmF8:   !byte 0                 ; the bass's pitch (8ths)
 bmT8:   !byte 0                 ; the step it is on, 0-7 (bmIT starts it ON step 0: the first sight is
                                 ;   the drone alone, F1, no Dun -- the user, 2026-11-12)

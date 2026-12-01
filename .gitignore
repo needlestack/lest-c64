@@ -21,9 +21,10 @@
 *.d64
 # ...except THE game, committed so a visitor can play it without building
 !/lest-c64.d64
-# ...and its Dvorak build (DVORAK=1 D64=lest-c64-dvorak.d64, which writes the .crt beside it), which
-# index.html serves at ?dvorak (and ?cart&dvorak)
-!/lest-c64-dvorak.d64
+# ...and THE ALTERNATE BUILDS in alternates/ (each writes its .crt beside it): DVORAK=1, which index.html
+# serves at ?dvorak (and ?cart&dvorak), and HEAVYSID=1, the game with every filter opened for a real
+# 6581 (see README, Building)
+!/alternates/*.d64
 
 # data/charset-plan.json is TRACKED. It looks derived and it is not: it is the k-medians fit over a
 # 2M-position scan of a shape-rich maze, canonical input to every build, and no level's map is an

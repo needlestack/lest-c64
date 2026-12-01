@@ -176,7 +176,7 @@
   // ?cart: THE CARTRIDGE (lest-c64.crt, EasyFlash) instead of the disk -- no drive to wait on, so no
   // load times; to become the default later. Combines with ?dvorak (the Dvorak build writes both).
   const CART = new URLSearchParams(location.search).has('cart');
-  EJS_gameUrl = `lest-c64${DVORAK ? '-dvorak' : ''}.${CART ? 'crt' : 'd64'}`;   // the committed games, beside this page
+  EJS_gameUrl = `${DVORAK ? 'alternates/lest-c64-dvorak' : 'lest-c64'}.${CART ? 'crt' : 'd64'}`;   // the committed games (the Dvorak one in alternates/)
   EJS_gameName = 'LEST';
   EJS_startOnLoaded = false;               // ONE click, on Play: it is the interaction the browser wants
   EJS_startButtonName = 'Play';            //   before it allows sound, so the game is heard from its

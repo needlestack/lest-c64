@@ -37,7 +37,10 @@
 import { writeFileSync, mkdirSync } from 'fs';
 import { dirname } from 'path';
 
-const OUT = process.argv[2] ?? 'music/hub.sng';
+// HEAVYSID=1: the user's own C64 (its 6581 cuts far more top than VICE's reSID, which the game is tuned for):
+// every cutoff lifted $68 (LIFT, below), into music/heavysid/ for the build's HEAVYSID=1 disk (2026-11-27)
+const HEAVY = process.env.HEAVYSID === '1';
+const OUT = process.argv[2] ?? (HEAVY ? 'music/heavysid/hub.sng' : 'music/hub.sng');
 const env = (k, d) => process.env[k] ?? d;
 const hexv = (k, d) => parseInt(env(k, d), 16);
 
@@ -319,6 +322,15 @@ b.push(1);
 ORDER.forEach((o, v) => b.push(o.length + 1, ...o, 0xff, RESTART[v]));
 b.push(INSTR.length);
 for (const i of INSTR) { b.push(i.ad, i.sr, i.wp, i.pp, i.fp, 0, 0, i.gt, i.fw); str(i.name, 16); }
+// LIFT (hex; 0, or 68 under HEAVYSID): every cutoff the filter programs SET raised by this much, after the
+// planning above (simFilter plans in the unlifted units; the sweeps are relative steps, so lifting the set
+// rows moves every sweep with them). LIFT=0 is the reSID song, byte for byte.
+const LIFT = hexv('LIFT', HEAVY ? '68' : '0');
+if (LIFT) { let sets = 0;
+  for (const row of T.filt) if (row[0] === 0x00) {
+    if (row[1] + LIFT > 0xff) throw new Error(`LIFT: a cutoff of $${row[1].toString(16)} leaves the register`);
+    row[1] += LIFT; sets++; }
+  if (!sets) throw new Error('LIFT: the filter programs set no cutoff'); }
 for (const t of ['wave', 'pulse', 'filt', 'speed']) b.push(T[t].length, ...T[t].map(r => r[0]), ...T[t].map(r => r[1]));
 b.push(P.length);
 for (const p of P) { b.push(p.length); for (const row of p) b.push(...row); }

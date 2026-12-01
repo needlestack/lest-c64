@@ -21,7 +21,10 @@
 import { writeFileSync, mkdirSync } from 'fs';
 import { dirname } from 'path';
 
-const OUT = process.argv[2] ?? 'music/organ-atmos.sng';
+// HEAVYSID=1: the user's own C64 (its 6581 cuts far more top than VICE's reSID, which the game is tuned for):
+// the breath lifted $68 to $a8-$d8, into music/heavysid/ for the build's HEAVYSID=1 disk (2026-11-27)
+const HEAVY = process.env.HEAVYSID === '1';
+const OUT = process.argv[2] ?? (HEAVY ? 'music/heavysid/organ-atmos.sng' : 'music/organ-atmos.sng');
 const env = (k, d) => process.env[k] ?? d;
 const hexv = (k, d) => parseInt(env(k, d), 16);
 const TEMPO_T = +env('TEMPOT', 12), ROW_S = TEMPO_T / 60;
@@ -54,7 +57,7 @@ const FRAG_MUTE = +env('FRAGMUTE', 0), FRAG_FILT = +env('FRAGFILT', 0);
 const FRAG_GATE = +env('FRAGGATE', 1.6);
 const ATTACK_S = [0.002, 0.008, 0.016, 0.024, 0.038, 0.056, 0.068, 0.08, 0.1, 0.25, 0.5, 0.8, 1, 3, 5, 8];
 // the breathing low-pass on voices 1-2: CUTLO..CUTHI in 2-unit steps every BREATH ticks, resonance FRES
-const CUTLO = hexv('CUTLO', '40'), CUTHI = hexv('CUTHI', '70'), BREATH = +env('BREATH', 24), FRES = hexv('FRES', '6');
+const CUTLO = hexv('CUTLO', HEAVY ? 'a8' : '40'), CUTHI = hexv('CUTHI', HEAVY ? 'd8' : '70'), BREATH = +env('BREATH', 24), FRES = hexv('FRES', '6');
 // the tremulant (as song-organ.mjs) on the fragments only; the held tones are still
 const TREMDELAY = hexv('TREMDELAY', '18'), TREMSPEED = +env('TREMSPEED', 3), TREMSHIFT = +env('TREMSHIFT', 5);
 
