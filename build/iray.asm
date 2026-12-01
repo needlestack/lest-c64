@@ -2987,7 +2987,7 @@ rkSL:
         jsr strafeL
         jmp rkJR
 rkTL:   lda dtt                 ; THE TURN, closed form (2026-11-15; it was dtt passes of a loop
-        asl                    ;   adding TURN_RATE, ~11 cycles each): TURN_RATE is 192 = 3 x 64,
+        asl                     ;   adding TURN_RATE, ~11 cycles each): TURN_RATE is 192 = 3 x 64,
         adc dtt                 ;   so dtt x 192 is (3 x dtt) << 6 -- 3 x dtt in one shift and add
         tay                     ;   (C clear: dtt <= DT_MAX), its top six bits the whole angle units
         lsr                     ;   and its low two the fraction's top two. Same angle, every frame.
