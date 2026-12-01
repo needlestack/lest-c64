@@ -11471,6 +11471,15 @@ ${ANYFLOORDK ? `        lda #$01                ; entry is the RESTART too, and 
                                 ; YSCROLL exposes while scrolling is hidden, and -- because the
                                 ; fall needs 24-row mode anyway -- the screen no longer changes
                                 ; size when you drop into a hole. There is no transition to pop.
+enDen:  lda $d012               ; ...and WAIT FOR THE FRAME'S END before touching anything visible.
+        cmp #$fb                ;   The VIC reads DEN once a frame, at line $30: written below it, this
+        bne enDen               ;   frame goes on showing what was there -- the boot's LEST, on a
+                                ;   cartridge -- while the MCM below and lvlBoot's inks repaint it:
+                                ;   a frame of purple and cyan blocks where the title was (the user,
+                                ;   2026-12-01: "glitch characters in purple as the LEST title
+                                ;   disappears"; the disk reaches entry at another raster phase and
+                                ;   missed it by luck). Line 251 is on both machines; IRQs are off.
+                                ;   7 bytes, from anAdj's layout pad (ENDEN_BYTES).
         lda #$18
         sta $d016               ; MCM: multicolor text -> 4 logical px per cell, 2 physical px each
         lda #${hx(SPLITLINE)}

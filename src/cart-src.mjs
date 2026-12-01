@@ -328,10 +328,46 @@ const coldSource = (ldLen, bodyLen) => `        * = $8000
         !word cold              ; the KERNAL's reset jumps here once it has seen CBM80
         !word $febc             ; warm start (an NMI while bank 0 is mapped): the KERNAL's own return
         !byte $c3,$c2,$cd,$38,$30   ; CBM80
-cold:   jsr $fda3               ; IOINIT
+cold:   lda #$0b                ; DISPLAY OFF AND BLACK, before anything else (2026-12-01). A reset (or a
+        sta $d011               ;   cart attached to a running VICE) leaves the VIC as it was -- the
+        lda #$00                ;   KERNAL's light blue, display on -- and RAMTAS below writes its test
+        sta $d020               ;   patterns through screen memory: a frame of coloured characters
+        sta $d021               ;   (the user: "a frame of colorful characters between the blank lt blue
+                                ;   and the quote"). On a real C64 the VIC powers up in any state at all.
+                                ;   (The port is $37 at reset, so I/O is mapped; the KERNAL's reset has
+                                ;   done nothing but find CBM80 before jumping here.)
+        jsr $fda3               ; IOINIT
         jsr $fd50               ; RAMTAS
         jsr $fd15               ; RESTOR
-        jsr $ff5b               ; CINT -- which also sets the PAL flag at $02a6
+        ; ---- CINT, WITHOUT ITS PICTURE (2026-12-01) ----
+        ; CINT ($ff5b) is $e5a0 (the VIC's registers from the ROM's table at $ecb9, DEN ON, light blue on
+        ; blue), then $e51b (the screen editor's state, and a clear of the screen that takes two frames),
+        ; then $ff5e (the PAL test -- line $137 reached? -- into $02a6, and the IRQ timer for it). Called
+        ; whole, it showed two frames of power-on RAM as characters before the quote: "a full-screen
+        ; character mess on the cart just before the quote comes up" (the user). So $e5a0's work is done
+        ; here with the display OFF and black, and the other two halves are called as they are. (The disk
+        ; never shows it: BASIC's start-up screen runs CINT long before the boot does anything.)
+        ; Every table byte is written -- sprites off, the raster compare at $137 for the PAL test -- except
+        ; three: $d011 is $8b, not $9b (bit 7 is that compare's 9th bit; DEN off), $d020/$d021 black.
+        lda #$03                ; $e5a0's own two: output to the screen, input from the keyboard
+        sta $9a
+        lda #$00
+        sta $99
+        ldx #$2f
+cvic:   lda $ecb8,x             ; the table into $cfff+X, X = $2f..1: $d02e down to $d000, as $e5a0 does
+        cpx #$12
+        bne cv1
+        lda #$8b                ; $d011
+cv1:    cpx #$21
+        bcc cv2
+        cpx #$23
+        bcs cv2
+        lda #$00                ; $d020, $d021
+cv2:    sta $cfff,x
+        dex
+        bne cvic
+        jsr $e51b               ; CINT's middle: the screen editor, and its clear (unseen now)
+        jsr $ff5e               ; CINT's end: the PAL flag at $02a6, and the KERNAL IRQ's timer
         sei
         lda #$0b                ; screen off and black, now: what IRUN does on disk
         sta $d011
