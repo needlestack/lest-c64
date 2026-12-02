@@ -7,6 +7,8 @@ A new 3D game for the Commodore 64
 
 ![Level 2: a corridor of walls with panel seams, and an orb on the floor](art/screenshot-level2.png)
 
+**▶ [Watch the trailer](https://youtu.be/kMK4kG7PcVM)** &nbsp;·&nbsp; **[Play it in your browser](https://needlestack.github.io/lest-c64/)**
+
 ## Where it started
 
 > Can an unmodified C64 run a first-person 3D game at full resolution
