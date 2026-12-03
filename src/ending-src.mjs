@@ -69,8 +69,8 @@ const B = a => a.map(v => hx(v & 255)).join(',');
 const rows = (a, n = 32) => { const o = []; for (let i = 0; i < a.length; i += n) o.push(`        !byte ${B(a.slice(i, i + n))}`); return o.join('\n'); };
 const petscii = s => [...s].map(c => hx(c.charCodeAt(0))).join(',') + ',0';
 // THE NOTE after the tree (the user, 2026-11-17): the level select, revealed. Drawn at build time in
-// the user's small pixel face (note-font.mjs; 2026-11-18, it was the ROM's font for a day), six
-// 8-pixel lines centred on the screen, in grey 3. It is its own FILE, INOT, loaded on the press that
+// the user's small pixel face (note-font.mjs; 2026-11-18, it was the ROM's font for a day), its
+// 8-pixel lines centred on the screen, in grey 3 -- headed by how much you completed (NOTE_DONE). It is its own FILE, INOT, loaded on the press that
 // takes the tree down (IEND's qNote): no room is left in IEND or ITRE for 84 glyphs and a screen.
 // It loads into the tree's display, finished with by then: the charset at NOTE_CHR (DSP), the screen
 // at NOTE_SCR -- and only its first NOTE_ROWS rows, the last that hold any text; lnote blanks the rest.
@@ -88,8 +88,38 @@ const NOTE_SCALE = (process.env.NOTESCALE ?? '2,1').split(',').map(Number);
 const WLIFT = parseInt(process.env.WINDLIFT ?? (process.env.HEAVYSID === '1' ? '68' : '0'), 16);
 if (!(WLIFT >= 0 && 0x37 + (0x37 >> 1) + 0x08 + WLIFT <= 0xff)) throw new Error(`WINDLIFT=${process.env.WINDLIFT}: the fastest gust's peak ($5a + it) must stay inside the register`);
 const WFLOOR = 0x10 + WLIFT;
-const note = renderNote(NOTE, { sx: NOTE_SCALE[0], sy: NOTE_SCALE[1] });
+// HOW MUCH OF THE GAME YOU FINISHED, at the note's head (2026-12-01, the user): 100% with the flute,
+// 99% without -- the flute being the one thing the ending can tell you missed. The note is drawn with
+// the 100% line; the 99% line's row, in the same charset, rides in INOT after the glyphs (NOTE_ALT),
+// and lnote copies it over the 100% one when the flute was not taken (IEND's qFl).
+// 99, not 90 (the user, 2026-12-03): "a bit more teasing and doesn't imply some larger level. It aligns
+// better with the size of the 'secret' ... very small"
+const NOTE_DONE = ['99% COMPLETED', '100% COMPLETED'];       // [without the flute, with it]
+const note = renderNote([NOTE_DONE[1], '', ...NOTE], { sx: NOTE_SCALE[0], sy: NOTE_SCALE[1] });
+// THE COMPLETION LINE'S ROWS: the block is centred, so a line need not start on a character row --
+// it can straddle two. Its glyphs are 5 dots tall from the first inked pixel row; every row they
+// touch is swapped, and the blank line after it keeps the next line's rows clear.
+const NOTE_INK_Y = Math.floor(note.px.findIndex(p => p) / 320);
+const NOTE_DONE_ROW = NOTE_INK_Y >> 3, NOTE_DONE_N = ((NOTE_INK_Y + 5 * NOTE_SCALE[1] - 1) >> 3) - NOTE_DONE_ROW + 1;
+const NOTE_99 = (() => {
+  const n90 = renderNote([NOTE_DONE[0], '', ...NOTE], { sx: NOTE_SCALE[0], sy: NOTE_SCALE[1] });
+  // the same lines but one, so the same rows: every other row must be the 100% note's, cell for cell
+  const inDone = i => { const r = Math.floor(i / 40); return r >= NOTE_DONE_ROW && r < NOTE_DONE_ROW + NOTE_DONE_N; };
+  for (let i = 0; i < 1000; i++) if (!inDone(i)) {
+    const a = note.chars.slice(note.screen[i] * 8, note.screen[i] * 8 + 8).join(), b = n90.chars.slice(n90.screen[i] * 8, n90.screen[i] * 8 + 8).join();
+    if (a !== b) throw new Error(`the 99% note differs from the 100% one outside the completion line (cell ${i})`); }
+  const known = new Map(); for (let g = 0; g * 8 < note.chars.length; g++) known.set(note.chars.slice(g * 8, g * 8 + 8).join(), g);
+  return n90.screen.slice(NOTE_DONE_ROW * 40, (NOTE_DONE_ROW + NOTE_DONE_N) * 40).map(code => {
+    const g = n90.chars.slice(code * 8, code * 8 + 8), k = g.join();
+    if (!known.has(k)) { known.set(k, note.chars.length / 8); note.chars.push(...g); }   // its own glyphs, after the note's
+    return known.get(k); });
+})();
+// the 99% rows: past the screen and its sprite pointers, not after the glyphs -- the headed note's
+// 121 glyphs and 80 bytes overflow the 1K below the screen. INOT then carries the screen's blank tail
+// too (zeros: code 0, the blank cell), ~550 bytes more for the fast loader.
+const NOTE_ALT = NOTE_SCR + 0x400;
 const NOTE_ROWS = Math.max(...note.screen.map((c, i) => c ? Math.floor(i / 40) + 1 : 0));
+if (NOTE_99.length > 128) throw new Error('lnote copies the 99% rows with one bpl loop: 128 bytes at most');
 if (NOTE_CHR + note.chars.length > NOTE_SCR) throw new Error(`the note's ${note.chars.length / 8} glyphs run into its screen`);
 if (1000 - NOTE_ROWS * 40 > 512 || 1000 - NOTE_ROWS * 40 < 256) throw new Error(`lnote blanks the screen's last 256-512 bytes with two stores; the note leaves ${1000 - NOTE_ROWS * 40}`);
 
@@ -860,7 +890,15 @@ ln0:    sta ${hx(NOTE_SCR + NOTE_ROWS * 40, 4)},x
         inx
         bne ln0
         jsr ${hx(QL.qNote, 4)}       ; IEND's qNote: INOT, the glyphs and the screen's first ${NOTE_ROWS} rows
-        lda #${NOTE_INK}            ; grey 3
+${flute !== null ? `        lda ${hx(QL.qFl, 4)}           ; the flute taken: 100% COMPLETED, as INOT has it. Not taken: 99%,
+        bne lnF             ;   its rows copied over that line's (NOTE_ALT)
+        ldx #${NOTE_99.length - 1}
+lnA:    lda ${hx(NOTE_ALT, 4)},x
+        sta ${hx(NOTE_SCR + NOTE_DONE_ROW * 40, 4)},x
+        dex
+        bpl lnA
+lnF:
+` : ''}        lda #${NOTE_INK}            ; grey 3
         jsr ${hx(QL.qInk, 4)}       ; (IEND's qInk)
         lda #${hx(((NOTE_SCR - 0x8000) >> 10) << 4 | ((NOTE_CHR - 0x8000) >> 11) << 1)}
         sta $d018           ; screen ${hx(NOTE_SCR, 4)}, charset ${hx(NOTE_CHR, 4)}
@@ -919,6 +957,8 @@ ${rows(W.scr)}
 ${rows(note.chars)}
         * = ${hx(NOTE_SCR, 4)}
 ${rows(note.screen.slice(0, NOTE_ROWS * 40))}
+        * = ${hx(NOTE_ALT, 4)}
+${rows(NOTE_99)}
 `);
   if (NOTE_CHR !== DSP || na.end > DSP + 8000) throw new Error(`INOT (${hx(na.org, 4)}-${hx(na.end, 4)}) must load into the tree's display, ${hx(DSP, 4)}`);
   if (ta.end > T_END) throw new Error(`ITRE runs to ${hx(ta.end, 4)}, into the mask at ${hx(MASK, 4)}`);

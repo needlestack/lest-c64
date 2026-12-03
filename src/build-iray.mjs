@@ -6357,6 +6357,9 @@ const ANGSLIDE = HAS_IDOL || HAS_SILVER ? +(process.env.ANGSLIDE ?? 24) : 0;
 // off for any period under 96 and so quietly brought the random reaction back with faster angels
 // (the user: "keep reaction on always -- just scale it as needed"). Only where it can work: a build
 // without the lunge (no idol or sentries in the chain) gets 0 unless it asks.
+// TRIED AND DROPPED (2026-12-01): ANGAWAY, an angel that takes its step the moment it leaves your
+// view (its clock held full while seen), "so if you look away and look back they're always in a
+// different spot". The user played it and did not like it: the 2-second clock stays.
 const ANG_REACT = +(process.env.ANGREACT ?? (ANGSLIDE ? Math.max(ANGSLIDE, Math.round(ANG_PERIOD * 0.8)) : 0));
 if (ANG_REACT && !ANGSLIDE) throw new Error('ANGREACT needs the lunge');
 if (ANG_REACT && (ANG_REACT < ANGSLIDE || ANG_REACT > ANG_PERIOD))
