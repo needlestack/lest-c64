@@ -2942,9 +2942,13 @@ ${A.l}ml2:   tax
 // Joystick port 1 shares $dc01 with the keyboard's columns, so a key read can see a stick
 // direction as a keypress. Read the port with NO row selected first; the bits that are low then
 // are the stick's, and every key read masks them out. Was hand-copied in five key readers.
-const joyMask = dst => `        lda #$ff
+// both: JOYSTICK 2 as well (orbKey only, 2026-12-03): its bit 4, FIRE, must count -- and the mask is
+// harmless there, as orbKey reads one key (SPACE, bit 4) and takes that bit as FIRE anyway. The other
+// readers leave port 2 out: it is not on the keyboard rows, and masking them with it would lose keys.
+const joyMask = (dst, both = false) => `        lda #$ff
         sta $dc00
-        lda $dc01
+        lda $dc01${both ? `
+        and $dc00               ; ...and port 2's lines (only its FIRE matters here)` : ''}
         eor #$ff
         sta ${dst}               ; 1 where a joystick line is active`;
 // ---- dvKey: one key, read alone (DVORAK's readKeys): Z set = held ----
@@ -2981,6 +2985,9 @@ rkRun:`;
 // Its size, taken out of anAdj's layout pad so the pinned hot loops stay put. Only builds that HAVE
 // readKeys (not the auto-movers or the rig) grow by it, so only they give the pad back.
 const CREEP_BYTES = 8;                           // bmi 2 + lsr abs 3 + lsr abs 3
+// JOYSTICK 2 (2026-12-03): readKeys' port-2 read (lda abs 3 + and zp 2 + sta zp 2) where readKeys
+// exists, and orbKey's (and abs 3) everywhere -- both before anAdj, so both from its pad
+const JOY2_RK = 7, JOY2_OK = 3;
 // entry's wait for the frame's end after DEN goes off (enDen): in EVERY build, so every build's pad gives it back
 const ENDEN_BYTES = 7;                           // lda abs 3 + cmp # 2 + bne 2
 // dvK: X = the $dc00 column; A = that column's $dc01 lines, with the stick's forced high (joyEor).
@@ -13965,6 +13972,10 @@ readKeys:
         sta joyv
         eor #$ff
         sta joyEor
+        lda $dc00               ; ...and JOYSTICK 2 (2026-12-03, a player's request: most C64 games use
+        and joyv                ;   port 2). With no column selected, $dc00 reads port 2's lines; ANDed
+        sta joyv                ;   in, either stick moves you. joyEor stays port 1's alone: it masks the
+                                ;   stick out of the keyboard rows, and port 2 is not on the rows.
 ${DVORAK ? `        ; DVORAK: each key read on its own (no two share a column the way E/S and D/F do)
         ; E's column comes first: it is also SHIFT's, and CREEP must halve the speed before any move.
         ; (Back before forward: with both held they cancel either way.)
@@ -20302,7 +20313,7 @@ sdYc:   lda py+1                ; (x, y + dy)
 ; on that row would read as a key. FIRE is then taken from that stick read on purpose: it is the
 ; same bit 4, and the user wants the game playable with the joystick alone.
 orbKey:
-${joyMask('okJoy')}
+${joyMask('okJoy', true)}
         lda #$7f
         sta $dc00
         lda $dc01
@@ -20863,7 +20874,7 @@ aaYes:  sec
         rts
 aaNo:   clc
         rts
-        !fill ${30 - ENDEN_BYTES - (!AUTOMOVE && !TESTRIG ? CREEP_BYTES : 0)}, $ea           ; LAYOUT PAD, never run: the 30 bytes the corner-cell test took. anAdj is
+        !fill ${30 - ENDEN_BYTES - JOY2_OK - (!AUTOMOVE && !TESTRIG ? CREEP_BYTES + JOY2_RK : 0)}, $ea           ; LAYOUT PAD, never run: the 30 bytes the corner-cell test took. anAdj is
                                 ;   engine code before the pinned hot loops, so keeping its size keeps
                                 ;   every later byte where it was and the timing suite's results stand.
                                 ;   Less CREEP_BYTES where readKeys exists: CREEP spent them; less
@@ -22303,6 +22314,7 @@ dshFir: lda #$7f                ; SPACE's column: bit 4 is SPACE there, and joys
         lda $dc01               ;   (It was $ff, fire alone: a keyboard player -- EmulatorJS, 2026-11-13 --
         ldx #$ff                ;   sat at the black pressing SPACE, which looked exactly like a freeze.)
         stx $dc00               ; the port neutral again: the joystick reads elsewhere expect it
+        and $dc00               ; ...and JOYSTICK 2's FIRE: with no column selected, $dc00 is port 2
         and #$10
         bne dsfUp
         lda dkArm

@@ -230,7 +230,7 @@
                                            //   detecting which at boot); and before 2026-11-15, when it
                                            //   was NTSC only, a PAL machine stalled its loader
     'vice_drive_true_emulation': 'enabled',// the fast loader runs its own code in the 1541
-    'vice_joyport': '1',                   // LEST reads joystick port 1; the core defaults to 2
+    'vice_joyport': '1',                   // LEST reads either port since 2026-12-03; the core's gamepad goes to 1
     'vice_statusbar_startup': 'disabled',  // (no drive light: EmulatorJS passes the page no LED signal
                                            //   and no memory to read; VICE's own bar was tried and dropped)
     'keyboardInput': 'enabled',            // every key to the C64: by default EmulatorJS takes S, E,

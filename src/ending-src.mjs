@@ -220,6 +220,7 @@ qh2:    lda $d012
         lda $dc01
         ldx #$ff
         stx $dc00
+        and $dc00           ; ...and JOYSTICK 2's FIRE (2026-12-03): with no column selected, $dc00 is port 2
         and #$10
         bne qhUp
         lda qArm
@@ -637,7 +638,10 @@ ${autoF ? `        lda mdlo            ; ENDAUTO (a test): fire presses itself, 
 kau9:
 ` : ''}        lda #$7f            ; SPACE's column: bit 4 is SPACE there, and the stick's FIRE pulls the
         sta $dc00           ;   same line whatever the column -- so either one (SPACE as well since
-        lda $dc01           ;   2026-11-13, as at a death's black; the only read here, so no restore)
+        lda $dc01           ;   2026-11-13, as at a death's black)
+        ldx #$ff            ; ...and JOYSTICK 2's FIRE (2026-12-03): the port neutral, then $dc00 is
+        stx $dc00           ;   port 2's own lines
+        and $dc00
         and #$10            ; low when down (RETURN until 2026-11-12: the game's keys went with
         bne kup             ;   the HUD)
         lda krel

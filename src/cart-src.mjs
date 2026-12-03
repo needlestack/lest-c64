@@ -295,6 +295,7 @@ wl2:    lda $d012
         lda $dc01
         ldx #$ff
         stx $dc00
+        and $dc00               ; ...and JOYSTICK 2's FIRE (2026-12-03): $dc00 is port 2 with no column out
         and #$10
         bne wup
         lda arm

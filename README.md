@@ -69,7 +69,7 @@ SPACE skips them.
 
 **Controls**
 
-| | keyboard | joystick (port 1) |
+| | keyboard | joystick (port 1 or 2) |
 |---|---|---|
 | forward, back | E, D | up, down |
 | turn left, right | `,` `.` (the `<` `>` keys) | left, right |
@@ -80,8 +80,8 @@ SPACE skips them.
 Picking up and putting down happen when you let go of SPACE or the button,
 unless you strafed while holding it.
 
-On a real C64 plug the joystick into port 1. In VICE, map the cursor keys or a
-gamepad to joystick port 1. The online version is already set up that way.
+On a real C64 the joystick works in either port. In VICE, map the cursor keys or a
+gamepad to either joystick port. The online version is already set up.
 
 ## Building
 
@@ -144,7 +144,7 @@ how to run it.
 
 The online version is [`index.html`](index.html), served from this repository
 by GitHub Pages. It runs [EmulatorJS](https://emulatorjs.org/) (pinned, from
-its CDN) set up for NTSC, true drive emulation, joystick port 1 and the whole
+its CDN) set up for NTSC, true drive emulation, joystick port 1 (either works) and the whole
 keyboard to the C64, and plays `lest-c64.crt` straight from the repository
 (`lest-c64.d64` at `?disk`), so pushing a new build updates the site.
 
