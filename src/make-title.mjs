@@ -52,7 +52,7 @@ const INK_DARK = 11, INK_LIGHT = 12;
 
 // ---- the quote's charset, as 64-pixel arrays ----
 const Q = JSON.parse(readFileSync('./data/quote-screen.json', 'utf8'));
-const NQ = Q.glyphs, G = [];
+const NQ = Q.quoteGlyphs ?? Q.glyphs, G = [];   // the IMAGE's glyphs: not the controls' after them (make-quote.mjs)
 // THE APPROVED BUDGET is 24 fitted + 15 torn = 39. More slots would not improve the title, they
 // would CHANGE it -- more fitted glyphs means a cleaner fit, and the chosen look is the rough one.
 // So it takes 39 when the quote leaves that many (quote-start.png: 179 glyphs, 77 free), and only

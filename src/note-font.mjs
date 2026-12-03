@@ -26,11 +26,17 @@ const GLYPHS = {
   '4': "#.#/#.#/###/..#/..#", '5': "##/#./##/.#/##", '6': "###/#../###/#.#/###",
   '7': "##/.#/.#/.#/.#", '8': "###/#.#/###/#.#/###", '9': "###/#.#/###/..#/###",
   '-': "../../##/../..", '.': "././././#", ',': "./././#/#", '!': "#/#/#/./#",
-  '?': "###/..#/.##/.../.#.", ':': "./#/./#/.", "'": "#/#/././.", '/': ".#/.#/##/#./#.",
+  '?': "###/..#/.##/.../.#.", ':': "./#/./#/.", "'": "#/#/././.", '/': "....#/...#./..#../.#.../#....",   // a full diagonal, as '%' has: NOT GMC64's (2026-12-03, the user)
   '[': "##/#./#./#./##", ']': "##/.#/.#/.#/##", '+': ".../.#./###/.#./...",
   '*': "#.#/.#./#.#/.../...", '(': ".#/#./#./#./.#", ')': "#./.#/.#/.#/#.",
-  '<': "../.#/#./.#/..", '>': "../#./.#/#./..", '|': "#/#/#/#/#", '=': "../##/../##/..",
-  '_': ".../.../.../.../###", '^': ".../.#./#.#/.../..."
+  // '<' and '>' are NOT GMC64's: full height (2026-12-01, the boot quote's "TURN=<>"; GMC64's were
+  // 2 wide and 3 tall: "../.#/#./.#/.." and "../#./.#/#./..")
+  '<': "..#/.#./#../.#./..#", '>': "#../.#./..#/.#./#..", '|': "#/#/#/#/#", '=': "../##/../##/..",
+  '_': ".../.../.../.../###", '^': ".../.#./#.#/.../...",
+  // NOT GMC64's: added 2026-12-01 for the ending note's "100% COMPLETED" (ending-src.mjs) -- a slash
+  // with a dot in each corner, 5 wide (2026-12-03, the user's pick of 3, 4 and 5 wide): at 3 wide the same
+  // shape "looks a *little* like a swastika" (the user), and with two corner dots less than a percent sign
+  '%': "#...#/...#./..#../.#.../#...#"
 };
 const SPACE = 3, GAP = 1, LINE = 8;              // a space's advance, letter spacing, line pitch (GMC64's)
 
@@ -40,19 +46,52 @@ export const lineWidth = s => [...s].reduce((w, c) => w + advance(c), 0) - GAP; 
 
 // lines: the text, one string per 8-pixel line ('' = a blank line), in capitals. Each line is
 // centred across the screen, the block centred down it.
-export function renderNote(lines, { sx = 1, sy = 1 } = {}) {
+// top: the first line's pixel row; by default the lines are centred on the screen (the ending's
+// note). The boot's instructions page (make-quote.mjs) sets its own.
+// share: each line starts at whichever of the four 2-pixel phases of a cell, within 4 pixels of
+// centre, needs the fewest glyphs not already made by the lines above it -- the same letters then
+// fall on the same glyphs. For a charset that cannot afford one per letter-and-phase (the boot's
+// instructions, 2026-12-03: 89 glyphs centred, 64 shared, 76 free). Rounding the advances to cells
+// instead (58) opened gaps inside words ("AC TION"); this moves whole lines and keeps the face.
+export function renderNote(lines, { sx = 1, sy = 1, top = null, share = false } = {}) {
   if (![1, 2, 3].includes(sx) || ![1, 2, 3].includes(sy)) throw new Error(`the note's scale: ${sx} x ${sy}, each 1-3`);
   const W = 320, H = 200, px = new Uint8Array(W * H), LP = LINE * sy;
-  const top = Math.round((H - lines.length * LP) / 2);
+  top ??= Math.round((H - lines.length * LP) / 2);
+  if (top < 0 || top + lines.length * LP > H) throw new Error(`the note's ${lines.length} lines from row ${top} run off the screen`);
+  // one line's dots into `into` at pixel row y0, from x; returns the keys of the cells it covers
+  const draw = (ln, x, into, y0) => {
+    for (const c of ln) {
+      if (c !== ' ') glyph(c).forEach((row, y) => [...row].forEach((p, k) => { if (p === '#')
+        for (let dy = 0; dy < sy; dy++) for (let dx = 0; dx < sx; dx++) into[(y0 + y * sy + dy) * W + x + k * sx + dx] = 1; }));
+      x += advance(c) * sx;
+    }
+  };
+  const cellKeys = (buf, y0, rows) => {
+    const keys = [];
+    for (let cy = 0; cy < rows; cy++) for (let cx = 0; cx < 40; cx++) {
+      let k = ''; for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) k += buf[(y0 + cy * 8 + y) * W + cx * 8 + x];
+      if (k.includes('1')) keys.push(k);
+    }
+    return keys;
+  };
+  const seen = new Set();
   lines.forEach((ln, i) => {
     const w = lineWidth(ln) * sx;
     if (w > W) throw new Error(`the note: '${ln}' is ${w} pixels, wider than the screen`);
     let x = Math.round((W - w) / 2 / sx) * sx;     // (on the dot grid: GMC64's double-wide pixels start on even x)
-    for (const c of ln) {
-      if (c !== ' ') glyph(c).forEach((row, y) => [...row].forEach((p, k) => { if (p === '#')
-        for (let dy = 0; dy < sy; dy++) for (let dx = 0; dx < sx; dx++) px[(top + i * LP + y * sy + dy) * W + x + k * sx + dx] = 1; }));
-      x += advance(c) * sx;
+    if (share && ln) {
+      if (sx !== 2 || (top + i * LP) % 8 || LP !== 8) throw new Error('share: 2-wide dots, lines on character rows');
+      let best = null;
+      for (const d of [0, -2, 2, -4]) {            // (nearest centre first: a tie keeps the nearer)
+        if (x + d < 0 || x + d + w > W) continue;
+        const buf = new Uint8Array(W * 8); draw(ln, x + d, buf, 0);
+        const fresh = cellKeys(buf, 0, 1).filter(k => !seen.has(k)).length;
+        if (!best || fresh < best.fresh) best = { d, fresh, buf };
+      }
+      x += best.d;
+      cellKeys(best.buf, 0, 1).forEach(k => seen.add(k));
     }
+    draw(ln, x, px, top + i * LP);
   });
   const codes = new Map([['0'.repeat(16), 0]]), chars = [0, 0, 0, 0, 0, 0, 0, 0], screen = [];
   for (let cy = 0; cy < 25; cy++) for (let cx = 0; cx < 40; cx++) {

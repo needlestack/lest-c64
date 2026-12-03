@@ -332,6 +332,12 @@ const HEAVYSID = process.env.HEAVYSID === '1';
 // subfolder"), out of the way of the game itself: DVORAK=1 (DVORAK, below) and HEAVYSID=1, either or
 // both, are named for what they change. D64= still overrides, as every test build uses it.
 const ALT = [process.env.DVORAK === '1' && 'dvorak', HEAVYSID && 'heavysid'].filter(Boolean);
+// bootWait (2026-12-03, the user): the boot opens on its INSTRUCTIONS PAGE and holds it for a press
+// (PRESS BUTTON OR SPACE TO CONTINUE), then the quote (make-quote.mjs, loader-src.mjs, cart-src.mjs).
+// Not in a TEST build: the rig, the movers, the ending's tests and the probes boot unattended, so they
+// keep the quote-first boot. BOOTWAIT=0 forces it off.
+// A function, read when the boot is built: the switches it asks about are declared further down.
+const bootWait = () => process.env.BOOTWAIT !== '0' && !TESTRIG && !AUTOMOVE && !process.env.ENDTEST && !process.env.ENDBOOT;
 const D64OUT = process.env.D64 ?? (ALT.length ? `alternates/lest-c64-${ALT.join('-')}.d64` : 'lest-c64.d64');
 if (D64OUT.includes('/')) mkdirSync(D64OUT.slice(0, D64OUT.lastIndexOf('/')), { recursive: true });
 const LVL = +(process.env.LVL ?? 1);
@@ -30275,10 +30281,14 @@ try {
     let q, t;
     try { q = JSON.parse(readFileSync('./data/quote-screen.json', 'utf8')); t = JSON.parse(readFileSync('./data/title-screen.json', 'utf8')); }
     catch { return null; }
-    if (t.quoteGlyphs !== q.glyphs) throw new Error(
+    // The title is stamped from the quote IMAGE's glyphs (quoteGlyphs; the boot's controls text
+    // follows them in the charset, 2026-12-01, and is never a stamp), and its extras are numbered on
+    // from there -- so the charset it indexes is those glyphs, then its extras.
+    const NQ = q.quoteGlyphs ?? q.glyphs;
+    if (t.quoteGlyphs !== NQ) throw new Error(
       `title-screen.json was stamped from a ${t.quoteGlyphs}-glyph quote charset; the quote now has ` +
-      `${q.glyphs}. Re-run make-title.mjs after make-quote.mjs.`);
-    const CS = [...q.chars, ...t.extra], key = new Map([['0,0,0,0,0,0,0,0', 0]]), chars = [[0, 0, 0, 0, 0, 0, 0, 0]];
+      `${NQ}. Re-run make-title.mjs after make-quote.mjs.`);
+    const CS = [...q.chars.slice(0, NQ * 8), ...t.extra], key = new Map([['0,0,0,0,0,0,0,0', 0]]), chars = [[0, 0, 0, 0, 0, 0, 0, 0]];
     const screen = t.screen.map(g => { const b = CS.slice(g * 8, g * 8 + 8), k = b.join(',');
       if (!key.has(k)) { key.set(k, chars.length); chars.push(b); } return key.get(k); });
     if (chars.length * 8 > TITLE_COL - TITLE_CHR) throw new Error(
@@ -30450,7 +30460,7 @@ try {
   // so a probe build with the slot somewhere illegal still produces it.
   if (process.env.SLOTDUMP) writeFileSync(process.env.SLOTDUMP, JSON.stringify({
     slotAt: SLOT_AT, files: DISK.map(f => ({ name: f.name, at: f.at, data: [...f.data] })) }));
-  const { buildLoader, buildAutorun, buildQuote, QUOTE_SCR, QUOTE_CHR, QUOTE_RUN, IRAY_ENTRY } =
+  const { buildLoader, buildAutorun, buildQuote, QUOTE_SCR, QUOTE_CHR, INSTR_SCR, INSTR_INK, PROMPT_INK, QUOTE_RUN, IRAY_ENTRY } =
     await import('./loader-src.mjs');
   const quoteAddrs = { QUOTE_SCR, QUOTE_CHR };
   // ---- IQOT: the boot quote, a charset and a 40x25 map (see make-quote.mjs) ----
@@ -30469,19 +30479,22 @@ try {
     catch { return null; }                                    // not generated: ship without it
     const { QUOTE_SCR, QUOTE_CHR } = quoteAddrs;
     if (q.chars.length > 0x10000 - QUOTE_CHR) throw new Error('the quote charset runs off the top of memory');
-    const blob = [...q.screen, ...Array(QUOTE_CHR - QUOTE_SCR - q.screen.length).fill(0), ...q.chars];
+    // with the instructions page (make-quote.mjs), its map in the 1K below the quote's leads the blob
+    const base = q.instr ? INSTR_SCR : QUOTE_SCR;
+    const blob = [...(q.instr ? [...q.instr, ...Array(QUOTE_SCR - INSTR_SCR - q.instr.length).fill(0)] : []),
+                  ...q.screen, ...Array(QUOTE_CHR - QUOTE_SCR - q.screen.length).fill(0), ...q.chars];
     // The packed bytes are OPAQUE: nothing downstream can notice that they decrunch to the wrong
     // address, or that they are the previous image. exomizer wrote the destination into the
     // stream, so the addresses have to be checked HERE, against the json's record of them.
     if (!q.packed || !q.decr) throw new Error(
       'quote-screen.json has no packed stream. Re-run make-quote.mjs (it needs exomizer; see the ' +
       'error it prints).');
-    if (q.packedAt !== QUOTE_SCR || q.packedLen !== blob.length) throw new Error(
+    if (q.packedAt !== base || q.packedLen !== blob.length) throw new Error(
       `quote-screen.json was packed for $${(q.packedAt ?? 0).toString(16)} +${q.packedLen} B, but ` +
-      `this build wants $${QUOTE_SCR.toString(16)} +${blob.length} B. Re-run make-quote.mjs.`);
+      `this build wants $${base.toString(16)} +${blob.length} B. Re-run make-quote.mjs.`);
     // ASSEMBLED LATER: IQOT carries the sweep's page total, and that total includes IRAY's own
     // length, which is not known until buildLoader has run.
-    return { name: QUOTE_NAME, q, blob };
+    return { name: QUOTE_NAME, q, blob, base };
   })();
   // ---- ANYTHING THAT LANDS ON THE QUOTE LOADS LAST, behind a blanked screen ----
   // This was a hardcoded pair of names, and a name list cannot notice a NEW file landing there.
@@ -30492,7 +30505,8 @@ try {
   // IPIC stays named: it sits just BELOW the quote ($ef80 + 1000 = $f368) and so is not caught by
   // the overlap test, but it has loaded last since before this check existed and the boot is not
   // the place to find out why that was wrong.
-  const QSEG = [[QUOTE_SCR, QUOTE_SCR + 1000], [QUOTE_CHR, QUOTE_CHR + 0x800]];
+  const QSEG = [[QUOTE_SCR, QUOTE_SCR + 1000], [QUOTE_CHR, QUOTE_CHR + 0x800],
+                ...(QUOTE?.q.instr ? [[INSTR_SCR, INSTR_SCR + 1000]] : [])];   // the instructions page too
   for (const f of DISK) {
     const lo = f.at, hi = f.at + (f.length ?? f.data.length);
     if (f.name === 'IPIC' || QSEG.some(([a, b]) => hi > a && lo < b)) f.last = true;
@@ -30560,7 +30574,19 @@ try {
   // (ENDBOOT has no title: with nothing but the quote to load, the sweep is over before Krill is up)
   const title = TITLE && QUOTE && !ENDBOOT ? { row0: TITLE.row0, len: TITLE.len } : null;
   const palF = ENDBOOT ? null : r.labels.palF;   // the boot copies the KERNAL's PAL flag here (see CLOCK)
-  let ld = buildLoader(assemble, ldFiles, bootEntry, 1, title, palF);
+  // THE PRESS (bootWait): the disk opens on the instructions page and holds it for a press; the quote
+  // follows, its sweep spanning the loads under it, and the title waits for swWait rather than the
+  // sweep's last column
+  const BOOTW = bootWait() && !ENDBOOT && QUOTE?.q.instr ? { wait: true } : {};
+  if (BOOTW.wait) {          // the press's block (loader-src.mjs WAIT_AT) must outlive every boot load
+    const { WAIT_AT } = await import('./loader-src.mjs');
+    for (const f of DISK) {
+      const lo = f.at, hi = f.at + (f.length ?? f.data.length);
+      if (!f.runtime && lo < WAIT_AT + 256 && hi > WAIT_AT) throw new Error(
+        `${f.name} ($${lo.toString(16)}-$${hi.toString(16)}) loads over the boot's press block at $${WAIT_AT.toString(16)}`);
+    }
+  }
+  let ld = buildLoader(assemble, ldFiles, bootEntry, 1, title, palF, BOOTW);
   const irayBytes = ld.prg.length - 2, irayPages = Math.floor(irayBytes / 256);
   const t1 = irayBytes / KERNAL_BPS, t2 = p2Bytes / KRILL_BPS;
   // WITH A TITLE the sweep ends at TITLE_AT of the time the quote is up (the last loads included),
@@ -30569,13 +30595,13 @@ try {
   // inside the sweep, so the steps stay per-phase rates.
   const tLast = ldFiles.filter(f => f.last && !f.runtime).reduce((n, f) => n + f.length, 0) / KRILL_BPS;
   const { TITLE_AT } = await import('./loader-src.mjs');
-  const tSweep = title ? TITLE_AT * (t1 + t2 + tLast) : t1 + t2;
+  const tSweep = title && !BOOTW.wait ? TITLE_AT * (t1 + t2 + tLast) : t1 + t2;
   if (title && tSweep <= t1) throw new Error(`the title would show before Krill is even loaded (${tSweep.toFixed(1)}s <= ${t1.toFixed(1)}s)`);
   const col1 = Math.max(1, Math.min(SW_COLS - 1, Math.round(SW_COLS * t1 / tSweep)));
   const p2Sweep = p2Pages * Math.min(1, (tSweep - t1) / t2);
   const step1 = Math.round(col1 * 256 / irayPages), step2 = Math.round((SW_COLS - col1) * 256 / p2Sweep);
   if (step1 > 0xffff || step2 < 1 || step2 > 0xffff) throw new Error(`sweep steps out of range: ${step1}/${step2}`);
-  ld = buildLoader(assemble, ldFiles, bootEntry, step2, title, palF);
+  ld = buildLoader(assemble, ldFiles, bootEntry, step2, title, palF, BOOTW);
   if (ld.prg.length - 2 !== irayBytes) throw new Error('IRAY changed length between sweep passes');
   console.error(`  sweep: ${col1} columns over IRAY's ${t1.toFixed(1)}s (step ${step1}), ` +
                 `${SW_COLS - col1} over Krill's next ${(tSweep - t1).toFixed(1)}s (step ${step2})` +
@@ -30602,7 +30628,7 @@ try {
     return { step1: s1, step2: s2 };
   })();
   if (QUOTE) {
-    const built = buildQuote(assemble, QUOTE.q, 'IRAY', step1, title, step2);
+    const built = buildQuote(assemble, QUOTE.q, 'IRAY', step1, title, step2, !!BOOTW.wait);
     QUOTE.prg = built.prg; QUOTE.len = built.len; QUOTE.qshow = built.qshow;
     console.error(`  boot quote: ${QUOTE.q.glyphs} glyphs + ${QUOTE.q.screen.length} screen = ` +
       `${QUOTE.blob.length} B, exomizer ${QUOTE.q.packed.length} B -> IQOT ${built.len} B at ` +
@@ -30648,7 +30674,7 @@ try {
     // identically; the assert below holds it to that.
     const ts = (dk, n) => { const e = dk.getDirectory().find(e => e.fileName === n);
                             return { track: e.startTrack, sector: e.startSector }; };
-    const make = (drvTs, chains) => [buildFastboot(assemble, drvTs, QUOTE.qshow, fb.step1, fb.step2),
+    const make = (drvTs, chains) => [buildFastboot(assemble, drvTs, QUOTE.qshow, fb.step1, fb.step2, !!BOOTW.wait),
                                      buildDriveCode(assemble, chains)];
     let [ifb, drv] = make({ track: 18, sector: 18 }, [{ track: 1, sector: 0 }, { track: 1, sector: 0 }]);
     const d1 = writeDisk(ifb, drv);
@@ -30689,7 +30715,9 @@ try {
                                   first: f.first, last: f.last, runtime: f.runtime })),
               ...(END ? [cartIend(), END.itre, END.inot].map((e, k) => ({ tag: 'X' + k, name: e.name, prg: [...e.prg], runtime: true })) : [])],
       entry: bootEntry, palF,
-      quote: { name: 'IQSC', prg: [QUOTE_SCR & 255, QUOTE_SCR >> 8, ...QUOTE.blob], scr: QUOTE_SCR, chr: QUOTE_CHR },
+      quote: { name: 'IQSC', prg: [QUOTE.base & 255, QUOTE.base >> 8, ...QUOTE.blob], scr: QUOTE_SCR, chr: QUOTE_CHR,
+               // instr: the instructions page's map, shown first and held for a press (make-quote.mjs)
+               instr: QUOTE.q.instr && bootWait() ? INSTR_SCR : null, promptRow: QUOTE.q.promptRow, inks: [INSTR_INK, PROMPT_INK] },
       title: title ? { ...title, scr: TITLE_SCR, chr: TITLE_CHR, col: TITLE_COL } : null,
       hole: { stage: KSTAGE, length: holeLen, pages: Math.ceil(holeLen / 256) } });
     cartBytes = Buffer.from(cart.crt); cartFiles = cart.files;

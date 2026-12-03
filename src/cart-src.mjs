@@ -185,30 +185,48 @@ function bodySource({ files, entry, palF, quote, title, hole }) {
         bcs fail`;
   const boot = files.filter(f => !f.runtime);
   const qd018 = (((quote.scr - 0xc000) >> 10) << 4) | (((quote.chr - 0xc000) >> 11) << 1);
+  const id018 = quote.instr ? (((quote.instr - 0xc000) >> 10) << 4) | (((quote.chr - 0xc000) >> 11) << 1) : 0;
   const td018 = title ? (((title.scr - 0xc000) >> 10) << 4) | (((title.chr - 0xc000) >> 11) << 1) : 0;
   return `        * = ${hx4(CART_BODY)}
 ${load({ tag: 'Q' })}
         lda $dd00
         and #$fc                ; VIC bank 3 (the CIA's bank lines are inverted)
         sta $dd00
-        lda #${hx2(qd018)}
+${quote.instr ? `        ; ---- THE INSTRUCTIONS PAGE first (the user, 2026-12-03): the controls, alone, held for a press;
+        ; the files load under it. Its own map, in the quote's charset; its inks from loader-src.mjs ----
+        lda #${hx2(id018)}
+        sta $d018               ; screen ${hx4(quote.instr)}, charset ${hx4(quote.chr)}
+        lda #$c8
+        sta $d016               ; 40 columns, hi-res: the quote's charset is hi-res
+        lda #${hx2(quote.inks[0])}       ; the controls' ink (loader-src.mjs INSTR_INK)
+        jsr qink
+${quote.promptRow !== undefined ? `        ldx #40                 ; the prompt's (PROMPT_INK)
+        lda #${hx2(quote.inks[1])}
+qpr:    sta ${hx4(0xd800 + 40 * quote.promptRow - 1)},x
+        dex
+        bne qpr
+` : ''}` : `        lda #${hx2(qd018)}
         sta $d018               ; screen ${hx4(quote.scr)}, charset ${hx4(quote.chr)}
         lda #$c8
         sta $d016               ; 40 columns, hi-res: the quote is a hi-res charset
-        ldx #$00
         lda #$0c                ; grey2 over all of colour RAM, which the charset assumes
                                 ; GREY2, NOT GREY1, tuned in VICE (2026-11-29, the user): grey1 -> grey3 was
                                 ;   tried for a real C64, where grey2 -> grey3 is too subtle, but monitor gamma
                                 ;   varies and the emulator is what most players see
-qcol:   sta $d800,x
-        sta $d900,x
-        sta $da00,x
-        sta $db00,x
-        inx
-        bne qcol
-        lda #$1b
-        sta $d011               ; the quote is up
-${boot.filter(f => f.first).map(load).join('\n')}
+        jsr qink
+`}        lda #$1b
+        sta $d011               ; the first page is up
+${quote.instr ? `        ; THE PRESS IS HEARD WHILE THE FILES LOAD: the KERNAL's 60 Hz timer IRQ, pointed at qirq, which
+        ; looks at the button and goes on into the KERNAL's handler. It runs in the loader's window
+        ; between pages (the caller's I flag), so a tap is caught even inside IMG's 46K; the boot is
+        ; under sei again before anything else reads the ports (qiW).
+        lda #<qirq
+        sta $0314
+        lda #>qirq
+        sta $0315
+        cli
+` : ''}${boot.filter(f => f.first).map(load).join('\n')}
+        sei                     ; ($34 maps RAM over the IRQ vector: no IRQ here, though qirq is on)
         lda #$34                ; the HOLE LADDER under the I/O hole, as the disk's boot does it:
         sta $01                 ;   landed at ${hx4(hole.stage)}, copied to $d000 with the port at $34
         ldx #$00
@@ -232,8 +250,31 @@ hcpbad: lda #$37
 hb:     jmp hb
 hcpok:  lda #$37
         sta $01
-${boot.filter(f => !f.first && !f.last).map(load).join('\n')}
-        ; ---- the quote's time: QUOTE_S seconds, one wait a second (a wait counts in a byte) ----
+${quote.instr ? `        cli                     ; qirq again
+` : ""}${boot.filter(f => !f.first && !f.last).map(load).join('\n')}
+${quote.instr ? `        ; ---- everything is in: a FRESH press of FIRE (either port) or SPACE leaves the instructions.
+        ; One made while the files loaded (qirq) already counts: the page was up for it ----
+        sei
+        lda qpend
+        bne qiGo
+qiW:    lda #60
+        jsr wait
+        bcc qiW
+qiGo:
+        ; ---- then THE QUOTE, behind one black frame: the screen off at the bottom border, so the
+        ; frame that latches DEN (line $30) shows neither page half-recoloured ----
+qiB:    lda $d012
+        cmp #$fb
+        bne qiB
+        lda #$0b
+        sta $d011
+        lda #${hx2(qd018)}
+        sta $d018               ; screen ${hx4(quote.scr)}, charset ${hx4(quote.chr)}
+        lda #$0c                ; grey2, the quote's colour
+        jsr qink
+        lda #$1b
+        sta $d011
+` : ''}        ; ---- the quote's time: QUOTE_S seconds, one wait a second (a wait counts in a byte) ----
         lda #$00
         sta arm                 ; not armed until fire/SPACE is seen UP
         lda #${QUOTE_S}
@@ -283,6 +324,34 @@ ${palF ? `        lda $02a6               ; the KERNAL's PAL flag into the engin
         jmp ${hx4(entry)}
 
 ; wait A frames; carry set = cut short by a FRESH fire/SPACE press
+; qirq: one look at FIRE (either port) and SPACE a jiffy, while the files load under the instructions,
+; as wait reads them: seen up arms; down when armed is a fresh press, kept in qpend for qiW
+qirq:   lda #$7f
+        sta $dc00
+        lda $dc01
+        ldx #$ff
+        stx $dc00
+        and $dc00
+        and #$10
+        bne qpUp
+        lda arm
+        beq qp9
+        sta qpend
+        bne qp9
+qpUp:   lda #$01
+        sta arm
+qp9:    jmp $ea31               ; the KERNAL's own handler: the jiffy clock, and the timer's acknowledge
+qpend:  !byte 0
+; qink: A over all of colour RAM
+qink:   ldx #$00
+qik1:   sta $d800,x
+        sta $d900,x
+        sta $da00,x
+        sta $db00,x
+        inx
+        bne qik1
+        rts
+
 wait:   sta wn
 wl1:    lda $d012               ; raster line 255 comes once a frame on both machines
         cmp #$ff

@@ -64,8 +64,8 @@ EasyFlash cartridge image, for an EasyFlash 3, Kung Fu Flash, Ultimate 64 or
 1541 Ultimate, or any emulator (in VICE: `x64sc -cartcrt lest-c64.crt`). It
 needs no disk drive at all, so it is the way to play on a machine whose drive is
 an SD2IEC, which the disk's fast loader cannot talk to. It loads in under a
-second; the opening quote and title then hold for a few seconds each, and fire or
-SPACE skips them.
+second; the controls come up first and wait for fire or SPACE, then the opening
+quote and the title hold for a few seconds each, and fire or SPACE skips them.
 
 **Controls**
 

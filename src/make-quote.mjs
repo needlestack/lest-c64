@@ -17,8 +17,10 @@
 // and 2432 fits where 9000 never could -- which is the whole reason for doing it this way.
 //
 // It is also PACKED here, with exomizer, and the packed bytes go in the json. That is deliberate:
-// the boot loads the quote at KERNAL speed (~290 B/s) before any fast loader exists, so 2760 -> 1445
-// bytes is ~4.5 seconds off the black screen. Packing HERE and not in build-iray.mjs keeps the main
+// the FALLBACK boot (a drive that cannot run the fast boot's code) loads the quote at KERNAL speed
+// (~290 B/s) before any fast loader exists, so 2760 -> 1445 bytes is ~4.5 seconds off its black
+// screen. The default fast boot (IFBT/IDRV, loader-src.mjs) streams it at drive speed, where size
+// barely matters. Packing HERE and not in build-iray.mjs keeps the main
 // build free of a C toolchain -- this generator is run by hand, like make-pedestal-art.mjs, and the
 // result is committed.
 import { fileURLToPath } from 'url';   // a FILE path: .pathname is URL-encoded (a space is %20)
@@ -26,7 +28,8 @@ import { readFileSync, writeFileSync, mkdtempSync, existsSync } from 'fs';
 import { execFileSync } from 'child_process';
 import { tmpdir } from 'os';
 import { inflateSync } from 'zlib';
-import { QUOTE_SCR, QUOTE_CHR, EXO_GETBYTE, EXO_CODE, EXO_TABLE } from './loader-src.mjs';
+import { QUOTE_SCR, QUOTE_CHR, INSTR_SCR, EXO_GETBYTE, EXO_CODE, EXO_TABLE } from './loader-src.mjs';
+import { renderNote } from './note-font.mjs';
 import { ROOT } from './paths.mjs';
 process.chdir(ROOT);   // paths below are repo-relative (see src/paths.mjs)
 
@@ -40,6 +43,23 @@ const INK = +(process.argv[4] ?? 12);            // grey2
 // Run make-title.mjs after this -- its stamps ARE these glyphs.
 const BUDGET = +(process.env.QUOTE_GLYPHS ?? 220);
 const OUT = process.env.QUOTE_OUT ?? './data/quote-screen.json', PACK = process.env.QUOTE_PACK !== '0';
+// THE INSTRUCTIONS PAGE, before the boot quote (2026-12-01; a page of its own 2026-12-03). Players of the
+// disk or the cartridge had no way to learn that the keyboard does anything (the user, from players'
+// feedback): only the online version shows the controls. So the boot shows them FIRST, on a screen of
+// their own, and waits for a press: "the quote doesn't compete with instructions, and once you press
+// that button you're on the game's journey and no more outside-the-world stuff" (the user). The page is
+// a second 40x25 map, INSTR_SCR, in the ending note's own face (note-font.mjs, 2-wide dots), its glyphs
+// after the quote's in the same charset.
+// QUOTE_TEXT: lines separated by '|' -- an empty one is a blank line -- or '' for none; QUOTE_TEXT_ROW:
+// the first one's character row (default: centred). Only the BOOT quote has them by default, so the end
+// quote's recipe (ASSETS.md) is unchanged.
+const BOOT_OUT = './data/quote-screen.json';
+const TEXT_SRC = process.env.QUOTE_TEXT ?? (OUT === BOOT_OUT ? 'JOYSTICK PORT 1 OR 2||ACTION = BUTTON|STRAFE = HOLD BUTTON + LEFT/RIGHT||KEYBOARD||MOVE = ESDF|TURN = < >|ACTION = SPACE' : '');
+const TEXT_ONLY = TEXT_SRC ? TEXT_SRC.split('|') : [];
+// QUOTE_PROMPT: the last line, two blank lines below the controls (the user, 2026-12-03)
+const PROMPT = TEXT_ONLY.length ? (process.env.QUOTE_PROMPT ?? (OUT === BOOT_OUT ? 'PRESS BUTTON OR SPACE TO CONTINUE' : '')) : '';
+const TEXT = PROMPT ? [...TEXT_ONLY, '', '', PROMPT] : TEXT_ONLY;
+const TEXT_ROW = +(process.env.QUOTE_TEXT_ROW ?? Math.floor((25 - TEXT.length) / 2));
 
 // ---- PNG in (8-bit, any colour type incl. palette) ----
 const b = readFileSync(SRC); let o = 8, w, h, bd, ct, plte = null, idat = [];
@@ -170,10 +190,35 @@ const blank = glyphs.findIndex(g => g.every(v => v === 0));
 if (blank > 0) { const t = glyphs[0]; glyphs[0] = glyphs[blank]; glyphs[blank] = t;
   for (let i = 0; i < screen.length; i++) screen[i] = screen[i] === 0 ? blank : screen[i] === blank ? 0 : screen[i]; }
 
-// ---- pack it, exactly as the boot will decrunch it: one blob at QUOTE_SCR ----
+// ---- THE INSTRUCTIONS (TEXT, above): their own screen, their own glyphs after the quote's ----
+// Not merged into the quote's budget: they are exact text, and the charset has room (the title has
+// had its own charset at $e000 since it moved out of this one). Glyph 255 stays free: its last six
+// bytes are the CPU's vectors at $fffa.
+// IN THE QUOTE'S CHARSET, after its 179: the page's full controls (2026-12-03) set as the face sets them
+// need ~90 glyphs, past the 255 it holds, and no 2K of bank 3 is free through the boot for a charset of
+// their own ($e800 is ISPR's, with the title's glyphs). Each line placed to SHARE glyphs, they need 64.
+let textGlyphs = 0, instr = null;
+if (TEXT.length) {
+  instr = new Array(1000).fill(0);                     // glyph 0 is the quote's blank (see above)
+  const t = renderNote(TEXT, { sx: 2, sy: 1, top: TEXT_ROW * 8, share: true });   // (share: see note-font.mjs)
+  const known = new Map(glyphs.map((g, n) => [g.join(','), n]));
+  t.screen.forEach((code, i) => {
+    if (!code) return;
+    const g = t.chars.slice(code * 8, code * 8 + 8), k = g.join(',');
+    if (!known.has(k)) { known.set(k, glyphs.length); glyphs.push(g); textGlyphs++; }
+    instr[i] = known.get(k);
+  });
+  if (glyphs.length > 255) throw new Error(`the quote and its controls need ${glyphs.length} glyphs; 255 fit below the vectors`);
+}
+
+// ---- pack it, exactly as the boot will decrunch it: one blob at QUOTE_SCR (INSTR_SCR with the page) ----
 // The screen map is 1000 bytes but the charset starts on the next 1K boundary, so the gap is
-// part of the blob. It costs nothing -- a run of zeros is what a packer is best at.
-const blob = [...screen, ...Array(QUOTE_CHR - QUOTE_SCR - screen.length).fill(0), ...glyphs.flat()];
+// part of the blob. It costs nothing -- a run of zeros is what a packer is best at. With the page,
+// its map at INSTR_SCR leads, contiguous with the quote's.
+const BASE = instr ? INSTR_SCR : QUOTE_SCR;
+if (instr && INSTR_SCR + 0x400 !== QUOTE_SCR) throw new Error('the instructions page sits in the 1K just below the quote');
+const blob = [...(instr ? [...instr, ...Array(QUOTE_SCR - INSTR_SCR - 1000).fill(0)] : []),
+              ...screen, ...Array(QUOTE_CHR - QUOTE_SCR - screen.length).fill(0), ...glyphs.flat()];
 // tools/get-exomizer.sh builds the pinned release (3.1.2, which reproduces the committed quote) there;
 // EXOMIZER=<path> overrides, and a plain `exomizer` on PATH is the last resort.
 const EXO_LOCAL = fileURLToPath(new URL('../tools/exomizer-3.1/src/exomizer', import.meta.url));
@@ -196,7 +241,7 @@ if (PACK) try {
   // decruncher left $f400-$f401 untouched: two screen cells holding whatever the RAM pattern
   // was, pointing at a glyph past the end of the charset. One "==" in the top-left corner, on a
   // screen that was otherwise pixel-perfect. Give it a real header and the arithmetic disappears.
-  writeFileSync(`${tmp}/blob.prg`, Buffer.from([QUOTE_SCR & 255, QUOTE_SCR >> 8, ...blob]));
+  writeFileSync(`${tmp}/blob.prg`, Buffer.from([BASE & 255, BASE >> 8, ...blob]));
   execFileSync(exo, ['mem', '-q', '-o', `${tmp}/blob.exo`, `${tmp}/blob.prg`]);
   packed = [...readFileSync(`${tmp}/blob.exo`)];
   // exomizer writes the destination into the stream's last two bytes and the decruncher stores
@@ -204,9 +249,9 @@ if (PACK) try {
   // the only place it is visible. Two bytes out is a corrupt quote nobody can debug from a
   // screenshot; check it here, where the numbers exist.
   const dest = packed[packed.length - 1] << 8 | packed[packed.length - 2];
-  if (dest !== QUOTE_SCR + blob.length) throw new Error(
+  if (dest !== BASE + blob.length) throw new Error(
     `exomizer's embedded destination is $${dest.toString(16)}, so the blob would land at ` +
-    `$${(dest - blob.length).toString(16)} and not $${QUOTE_SCR.toString(16)}.`);
+    `$${(dest - blob.length).toString(16)} and not $${BASE.toString(16)}.`);
 
   // ---- and assemble the matching decruncher, because asm6502.mjs cannot ----
   // exodecrunch.asm is acme: macros, !ifndef, local labels. The main build has none of that, so
@@ -237,10 +282,17 @@ writeFileSync(OUT, JSON.stringify({
         'ink is the C64 colour for colour RAM, background is black.',
   src: SRC, threshold: THR, ink: INK, glyphs: glyphs.length, budget: BUDGET,
   fullGlyphs, mergedPixels: merged,
+  // quoteGlyphs: the IMAGE's own glyphs, the first ones. The title (make-title.mjs) is stamped from
+  // these alone, so the controls' glyphs after them never reach it -- and never change it.
+  // controls/prompt/controlsRow: the instructions page's text and first row; instr: its 1000-byte map
+  ...(TEXT.length ? { quoteGlyphs: glyphs.length - textGlyphs, controls: TEXT_ONLY, ...(PROMPT ? { prompt: PROMPT } : {}),
+                      controlsRow: TEXT_ROW, controlsGlyphs: textGlyphs, instr,
+                      // promptRow: the prompt's row, inked apart from the controls (loader-src.mjs PROMPT_INK)
+                      ...(PROMPT ? { promptRow: TEXT_ROW + TEXT.length - 1 } : {}) } : {}),
   // packedAt/packedLen are what build-iray.mjs checks against loader-src.mjs's QUOTE_SCR and the
   // blob it expects: the packed bytes are opaque, so a moved address must fail the BUILD rather
   // than decrunch a picture into the wrong place.
-  ...(PACK ? { packedAt: QUOTE_SCR, packedLen: blob.length, packed, decr } : {}),
+  ...(PACK ? { packedAt: BASE, packedLen: blob.length, packed, decr } : {}),
   chars: glyphs.flat(), screen,
 }, null, 1));
 console.error(`${OUT}: ${SRC} thr ${THR} -> ${glyphs.length} glyphs ` +

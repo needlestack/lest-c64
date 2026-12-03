@@ -88,6 +88,7 @@ for (const [name, prg, want] of [['install-c64.prg', KRILL_INST_PRG, KRILL_INSTA
 
 
 const hx4 = n => '$' + n.toString(16).padStart(4, '0');
+const hx2 = n => '$' + n.toString(16).padStart(2, '0');
 const petscii = s => [...s].map(c => c.charCodeAt(0)).join(',');
 // A KERNAL SETNAM length, FROM THE NAME. Every boot-time SETNAM said `lda #$04` beside a name that
 // happened to be four letters (IQOT, IRAY, IFBT), and IFBT's fallback spelled IQOT out in hex as
@@ -113,6 +114,13 @@ export const QUOTE_NAME = 'IQOT';
 // where the level art (IAR0-3, ISOK at $f380) eventually lands, and those files go LAST, behind a
 // blanked screen (the build's disk line marks them *).
 export const QUOTE_SCR = 0xf400, QUOTE_CHR = 0xf800;
+// THE INSTRUCTIONS PAGE (2026-12-03): shown before the quote, in the quote's charset, on its own map in
+// the 1K below it. Nothing loads at $f000-$f3ff before the last files (IPIC's tail and the level art,
+// which land behind the title), so it lives as long as the quote does; the blob decrunches from here.
+export const INSTR_SCR = 0xf000;
+// The page's inks, for both boots (the cart's through build-iray): the controls and the prompt.
+// 2026-12-03: controls grey 3 and prompt grey 2 first; then the other way round, which the user kept.
+export const INSTR_INK = 0x0c, PROMPT_INK = 0x0f;
 
 // ---- THE BOOT IS THREE FILES, NOT ONE ----
 // The one file loaded at KERNAL speed is the black screen: ~290 bytes/sec, and nothing can run
@@ -162,9 +170,21 @@ const SW_COL = 0x0334, SW_ACC = 0x0335, SW_PG = 0x0337, SW_BASE = 0x0338,
       // one): the columns left for Krill to paint depend on how far the first stage got, so it
       // cannot be one constant in the body any more
       SW_STEP2 = 0x033c;
+// Jiffies (60 a second on both machines: the KERNAL's IRQ timer is set for 60 Hz on PAL too).
+// QUOTE_MIN: the least the quote shows when the press came late -- after the loads under it were done --
+// as long as the cart's (QUOTE_S); a fresh press cuts it short, as on the cart. Pressed in time, the
+// loads alone outlast it and the boot just goes on. TITLE_MIN: the least LEST shows (the cart's TITLE_S).
+const QUOTE_MIN = 8 * 60, TITLE_MIN = 120;
 export const SWEEP_AT = 0x0340;
 const SW_IRQ = SWEEP_AT, SW_TICK = SWEEP_AT + 3,  // a jump table, so no entry's address depends
-      SW_TITLE = SWEEP_AT + 6;                    //   on how long the code turns out to be
+      SW_TITLE = SWEEP_AT + 6,                    //   on how long the code turns out to be
+      // THE BOOT'S PRESS (wait builds only, see waitSource) is a block of its own at WAIT_AT: the sweep's
+      // has no room for it below $0400, nor the body below $0800. $c800-$cbff is idle through the whole
+      // boot -- ICHR fills $c000-$c7ff, KERNAL's scratch screen is KSCR at $cc00, and the game makes
+      // its charset B here only at entry (build-iray.mjs checks no boot file lands on it).
+      SW_WAIT = 0xc800, SW_HOLD = 0xc803, SW_KEY = 0xc806,
+      SW_KPAGE = 0xc809;   // kPage, the first byte after the jump table: the sweep reads it (swPant)
+export const WAIT_AT = SW_WAIT;
 
 // ---- THE TITLE (LEST): the last ~20% of the load -----------------------------------------------
 // The sweep runs its 40 columns over the first TITLE_AT of the time the quote is up; the tick that
@@ -176,13 +196,117 @@ const SW_IRQ = SWEEP_AT, SW_TICK = SWEEP_AT + 3,  // a jump table, so no entry's
 // not here, so the blank they used to need is gone and the title holds until level 1 appears.
 export const TITLE_CHR = 0xe000, TITLE_COL = 0xe200, TITLE_SCR = 0xe400;
 export const TITLE_AT = 0.8;
-const sweepSource = (title) => `        * = ${hx4(SWEEP_AT)}
+// wait: the boot opens on THE INSTRUCTIONS PAGE and holds it for a press (the user, 2026-12-03), so the
+// sweep's last column does NOT switch to the title: swWait does, once the loads are done.
+// waitSource: the boot's press, assembled at WAIT_AT and copied there by IQOT beside the sweep.
+//   swKey   every sweep tick, both phases: a FRESH press of FIRE (either port) or SPACE on the
+//           instructions page puts the quote up. The loads go on under both pages.
+//   swWait  the body, its loads under the quote done: the press if it has not come yet, the quote's
+//           least time if it came late, then LEST.
+//   swHold  the body, the last loads in: LEST's least time.
+// THE SWEEP UNDER THE INSTRUCTIONS counts its columns but paints none (swPant reads kPage): colour RAM
+// is shared by both pages, and the page has inks of its own. The press paints them all at once, grey 3
+// where the load has been and grey 2 ahead of it, so the quote comes up showing the progress so far.
+const waitSource = (title, qd018) => `        * = ${hx4(SW_WAIT)}
+        jmp swWait
+        jmp swHold
+        jmp swKey
+kPage:  !byte 0                 ; $ff once the quote is up
+kArm:   !byte 0                 ; fire/SPACE seen UP since the page went up: the next press is fresh
+kSkip:  !byte 0                 ; $ff: a fresh press on the quote -- LEST as soon as the loads are done
+kT0:    !byte 0,0               ; the jiffy clock ($a2,$a1) when the quote went up; then LEST's
+
+; ---- swKey: a FRESH press on the instructions page puts the quote up (see above); a fresh press on
+; the quote sets kSkip, for swWait: "if the person presses a button on the quote screen before loading
+; is done, that means go to LEST as soon as the loading is done" (the user, 2026-12-03) ----
+swKey:  jsr swRd1
+        bne skUp
+        lda kArm
+        beq sk9                 ; a press from before this page: not this one
+        lda #$00
+        sta kArm                ; the next counts only once this one is let go
+        bit kPage
+        bpl skQ
+        lda #$ff                ; on the quote: skip its time
+        sta kSkip
+        rts
+skQ:    lda #$ff
+        sta kPage
+        lda #${'$' + qd018.toString(16)}
+        sta $d018               ; THE QUOTE: screen ${hx4(QUOTE_SCR)}, charset ${hx4(QUOTE_CHR)}
+        ldx #$00                ; its colours: grey 3 where the sweep has been, grey 2 ahead of it
+skc1:   lda #$0c
+        cpx ${hx4(SW_COL)}
+        bcs skc2
+        lda #$0f
+skc2:${[...Array(25)].map((_, r) => `
+        sta ${hx4(0xd800 + 40 * r)},x`).join('')}
+        inx
+        cpx #40
+        bne skc1
+        lda $a2
+        sta kT0
+        lda $a1
+        sta kT0+1
+sk9:    rts
+skUp:   lda #$01
+        sta kArm
+        rts
+
+; ---- swWait (the body, its loads under the quote done): the press, if it has not come; then the
+; quote's QUOTE_MIN, unless a fresh press on it (swKey, in the IRQ, then and now) said go ----
+swWait: bit kPage               ; the instructions still up: wait for the press
+        bpl swWait
+swW1:   bit kSkip
+        bmi swGo                ; pressed on the quote: LEST now
+        sei                     ; the quote's time so far, both bytes of the clock from one moment
+        lda $a2
+        sec
+        sbc kT0
+        tax
+        lda $a1
+        sbc kT0+1
+        cli
+        cmp #>${QUOTE_MIN}
+        bcc swW1
+        bne swGo
+        cpx #<${QUOTE_MIN}
+        bcc swW1
+swGo:
+${title ? `        jsr ${hx4(SW_TITLE)}
+` : ''}        lda $a2                 ; LEST's time starts now (swHold)
+        sta kT0
+        rts
+; swHold: LEST up for at least TITLE_MIN jiffies, however quick the last loads
+swHold: lda $a2
+        sec
+        sbc kT0
+        cmp #${TITLE_MIN}
+        bcc swHold
+        rts
+; swRd1: FIRE (either port) or SPACE, Z set = down. Interrupts off for the read (and restored: swKey
+; runs in the IRQ, and in the first phase's mainline): the KERNAL's IRQ scans these same ports.
+swRd1:  php
+        sei
+        lda #$7f                ; SPACE's column (and port 1's FIRE pulls the same line)
+        sta $dc00
+        lda $dc01
+        ldx #$ff
+        stx $dc00
+        and $dc00               ; ...and port 2's FIRE: $dc00 with no column out
+        plp
+        and #$10
+        rts
+`;
+const sweepSource = (title, wait = false) => `        * = ${hx4(SWEEP_AT)}
         jmp swIrq
         jmp swTick
 ${title ? `        jmp swTitle` : `        rts                     ; no title: SW_TITLE does nothing (the table keeps its shape)
         !byte 0,0`}
 
-swIrq:  lda $e3                 ; pages of the file in flight = end page - load page. Krill's
+
+swIrq:${wait ? `  jsr ${hx4(SW_KEY)}     ; the press, every tick of this phase
+        ` : ''}lda $e3                 ; pages of the file in flight = end page - load page. Krill's
         sec                     ;   loads are blocking, so nothing in the mainline can watch
         sbc $e1                 ;   them -- but Krill is "arbitrarily interruptible" and
         bcs swi1                ;   END_ADDRESS_API keeps this pair current while it loads, for
@@ -203,7 +327,8 @@ swi3:   jmp $ea31               ; on to the KERNAL's own handler
         ; ~290 B/s against 53 KB at Krill's ~4.9 KB/s. A sweep proportional to bytes sits still
         ; for the first fourteen seconds and then runs across in ten. Proportional to TIME is
         ; what a progress display means.
-swTick: inc ${hx4(SW_PG)}
+swTick:${wait ? ` jsr ${hx4(SW_KEY)}     ; ...and every page of the first (no IRQ of ours runs there)
+        ` : ''}inc ${hx4(SW_PG)}
         lda ${hx4(SW_ACC)}
         clc
         adc ${hx4(SW_STEP)}
@@ -222,10 +347,12 @@ swPant: lda ${hx4(SW_COL)}      ; one column of colour RAM to grey3, all 25 rows
         cmp #$28
         bcs spn9
         inc ${hx4(SW_COL)}
-        sta $fb                 ; $fb/$fc: free zero page, and clear of Krill's $e0-$e7
+${wait ? `        bit ${hx4(SW_KPAGE)}     ; NOT ON THE INSTRUCTIONS PAGE (the user, 2026-12-03: "i don't want the
+        bpl spn9                ;   sweep on this page"): the column counts, unpainted; swKey paints them all
+` : ''}        sta $fb                 ; $fb/$fc: free zero page, and clear of Krill's $e0-$e7
         lda #$d8
         sta $fc
-        ldx #$19
+        ldx #$19                ; rows 0 to 24
         ldy #$00
 spn1:   lda #$0f
         sta ($fb),y
@@ -237,7 +364,7 @@ spn1:   lda #$0f
         inc $fc
 spn2:   dex
         bne spn1
-${title ? `        lda ${hx4(SW_COL)}      ; was that the LAST column? Then the quote has had its time
+${title && !wait ? `        lda ${hx4(SW_COL)}      ; was that the LAST column? Then the quote has had its time
         cmp #$28
         beq swTitle
 ` : ''}spn9:   rts
@@ -398,7 +525,10 @@ ${lines.map(({ l, k, code }) => `ndTxt${k}: !byte ${code.join(',')}   ; "${l}"
 `).join('')}`;
 };
 
-function bodySource(files, entry, pages, first, step2, title, guard, palF = null) {
+// boot: { wait } -- wait: the boot opened on the instructions page (the user, 2026-12-03); once the
+// loads under the quote are done, swWait (the press, the quote's least time, LEST), the last loads, and
+// swHold (LEST for at least TITLE_MIN).
+function bodySource(files, entry, pages, first, step2, title, guard, palF = null, boot = {}) {
   let step = 0;
   const load = f => `
         lda #${'$' + (++step).toString(16).padStart(2, '0')}
@@ -550,12 +680,15 @@ hcpok:  lda #$37
         sta $01
         cli
 ${files.filter(f => !f.first && !f.last && !f.runtime).map(load).join('\n')}
-${title ? `        jsr ${hx4(SW_TITLE)}     ; the last files land on the QUOTE: be sure it is not on screen
+${boot.wait ? `        jsr ${hx4(SW_WAIT)}     ; THE LOADS UNDER THE QUOTE ARE DONE: the press, if not yet; the quote's
+                                ;   least time, if it came late; then the title (swWait switches to it)
+` : ''}${title && !boot.wait ? `        jsr ${hx4(SW_TITLE)}     ; the last files land on the QUOTE: be sure it is not on screen
                                 ;   (the sweep normally switched already; this covers a slow run)
-` : `        lda #$0b                ; screen OFF: the last two files land on the quote, and black is
+` : title ? '' : `        lda #$0b                ; screen OFF: the last two files land on the quote, and black is
         sta $d011               ;   a better last frame than the picture coming apart
 `}${files.filter(f => f.last && !f.runtime).map(load).join('\n')}
-        sei                     ; $0314 must not point into a boot body IMG has already buried,
+${boot.wait && title ? `        jsr ${hx4(SW_HOLD)}     ; LEST up for at least TITLE_MIN, however quick the last loads
+` : ''}        sei                     ; $0314 must not point into a boot body IMG has already buried,
         lda #$31                ;   not even for the one frame before the game sets its own
         sta $0314
         lda #$ea
@@ -579,7 +712,7 @@ ${names}
 
 // Returns the PRG bytes for the stub: BASIC header, a copy loop that lifts Krill's resident and
 // the body into place below $0801, the two as data, and Krill's install routine at KRILL_INSTALL.
-export function buildLoader(assemble, files, entry, step2, title = null, palF = null) {
+export function buildLoader(assemble, files, entry, step2, title = null, palF = null, boot = {}) {
   const first = files.find(f => f.first);
   const holePages = Math.ceil((first.length ?? 2048) / 256);
   if (holePages > 16) throw new Error(`the file under the I/O hole is ${first.length} bytes; the hole is 4K`);
@@ -590,7 +723,7 @@ export function buildLoader(assemble, files, entry, step2, title = null, palF = 
     `screen at ${hx4(KSCR)}. Lower KSTAGE -- everything below it is still empty at this point.`);
   const GUARD_AT = KRILL_RESDATA + KRILL_RES.length;     // IRAY's tail, after the resident's bytes
   const guard = assemble(guardSource(GUARD_AT));
-  const body = assemble(bodySource(files, entry, holePages, first, step2, title, guard.labels, palF));
+  const body = assemble(bodySource(files, entry, holePages, first, step2, title, guard.labels, palF, boot));
   if (LOADER_RUN + body.bytes.length > 0x0800) throw new Error(
     `the boot body is ${body.bytes.length} bytes and runs past $0800 from ${hx4(LOADER_RUN)}, ` +
     `into the image it is about to load. Krill's resident takes $0400-$0612 below it.`);
@@ -696,8 +829,10 @@ nq:     !byte ${petscii(nextName)}
 // destination from the stream's first three bytes, and a raw stream has no such header.
 // Backward is exomizer's default and the pairing exodecrunch.asm expects with DECRUNCH_FORWARDS
 // left at 0: the packed bytes are read from the END downwards, so the pointer starts one past.
-export function buildQuote(assemble, q, irayName, step1, title = null, step2 = 1) {
+export function buildQuote(assemble, q, irayName, step1, title = null, step2 = 1, wait = false) {
   const d018 = (((QUOTE_SCR - 0xc000) >> 10) << 4) | (((QUOTE_CHR - 0xc000) >> 11) << 1);
+  if (wait && !q.instr) throw new Error('a boot that waits for a press opens on the instructions page: quote-screen.json has none');
+  const id018 = (((INSTR_SCR - 0xc000) >> 10) << 4) | (((QUOTE_CHR - 0xc000) >> 11) << 1);
   if (q.decr.at !== EXO_CODE) throw new Error(
     `the decruncher in quote-screen.json is assembled for ${hx4(q.decr.at)} but this build puts ` +
     `it at ${hx4(EXO_CODE)}. Re-run make-quote.mjs -- the bytes are position-dependent.`);
@@ -705,7 +840,11 @@ export function buildQuote(assemble, q, irayName, step1, title = null, step2 = 1
   // baked in when acme assembled it. Its last instruction's OPERAND is the read pointer, so the
   // two bytes that qrun writes are inside the code, at a fixed offset. Both are checked below.
   const qbLo = EXO_GETBYTE + 12;
-  const sweep = [...assemble(sweepSource(title)).bytes];
+  const sweep = [...assemble(sweepSource(title, wait)).bytes];
+  const waitL = wait ? assemble(waitSource(title, d018)) : null;
+  if (wait && waitL.labels.kPage !== SW_KPAGE) throw new Error(`kPage is at ${hx4(waitL.labels.kPage)}, not SW_KPAGE ${hx4(SW_KPAGE)}`);
+  const waitB = wait ? [...waitL.bytes] : [];
+  if (waitB.length > 256 || SW_WAIT + waitB.length > 0xcc00) throw new Error(`the boot's press block is ${waitB.length} bytes at ${hx4(SW_WAIT)}: it must stay below KSCR`);
   if (SWEEP_AT + sweep.length > 0x0400) throw new Error(
     `the sweep block is ${sweep.length} bytes at ${hx4(SWEEP_AT)} and runs into $0400, where ` +
     `Krill's resident goes`);
@@ -751,8 +890,9 @@ qshow:  sei                     ; ${hx4(QUOTE_SCR)} is under the KERNAL ROM, so 
         lda $dd00
         and #$fc                ; %00 = bank 3. The CIA's bank lines are inverted.
         sta $dd00
-        lda #${'$' + d018.toString(16)}
-        sta $d018               ; screen ${hx4(QUOTE_SCR)}, charset ${hx4(QUOTE_CHR)}
+${wait ? `        lda #${'$' + id018.toString(16)}
+        sta $d018               ; THE INSTRUCTIONS PAGE first: screen ${hx4(INSTR_SCR)}, charset ${hx4(QUOTE_CHR)}` : `        lda #${'$' + d018.toString(16)}
+        sta $d018               ; screen ${hx4(QUOTE_SCR)}, charset ${hx4(QUOTE_CHR)}`}
         lda #$c8
         sta $d016               ; 40 columns, NOT multicolour: the quote is a hi-res charset
 
@@ -766,7 +906,7 @@ qshow:  sei                     ; ${hx4(QUOTE_SCR)} is under the KERNAL ROM, so 
         sta $0288
         jsr $e544               ; CLRSCR
         ldx #$00
-qcol:   lda #$0c                ; grey2 over all of colour RAM, which the charset assumes
+qcol:   lda #${wait ? hx2(INSTR_INK) : '$0c'}                ; ${wait ? 'INSTR_INK over all of colour RAM: the instructions (swKey brings the quote its own)' : 'grey2 over all of colour RAM, which the charset assumes'}
                                 ; GREY2, NOT GREY1, tuned in VICE (2026-11-29, the user): grey1 -> grey3 was
                                 ;   tried for a real C64, where grey2 -> grey3 is too subtle, but monitor gamma
                                 ;   varies and the emulator is what most players see
@@ -776,8 +916,13 @@ qcol:   lda #$0c                ; grey2 over all of colour RAM, which the charse
         sta $db00,x
         inx
         bne qcol
-        lda #$1b
-        sta $d011               ; and the quote is up. It stays up for the rest of the boot.
+${wait && q.promptRow !== undefined ? `        ldx #40                 ; the prompt in PROMPT_INK
+        lda #${hx2(PROMPT_INK)}
+qpr:    sta ${hx4(0xd800 + 40 * q.promptRow - 1)},x
+        dex
+        bne qpr
+` : ''}        lda #$1b
+        sta $d011               ; and the first page is up${wait ? ': the instructions, until a press' : '. It stays up for the rest of the boot.'}
 
         ldx #$00                ; the sweep's routines go to low RAM, where BOTH phases reach
 swcp:   lda swDat,x             ;   them -- IMG buries this file while they are still running
@@ -785,7 +930,13 @@ swcp:   lda swDat,x             ;   them -- IMG buries this file while they are 
         inx
         cpx #${'$' + sweep.length.toString(16).padStart(2, '0')}
         bne swcp
-        lda #$00                ; column 0, nothing loaded
+${wait ? `        ldx #$00                ; ...and the boot's press to WAIT_AT (see waitSource)
+swcw:   lda swWDat,x
+        sta ${hx4(SW_WAIT)},x
+        inx
+        cpx #${'$' + waitB.length.toString(16).padStart(2, '0')}
+        bne swcw
+` : ''}        lda #$00                ; column 0, nothing loaded
         sta ${hx4(SW_COL)}
         sta ${hx4(SW_ACC)}
         sta ${hx4(SW_ACC + 1)}
@@ -843,6 +994,7 @@ qstop:  inc $d020
         jmp qstop
 nr:     !byte ${petscii(irayName)}
 swDat:  !byte ${sweep.join(',')}
+${wait ? `swWDat: !byte ${waitB.join(',')}` : ''}
 pkDat:  !byte ${q.packed.join(',')}
 pkEnd:
 `;
@@ -1038,7 +1190,8 @@ ns:     !byte 0
 
 // IFBT: the C64 side. drv = IDRV's {track, sector}; qshow = IQOT's show-only entry; step1/step2
 // = the sweep's rates for THIS path's speed.
-export function buildFastboot(assemble, drv, qshow, step1, step2) {
+// wait: the boot opens on the instructions page, so the press is watched here too (keyv, below)
+export function buildFastboot(assemble, drv, qshow, step1, step2, wait = false) {
   // TWO digits always ("01"): DOS reads leading zeros fine, and a fixed width keeps IFBT's length
   // the same in both of the build's disk passes -- the pass that learns where IDRV landed must not
   // move it by growing a byte.
@@ -1116,8 +1269,10 @@ wa:     bit $dd00
         ; ---- 4. IQOT, show the quote, IRAY with the sweep running, then on to IRAY ----
 alive:  lda #<rtsx
         sta tickv
+        sta keyv
         lda #>rtsx
         sta tickv+1
+        sta keyv+1
         jsr rfile               ; IQOT (packed quote) to $4000
         jsr ${hx4(qshow)}       ; quote up, sweep installed
         lda #$${(step1 & 255).toString(16)}
@@ -1132,7 +1287,11 @@ alive:  lda #<rtsx
         sta tickv
         lda #>${hx4(SW_TICK)}
         sta tickv+1
-        jsr rfile               ; IRAY, a sweep tick per page
+${wait ? `        lda #<${hx4(SW_KEY)}     ; THE PRESS, every 16 bytes: under this phase's sei there is no IRQ, and
+        sta keyv                ;   a page's tick alone came ~11 times a second -- a quick tap fell
+        lda #>${hx4(SW_KEY)}     ;   between them (2026-12-03). This loop clocks the drive itself, so
+        sta keyv+1              ;   the time it costs only adds margin (see rbyte).
+` : ''}        jsr rfile               ; IRAY, a sweep tick per page
         lda $dd00
         and #$c7                ; leave CLK released for the KERNAL (the toggles may end low)
         sta $dd00
@@ -1200,9 +1359,14 @@ rh1:    sta ptr+1
 rst:    ldy #$00
         sta (ptr),y
         inc ptr
-        bne rnext
+        bne rk
         inc ptr+1
         jsr tickj               ; a page has arrived
+        jmp rnext
+rk:     lda ptr
+        and #$0f
+        bne rnext
+        jsr keyj                ; 16 bytes: the press (keyv)
 rnext:  dec cnt
         bne rb
         jsr ack
@@ -1249,6 +1413,7 @@ tog:    lda $dd00
         rts
 
 tickj:  jmp (tickv)
+keyj:   jmp (keyv)
 rtsx:   rts
 
 mrc:    !byte ${'M-R'.split('').map(c => c.charCodeAt(0)).join(',')},$c4,$e5,$03
@@ -1267,6 +1432,7 @@ clen:   !byte 0
 hdr:    !byte 0
 cnt:    !byte 0
 tickv:  !word 0
+keyv:   !word 0
 `;
   const out = assemble(src);
   return { prg: out.prg, len: out.prg.length - 2, labels: out.labels };
