@@ -5,7 +5,7 @@ A new 3D game for the Commodore 64
 > "He drove out the man, and at the east of the garden he placed cherubim and a
 > flaming sword that turned every way…"
 
-![Level 2: a corridor of walls with panel seams, and an orb on the floor](art/screenshot-level2.png)
+![The LEST title painted across a bank of dark walls, weathered grey letters, with an orb on the floor beside them](art/promo-screen-big.png)
 
 **▶ [Watch the trailer](https://youtu.be/kMK4kG7PcVM)** &nbsp;·&nbsp; **[Play it in your browser](https://needlestack.github.io/lest-c64/)**
 
@@ -45,9 +45,13 @@ You can play it online right now at:
 
   https://needlestack.github.io/lest-c64/
 
-That plays the cartridge. Add `?disk` to the address to play the disk image
-instead (with its 1541 load times), or `?dvorak` for the Dvorak build (see
-Building).
+Or at the itch.io indie gaming site:
+
+  https://needlestack.itch.io/lest-c64
+
+Those play the cartridge version. If you want to play the disk version (with
+1541 load times), you can add `?disk` to the GitHub address. You can also
+add `?dvorak` to get the Dvorak build (see Building).
 
 Or if you prefer, you can use [VICE](https://vice-emu.sourceforge.io/) with
 the disk image [`lest-c64.d64`](lest-c64.d64) in this repository, or the
