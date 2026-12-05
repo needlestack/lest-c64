@@ -4,6 +4,15 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>LEST</title>
+<script>
+  // EMBEDDED (2026-12-04): inside another site's frame -- itch.io's -- the page is the game alone. That
+  // site has the title and the text, and its frame has no room for this page's title line, controls
+  // column or footer: the controls were clipped and the title took the top fifth (the user). The game
+  // shows its own controls at boot since v1.0.1. ?embed shows it outside a frame, to try. Set here, in
+  // the head, so the first frame is already laid out.
+  if (window.self !== window.top || new URLSearchParams(location.search).has('embed'))
+    document.documentElement.classList.add('embed');
+</script>
 <meta name="description" content="LEST, a new Commodore 64 game by Jonathan Field, playing in your browser.">
 <style>
   /* The page around the game: a dark room, a monitor in it, the controls under it. */
@@ -38,6 +47,15 @@
     .controls .keys { gap: 40px; }
     .controls table { font-size: 13px; }
   }
+  /* ---- EMBEDDED (see the script in the head): the screen fills the frame at its own shape, on black ---- */
+  html.embed { --page: min(100vw, calc(100svh * var(--ar))); }
+  html.embed, html.embed body { background: #000; }
+  html.embed body { padding: 0; min-height: 100svh; justify-content: center; }
+  html.embed h1, html.embed .hint, html.embed .strip, html.embed .note { display: none; }
+  html.embed .monitor { background: none; padding: 0; border-radius: 0; box-shadow: none; }
+  html.embed .glass { border-radius: 0; box-shadow: none; }
+  /* the controls go too where there is a keyboard; on a touch screen their keys ARE the controls */
+  @media (pointer: fine) { html.embed .controls { display: none; } }
   * { box-sizing: border-box; }
   html, body { margin: 0; background: var(--room); color: var(--ink); }
   body {
@@ -239,6 +257,16 @@
     'lockMouse': 'disabled',               // no pointer grab on a click: the C64 core says it has a
                                            //   mouse, so EmulatorJS would lock it, and LEST uses none
   };
+  // EMBEDDED, A THINNER BORDER (2026-12-04): in a frame of someone else's page every pixel counts, and
+  // the C64's border is a fifth of the picture's height (NTSC: 384 x 247 around the 320 x 200 screen,
+  // ~32 px a side, 23-24 lines above and below). The core crops it to an 8-pixel border all round --
+  // still a C64's frame, not a cut-off picture. LEST draws nothing in the border. The screen takes the
+  // cropped shape by itself (EJS_onGameStart asks the core for its aspect).
+  if (document.documentElement.classList.contains('embed')) Object.assign(EJS_defaultOptions, {
+    'vice_crop': 'manual',
+    'vice_manual_crop_left': '24', 'vice_manual_crop_right': '24',
+    'vice_manual_crop_top': '15', 'vice_manual_crop_bottom': '16',
+  });
   EJS_Buttons = {                          // its own toolbar: play/pause, mute, volume and fullscreen
     playPause: true, restart: false,
     mute: true, settings: false, fullscreen: true,
