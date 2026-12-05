@@ -235,8 +235,28 @@
   const CART = !new URLSearchParams(location.search).has('disk');
   EJS_gameUrl = `${DVORAK ? 'alternates/lest-c64-dvorak' : 'lest-c64'}.${CART ? 'crt' : 'd64'}`;   // the committed games (the Dvorak one in alternates/)
   EJS_gameName = 'LEST';
-  EJS_startOnLoaded = false;               // ONE click, on Play: it is the interaction the browser wants
-  EJS_startButtonName = 'Play';            //   before it allows sound, so the game is heard from its
+  // ON ITCH.IO IT STARTS BY ITSELF (2026-12-05). itch.io puts the game behind its own "Run game"
+  // button, so our Play was a second click for the same thing. Its frame comes from *.itch.zone (the
+  // uploaded copy of this page) with allow="autoplay", which lets that first click count for the sound
+  // here in Chrome. Only itch.io: another site may frame us with no button of its own, and the game
+  // would start, unheard, before anyone looked. ?autostart does it anywhere, to try.
+  // ONLY WHERE THE SOUND MAY START: Safari keeps a frame's audio suspended until a click IN the frame,
+  // and the core paces itself by its audio, so started without one it decompressed and then sat on a
+  // black screen (the user, 2026-12-05; EmulatorJS's own "Click to resume" box covers this only on
+  // iOS). So ask first: a fresh AudioContext starts 'running' only where the browser would let the
+  // game's play. Where it starts 'suspended', the Play button stays, and its click unlocks the sound.
+  const soundAllowed = () => {
+    try {
+      const ac = new (window.AudioContext || window.webkitAudioContext)();
+      const ok = ac.state === 'running';
+      ac.close();
+      return ok;
+    } catch { return false; }
+  };
+  const AUTOSTART = ((/(^|\.)itch\.zone$/.test(location.hostname) && window.self !== window.top)
+    || new URLSearchParams(location.search).has('autostart')) && soundAllowed();
+  EJS_startOnLoaded = AUTOSTART;           // otherwise ONE click, on Play: it is the interaction the browser
+  EJS_startButtonName = 'Play';            //   wants before it allows sound, so the game is heard from its
   EJS_alignStartButton = 'center';         //   first second, and it gives the game the keyboard
   EJS_disableDatabases = true;             // never a cached copy of an older disk
   EJS_disableLocalStorage = true;          // and never a visitor's old settings over these
@@ -417,6 +437,10 @@
     if (bar) new MutationObserver(() => {
       if (e.paused && bar.classList.contains('ejs_menu_bar_hidden')) bar.classList.remove('ejs_menu_bar_hidden');
     }).observe(bar, { attributes: true, attributeFilter: ['class'] });
+    // ---- started by itself (AUTOSTART): no Play click gave the game the keyboard, so give it now.
+    // In a frame the browser may refuse until the player clicks into it (Chrome keeps a frame from
+    // taking the focus away from the page around it); then that click does it, as it always did.
+    if (AUTOSTART) e.elements?.parent?.focus();
     // ---- the screen takes the picture's own shape ----
     // The core settles its geometry a moment after it starts (the model option applies, the borders
     // are measured), so ask a few times rather than once.
