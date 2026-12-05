@@ -696,7 +696,7 @@ if (PRUNE) {
 }
 const b = [];
 const str = (s, len) => { for (let k = 0; k < len; k++) b.push(k < s.length ? s.charCodeAt(k) : 0); };
-str('GTS5', 4); str('Deep', 32); str('', 32); str('', 32);
+str('GTS5', 4); str('Deep', 32); str('Jonathan Field', 32); str('2026 MIT licence', 32);   // author, copyright: see README, Credits and licence
 b.push(1);
 // a transpose entry {t}: TRANSUP $F0+t (0..14), TRANSDOWN $F0-|t| (-1..-15), GoatTracker's gcommon.h
 ORDER.forEach((o, c) => b.push(o.length + 1, ...o.map(x => typeof x === 'number' ? x : 0xf0 + x.t), 0xff, KRESTART[c] ?? RESTART));

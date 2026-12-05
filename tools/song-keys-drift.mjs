@@ -190,7 +190,7 @@ const ORDER = V.map(m => { const all = [...Array(TOTAL)].map((_, r) => m.get(r) 
   return out; });
 const b = [];
 const str = (x, len) => { for (let k = 0; k < len; k++) b.push(k < x.length ? x.charCodeAt(k) : 0); };
-str('GTS5', 4); str('Keys drift', 32); str('', 32); str('', 32);
+str('GTS5', 4); str('Keys drift', 32); str('Jonathan Field', 32); str('2026 MIT licence', 32);   // author, copyright: see README, Credits and licence
 b.push(1);
 for (const ol of ORDER) b.push(ol.length + 1, ...ol, 0xff, 0);
 b.push(...SOUNDS);

@@ -124,7 +124,7 @@ const orders = [0, 1, 2].map(v => { const a = A.orders[v], b = B.orders[v].map(x
 // ---- write ----
 const out = [];
 const str = (s, len) => { for (let k = 0; k < len; k++) out.push(k < s.length ? s.charCodeAt(k) : 0); };
-str('GTS5', 4); str('Spell', 32); str('', 32); str('', 32);
+str('GTS5', 4); str('Spell', 32); str('Jonathan Field', 32); str('2026 MIT licence', 32);   // author, copyright: see README, Credits and licence
 out.push(1);
 for (const o of orders) out.push(o.length + 1, ...o, 0xff, 1);
 if (instr.length > 63 || P.length > 208) throw new Error(`${instr.length} instruments, ${P.length} patterns`);

@@ -714,7 +714,7 @@ const ORDER = CALM ? (() => { const e = pat([]), lead = LEADROWS.map((_, k) => l
 // ---- the .sng (GoatTracker 2 "GTS5") ----
 const b = [];
 const str = (s, len) => { for (let k = 0; k < len; k++) b.push(k < s.length ? s.charCodeAt(k) : 0); };
-str('GTS5', 4); str('G Bb', 32); str('', 32); str('', 32);
+str('GTS5', 4); str('G Bb', 32); str('Jonathan Field', 32); str('2026 MIT licence', 32);   // author, copyright: see README, Credits and licence
 b.push(1);                                             // one subtune
 for (const o of ORDER) b.push(o.length + 1, ...o, 0xff, o.length > RESTART ? RESTART : 0);   // loop to the top (or past the intro)
 b.push(INSTR.length);

@@ -10,7 +10,7 @@ import { writeFileSync } from 'fs';
 const OUT = process.argv[2] ?? 'music/empty.sng';
 const b = [];
 const str = (s, len) => { for (let k = 0; k < len; k++) b.push(k < s.length ? s.charCodeAt(k) : 0); };
-str('GTS5', 4); str('Empty', 32); str('', 32); str('', 32);
+str('GTS5', 4); str('Empty', 32); str('Jonathan Field', 32); str('2026 MIT licence', 32);   // author, copyright: see README, Credits and licence
 b.push(1);                                              // one subtune
 for (let c = 0; c < 3; c++) b.push(2, 0, 0xff, 0);      // orderlist: pattern 0, RST to 0
 b.push(1, 0, 0, 0, 0, 0, 0, 0, 0x02, 0x09); str('Silent', 16);   // one instrument, no tables

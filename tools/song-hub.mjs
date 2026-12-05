@@ -317,7 +317,7 @@ const RESTART = [v1Intro.length, v2Intro.length, 0];
 // ---- the .sng (GoatTracker 2 "GTS5") ----
 const b = [];
 const str = (s, len) => { for (let k = 0; k < len; k++) b.push(k < s.length ? s.charCodeAt(k) : 0); };
-str('GTS5', 4); str('Hub', 32); str('', 32); str('', 32);
+str('GTS5', 4); str('Hub', 32); str('Jonathan Field', 32); str('2026 MIT licence', 32);   // author, copyright: see README, Credits and licence
 b.push(1);
 ORDER.forEach((o, v) => b.push(o.length + 1, ...o, 0xff, RESTART[v]));
 b.push(INSTR.length);

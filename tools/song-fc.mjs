@@ -439,7 +439,7 @@ const RESTART = o => PULSE ? Math.min(KICK_IN, o.length - 1) : 0;   // loop to t
 // ---- the .sng (GoatTracker 2 "GTS5") ----
 const b = [];
 const str = (s, len) => { for (let k = 0; k < len; k++) b.push(k < s.length ? s.charCodeAt(k) : 0); };
-str('GTS5', 4); str('F C', 32); str('', 32); str('', 32);
+str('GTS5', 4); str('F C', 32); str('Jonathan Field', 32); str('2026 MIT licence', 32);   // author, copyright: see README, Credits and licence
 b.push(1);                                             // one subtune
 for (const o of ORDER) b.push(o.length + 1, ...o, 0xff, RESTART(o));   // loop to the top (PULSE: past the first strikes)
 b.push(INSTR.length);

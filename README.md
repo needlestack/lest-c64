@@ -202,12 +202,13 @@ src/build-iray.mjs`).
 
 ## Credits and licence
 
-Everything in this repository -- the code, the art in `art/`, the end-scene
-picture and the level designs -- by Jonathan Field, written with Claude
-(Anthropic) in Claude Code, is released under the [MIT licence](LICENSE).
+Everything in this repository -- the code, the art in `art/`, the music in
+`music/`, the end-scene picture and the level designs -- by Jonathan Field,
+written with Claude (Anthropic) in Claude Code, is released under the [MIT licence](LICENSE).
 
 Included third-party code keeps its own licence:
 
 - **Loader by Krill** (Gunnar Ruthenberg), BSD 3-clause. See [`krill/README-krill`](krill/README-krill).
 - **The fast first stage** (`IFBT`/`IDRV` in `src/loader-src.mjs`) adapts the idea of [fastboot1541](https://github.com/mist64/fastboot1541) by Michael Steil: have the drive read its own code off the disk, so almost nothing crosses the slow bus before a fast loader is running.
 - **Exomizer decruncher** by Magnus Lind ([`src/exodecrunch.asm`](src/exodecrunch.asm)), under the notice in that file.
+- **GoatTracker 2 playroutine** by Lasse Öörni (Cadaver), built into each song by `gt2reloc`, with this project's patch ([`music/goattracker-player.patch`](music/goattracker-player.patch)). Its source (`src/player.s` in GoatTracker) says it is not under GoatTracker's GPL: the routine and song binaries made with it may be used freely, for any purpose.
