@@ -10,13 +10,14 @@
 import { fileURLToPath } from 'url';   // a FILE path: .pathname is URL-encoded (a space is %20)
 import { execFileSync } from 'child_process';
 import { existsSync } from 'fs';
+import { isAbsolute } from 'path';
 
 // SOURCE ART lives in art/. A bare file name ('goat6.png') means art/goat6.png; anything with a
 // slash is a path and is taken as given -- so IDOLART=some/other.png still points anywhere.
 // Resolved against this file, not the working directory, so a tool run from elsewhere finds it.
 const ART = fileURLToPath(new URL('../art/', import.meta.url));
 export const artPath = f => {
-  const p = f.includes('/') ? f : ART + f;
+  const p = f.includes('/') || isAbsolute(f) ? f : ART + f;   // isAbsolute: a Windows path has no '/'
   if (!existsSync(p)) throw new Error(`source art not found: ${p}`);
   return p;
 };
