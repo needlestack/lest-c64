@@ -3096,6 +3096,52 @@ iss${id}:  sbc dxv
 isw${id}:
 ${ispanSto}` + (last || SHYCOL ? '' : `
         lda errv`);
+// ISCASC: the four-column group as TWO cascades. The fast one is laid out for the column that takes
+// no Bresenham step -- its test falls through to the store, 1 cycle less than ispanCol's taken bcc --
+// and leaves on a step for the slow one, which does the steps, stores, and tests the NEXT column
+// itself: a step falls straight into that column's steps, no step goes back to the fast cascade's
+// store. Profiled (level 1 spin): after a stepless column the next steps 16-18% of the time, after a
+// step it steps again ~80% -- steps come in runs, so each cascade mostly stays put.
+// No inx per column: X holds the group's base and column k stores to colH+k,x; each cascade ends
+// in its own bottom -- four inx, the bounds test, and a taken bcc back to ITS OWN top -- so there is
+// no jmp per group, and a group that ends in the slow cascade starts the next one there (isST).
+// SHYCOL only: A carries err from column to column, which the bounds test must not touch.
+const ISCASC = SHYCOL && process.env.ISCASC !== '0';
+const stoK = k => `        !byte $9c,<colH+${k},>colH+${k}   ; = "sty colH+${k},x" (SHY, undocumented -- see STY_COLH_X)`;
+const iscLoop = (d, step, tail) => {
+  const fast = k => `        adc dyv
+        bcs ish${d}${k}            ; err+dyv crossed 256: handled below, out of line
+        cmp dxv
+        bcs iss${d}${k}            ; a step: to the slow cascade
+isw${d}${k}:
+${stoK(k)}`;
+  const bottom = (c, top) => `        inx
+        inx
+        inx
+        inx                     ; past the group's four columns (stored at colH+1..4,x)
+isC${c}${d}:  cpx #$00                ; PATCHED to spanR - 4 (isLim): four more?
+        bcc ${top}
+        jmp ${tail}             ; fewer than four left: the rolled tail`;
+  const slow = k => `iss${d}${k}:  sbc dxv
+        ${step}
+        cmp dxv
+        bcs iss${d}${k}
+${stoK(k)}
+` + (k < 4 ? `        adc dyv
+        bcs ish${d}${k + 1}
+        cmp dxv
+        bcc isw${d}${k + 1}          ; no step: back to the fast cascade` : bottom('S', `isST${d}`));
+  return `isFT${d}:
+${[1, 2, 3, 4].map(fast).join('\n')}
+${bottom('F', `isFT${d}`)}
+        ; (the 9th-bit handlers sit BETWEEN the cascades: both reach them, and they reach both)
+${[1, 2, 3, 4].map(k => ispanHi(`${d}${k}`, step)).join('\n')}
+isST${d}:  adc dyv                 ; the next group's first column, still in the slow cascade
+        bcs ish${d}1
+        cmp dxv
+        bcc isw${d}1            ; no step: the fast cascade's store
+${[1, 2, 3, 4].map(slow).join('\n')}`;
+};
 // The 9th bit of the error term, inline instead of a whole second interpolator.
 // err is always < dxv <= 159 at the top of a column, so errH is only ever set transiently
 // by the add -- there is no 16-bit state to carry between columns. Subtracting dxv while
@@ -13912,7 +13958,10 @@ plSB:   !fill 55, 0             ; DEADCODE-OK: read by hand
 ; frameCnt is bumped by the top-of-frame raster IRQ, so it counts 60ths of a second no matter
 ; how long the render took. Called from the main loop rather than from readKeys, so the WALK
 ; and STRAFE diagnostic builds move at the same speed a player does.
-${MOVEAT ? `${MASTEP_CODE}${MASTEP_DATA}` : ''}tickDelta:
+${MOVEAT ? `${MASTEP_CODE}${MASTEP_DATA}` : ''}        * = $bd00               ; @FLOAT (see compact.mjs): once a frame, from the main loop, and out of
+                                ;   the code stream -- between slA0..rfNext and castRay's cdda, where
+                                ;   its 56 bytes put those hot loops' pages out of step (ISCASC)
+tickDelta:
         ; frameCnt is READ ONCE. It used to be read twice -- once for the difference, once to store
         ; as lastMv -- and when the top-of-frame IRQ landed between the reads, that tick went into
         ; lastMv but never into dtv: lost. About one frame in eight (2026-10-15, level 9's spin),
@@ -13957,6 +14006,7 @@ tdM:    sta dtm
         lda #${DT_MAX}
 tdT:    sta dtt
         rts
+        * = $bd00               ; (the code stream again: tickDelta above floats)
 
 ${!AUTOMOVE && !TESTRIG ? `; (Only in a build that READS the keyboard: an auto-mover build -- every fps, regress and vprof
 ; workload -- calls its mover in readKeys' place, and the 195 bytes it never ran were exactly the
@@ -14802,7 +14852,32 @@ ${SEAMS || PIVOT ? `        lda remL                ; park the raw hit distance;
                                 ; and every translation prediction was garbage: walking, 11% of
                                 ; brackets landed against 66% with no translation term at all
                                 ; (tools/pivlab.mjs, 2026-10-15). Shipping builds have seams.` : ''}
-        rts
+isRt:   rts                     ; (interpSpan's early out lands here too: an rts in its reach)
+; interpSpan's ascending rolled tail (fewer than four columns left), AHEAD of the routine so isA8's
+; bounds test reaches it backwards; it exits to isRt above. Entered only from isA8.
+isA1:${SHYCOL ? '' : `   lda errv
+       `} inx
+        cpx spanR
+        bcs isRt               ; done: the rts just above
+        adc dyv                 ; carry clear: cpx fell through
+        bcs isAhi           ; 9th bit: same handling as the unrolled bodies
+        cmp dxv
+        bcc isAWr
+isAsb:  sbc dxv                 ; carry set by the cmp above / by this sbc
+        iny
+        cmp dxv
+        bcs isAsb
+isAWr:                          ; ${SHYCOL ? 'store h; A keeps err' : 'park err: A is needed for the stores'}
+${ispanSto}
+${SHYCOL ? '' : `        lda errv
+`}        jmp isA1
+isAhi: sec
+        sbc dxv
+        iny
+        bcs isAhi
+        cmp dxv
+        bcc isAWr
+        bcs isAsb           ; always
 
 ; ===== interpolate colH linearly across a same-face span [spanL,spanR] (Bresenham) =====
 interpSpan:
@@ -14811,7 +14886,7 @@ interpSpan:
         sbc spanL
         sta dxv                 ; width (>=1)
         cmp #$02
-        bcc isDn                ; no interior columns
+        bcc isRt                ; no interior columns (isDn is out of reach since ISCASC)
         ldx spanL
         lda colH,x
         sta hcur                ; h = colH[spanL]
@@ -14853,82 +14928,37 @@ isErr:  lda dxv
         ;   - no sec before "sbc dxv": the "cmp dxv" that got us there already set carry.
         ; 63% of columns take zero Bresenham steps and 23% take one, so the fixed per-column
         ; cost dominates and that is what these target -- 53 cycles/column down to 38.
-${SHYCOL ? `        ; SHYCOL: A carries err from column to column, so the group's bounds test may not
-        ; touch it. "x + 4 < spanR" becomes "x < spanR - 4" against an immediate patched once
-        ; per span; spanR < 4 patches 0, which no X is below. Falling through leaves carry
-        ; clear, as the bodies need.
+${ISCASC ? `        ; ISCASC: the bounds test is at the bottom of each cascade, against spanR - 4 patched
+        ; into BOTH bottoms of the direction this span runs; spanR < 4 patches 0, which no X is
+        ; below. The span enters through the fast bottom's test.
         lda spanR
         sec
         sbc #$04
         bcs isLim
         lda #$00
-isLim:  sta isA8+1
-        sta isDl8+1
-` : ''}        ldy hcur
+isLim:  tax
+        ldy hcur
+        lda syNeg
+        bne isLimD
+        stx isCFa+1
+        stx isCSa+1
         lda errv
-        ldx syNeg
-        bne isD8
         ldx spanL
-${SHYCOL ? `isA8:   cpx #$00                ; --- ascending, four columns per bounds test ---
-        bcs isA1                ; PATCHED to spanR - 4 (isLim); A is err, untouched` : `isA8:   txa                     ; --- ascending, four columns per bounds test ---
-        clc
-        adc #$04
-        cmp spanR
-        bcs isA1                ; fewer than four left: rolled tail below
-        lda errv                ; the test above needed A; err is where the last body left it`}
-${ispanCol('a1', 'iny')}
-${ispanCol('a2', 'iny')}
-${ispanCol('a3', 'iny')}
-${ispanCol('a4', 'iny', true)}
-        jmp isA8
-${ispanHi('a1','iny')}
-${ispanHi('a2','iny')}
-${ispanHi('a3','iny')}
-${ispanHi('a4','iny')}
-isA1:${SHYCOL ? '' : `   lda errv
-       `} inx
-        cpx spanR
-        bcs isDn
-        adc dyv                 ; carry clear: cpx fell through
-        bcs isAhi           ; 9th bit: same handling as the unrolled bodies
-        cmp dxv
-        bcc isAWr
-isAsb:  sbc dxv                 ; carry set by the cmp above / by this sbc
-        iny
-        cmp dxv
-        bcs isAsb
-isAWr:                          ; ${SHYCOL ? 'store h; A keeps err' : 'park err: A is needed for the stores'}
-${ispanSto}
-${SHYCOL ? '' : `        lda errv
-`}        jmp isA1
-isAhi: sec
-        sbc dxv
-        iny
-        bcs isAhi
-        cmp dxv
-        bcc isAWr
-        bcs isAsb           ; always
-isD8:   ldx spanL               ; --- descending ---
-${SHYCOL ? `isDl8:  cpx #$00                ; PATCHED to spanR - 4 (isLim)
-        bcs isD1` : `isDl8:  txa
-        clc
-        adc #$04
-        cmp spanR
-        bcs isD1
-        lda errv`}
-${ispanCol('d1', 'dey')}
-${ispanCol('d2', 'dey')}
-${ispanCol('d3', 'dey')}
-${ispanCol('d4', 'dey', true)}
-        jmp isDl8
-${ispanHi('d1','dey')}
-${ispanHi('d2','dey')}
-${ispanHi('d3','dey')}
-${ispanHi('d4','dey')}
+        jmp isCFa               ; --- ascending ---
+isLimD: stx isCFd+1
+        stx isCSd+1
+        lda errv
+        ldx spanL
+        jmp isCFd               ; --- descending ---
+isHdE:
+${iscLoop('a', 'iny', 'isA1')}
+; the descending rolled tail, ahead of its loop: nothing falls in (the ascending code above ends in a
+; jmp), and it exits to the rts just in front of it
+isDx:   rts
 isD1:${SHYCOL ? '' : `   lda errv
        `} inx
         cpx spanR
-        bcs isDn
+        bcs isDx               ; done: the rts just above
         adc dyv
         bcs isDhi           ; 9th bit: same handling as the unrolled bodies
         cmp dxv
@@ -14948,6 +14978,83 @@ isDhi: sec
         cmp dxv
         bcc isDWr
         bcs isDsb           ; always
+${iscLoop('d', 'dey', 'isD1')}
+` : `${SHYCOL ? `        ; SHYCOL: A carries err from column to column, so the group's bounds test may not
+        ; touch it. "x + 4 < spanR" becomes "x < spanR - 4" against an immediate patched once
+        ; per span; spanR < 4 patches 0, which no X is below. Falling through leaves carry
+        ; clear, as the bodies need.
+        lda spanR
+        sec
+        sbc #$04
+        bcs isLim
+        lda #$00
+isLim:  sta isA8+1
+        sta isDl8+1
+` : ''}        ldy hcur
+        lda errv
+        ldx syNeg
+        bne isD8
+        ldx spanL
+isHdE:
+${SHYCOL ? `isA8:   cpx #$00                ; --- ascending, four columns per bounds test ---
+        bcs isA1                ; PATCHED to spanR - 4 (isLim); A is err, untouched` : `isA8:   txa                     ; --- ascending, four columns per bounds test ---
+        clc
+        adc #$04
+        cmp spanR
+        bcs isA1                ; fewer than four left: rolled tail below
+        lda errv                ; the test above needed A; err is where the last body left it`}
+${ispanCol('a1', 'iny')}
+${ispanCol('a2', 'iny')}
+${ispanCol('a3', 'iny')}
+${ispanCol('a4', 'iny', true)}
+        jmp isA8
+${ispanHi('a1','iny')}
+${ispanHi('a2','iny')}
+${ispanHi('a3','iny')}
+${ispanHi('a4','iny')}
+; the descending rolled tail, AHEAD of its loop so isDl8's bounds test reaches it (ISCASC made the
+; bodies too long to branch over); nothing falls in: the ascending code above ends in a jmp
+isDx:   rts
+isD1:${SHYCOL ? '' : `   lda errv
+       `} inx
+        cpx spanR
+        bcs isDx               ; done: the rts just above
+        adc dyv
+        bcs isDhi           ; 9th bit: same handling as the unrolled bodies
+        cmp dxv
+        bcc isDWr
+isDsb:  sbc dxv
+        dey
+        cmp dxv
+        bcs isDsb
+isDWr:
+${ispanSto}
+${SHYCOL ? '' : `        lda errv
+`}        jmp isD1
+isDhi: sec
+        sbc dxv
+        dey
+        bcs isDhi
+        cmp dxv
+        bcc isDWr
+        bcs isDsb           ; always
+isD8:   ldx spanL               ; --- descending ---
+${SHYCOL ? `isDl8:  cpx #$00                ; PATCHED to spanR - 4 (isLim)
+        bcs isD1` : `isDl8:  txa
+        clc
+        adc #$04
+        cmp spanR
+        bcs isD1
+        lda errv`}
+${ispanCol('d1', 'dey')}
+${ispanCol('d2', 'dey')}
+${ispanCol('d3', 'dey')}
+${ispanCol('d4', 'dey', true)}
+        jmp isDl8
+${ispanHi('d1','dey')}
+${ispanHi('d2','dey')}
+${ispanHi('d3','dey')}
+${ispanHi('d4','dey')}`}
 isDn:   rts
 
 ; ================= cast one ray (16-bit DDA) =================
@@ -29705,11 +29812,14 @@ for (const [A, a] of [['X', 'x'], ['Y', 'y']]) {
 // ---- SHY's precondition (see STY_COLH_X) ----
 // SHY abs,X stores Y AND (high byte + 1), so it is a plain "sty abs,x" only on page $fe, and only
 // while abs+X stays on that page. Checked on the EMITTED code: every $9c, whatever it targets.
-for (const m of asm.matchAll(/!byte \$9c,<([a-zA-Z]\w*),>\1\b/g)) {
-  const eq = new RegExp(`^${m[1]}\\s*=\\s*\\$([0-9a-fA-F]+)`, 'm').exec(asm);
-  const at = eq ? parseInt(eq[1], 16) : NaN;
-  if (!(at >> 8 === 0xfe && (at + COLH_N - 1) >> 8 === 0xfe))
-    throw new Error(`SHY targets ${m[1]} at $${at.toString(16)}: it stores Y AND (page+1), so it ` +
+// ISCASC's stores are colH+k,x (k = 1..4, X the group's base): the same page, and the same last byte.
+for (const m of asm.matchAll(/!byte \$9c,([^\n;]*)/g)) {
+  const o = /^<([a-zA-Z]\w*)(?:\+(\d+))?,>\1(?:\+(\d+))?\s*$/.exec(m[1].trim());
+  if (!o || (o[2] ?? '') !== (o[3] ?? '')) throw new Error(`SHY with an operand this check cannot read: "${m[1].trim()}"`);
+  const eq = new RegExp(`^${o[1]}\\s*=\\s*\\$([0-9a-fA-F]+)`, 'm').exec(asm);
+  const at = eq ? parseInt(eq[1], 16) : NaN, k = +(o[2] ?? 0);
+  if (!((at + k) >> 8 === 0xfe && (at + COLH_N - 1) >> 8 === 0xfe))
+    throw new Error(`SHY targets ${o[1]}${k ? '+' + k : ''} at $${(at + k).toString(16)}: it stores Y AND (page+1), so it ` +
       `must be on page $fe with all ${COLH_N} columns inside it -- otherwise the stored heights are masked`);
 }
 if (SHYCOL && !/!byte \$9c,</.test(asm)) throw new Error('SHYCOL is on but no SHY was emitted');
@@ -29859,8 +29969,11 @@ writeFileSync('./build/iray.aligned.json', JSON.stringify(ALIGNED_T));
 // this one: no page boundary inside the timed code, so no branch in it can cross one.
 // 'slA0..rfNext' (SLBR): both solid chains and the computed branch between them, so no entry costs
 // the taken branch a page-crossing cycle.
+// 'isFTa..isDx' / 'isFTd..isDn' (ISCASC): each direction's two cascades, their bottoms and the 9th-bit
+// handlers between -- every group ends in a taken bcc back to its cascade's top, and the first
+// layout had the fast one crossing a page on 88% of groups.
 writeFileSync('./build/iray.hotloops.json', JSON.stringify(['cdda', 'sdWl', 'asLp', 'obKLp', 'ogEnL', 'irq..irqTk',
-  ...(SLBR ? ['slA0..rfNext'] : [])]));
+  ...(SLBR ? ['slA0..rfNext'] : []), ...(ISCASC ? ['isFTa..isDx', 'isFTd..isDn'] : [])]));
 writeFileSync('./build/iray.bufsizes.json', JSON.stringify(Object.fromEntries(
   [...asm.matchAll(/^([a-zA-Z][a-zA-Z0-9_]*)\s*=\s*\$([0-9a-fA-F]+)\s*(?:;.*)?$/gm)]
     .map(m => [m[1], parseInt(m[2], 16)]).filter(([, a]) => a >= 0x0200)
@@ -30488,6 +30601,13 @@ try {
     for (const e of lst) if (e.len !== 2) throw new Error(`"${e.src.trim()}" at ${hx16(e.at)} was promoted to a jmp: the chains moved it out of reach`);
     if (!lst.length) throw new Error('SLBR: found none of the branches to rfNext/rfSlSm in the listing');
   }
+  // interpSpan's per-column bodies (ISCASC's two cascades and the 9th-bit handlers between them) are
+  // laid out so every branch reaches; a promoted one would cost a cycle on every column that passes
+  // it. (The once-a-span setup may promote: ~2 spans a frame.)
+  for (const e of r.listing.filter(e => e.len && e.at >= r.labels.isA1 && e.at < r.labels.isDn &&
+                                     !(e.at >= r.labels.interpSpan && e.at < r.labels.isHdE)))
+    if (/^\s*(?:\w+:\s*)?b(?:cc|cs|eq|ne|mi|pl|vc|vs)\s/i.test(e.src ?? '') && e.len !== 2)
+      throw new Error(`interpSpan: "${e.src.trim()}" at ${hx16(e.at)} was promoted to a jmp: out of a branch's reach`);
   const END = END_OPTS ? buildEnding(END_OPTS) : null;
   if (END) {
     writeFileSync('./build/end.syms.json', JSON.stringify(END.iend.labels));   // IEND's labels, for a monitor session
