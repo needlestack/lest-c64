@@ -33,7 +33,12 @@ import { join } from 'path';
 // at the base revision's worktree, so both sides are measured by one tool set and a tool change in
 // the working tree (a new VICE path, 2026-10-15) can't make the base side fail.
 export const ROOT = process.env.LEST_ROOT || fileURLToPath(new URL('..', import.meta.url));
-export const X64 = process.env.X64SC || '/Applications/vice-arm64-gtk3-3.9/bin/x64sc';   // X64SC=<path> for another VICE install
+// WINDOWS (2026-12-10): the same tools run there; IS_WIN marks the places that differ (the VICE path,
+// the port check, the kill, the config header). Windows has no standard install path, so there the
+// default is x64sc.exe on the PATH; X64SC names it otherwise.
+export const IS_WIN = process.platform === 'win32';
+export const X64 = process.env.X64SC || (IS_WIN ? 'x64sc.exe'
+                                                : '/Applications/vice-arm64-gtk3-3.9/bin/x64sc');   // X64SC=<path> for another VICE install
 
 export const parseEnv = (str, base = process.env) => {
   const env = { ...base };
@@ -64,8 +69,11 @@ export const buildDisk = (envStr, d64) => {
   return { out, syms, addrOf };
 };
 
-export const portHeld = port =>
-  execSync(`lsof -nP -iTCP:${port} -sTCP:LISTEN -t 2>/dev/null || true`).toString().trim();
+// Windows has no lsof: netstat -ano lists "TCP  127.0.0.1:6510  0.0.0.0:0  LISTENING  pid"
+export const portHeld = port => IS_WIN
+  ? [...new Set(execSync('netstat -ano -p TCP').toString().split('\n').map(l => l.trim().split(/\s+/))
+      .filter(f => f[3] === 'LISTENING' && f[1]?.endsWith(':' + port)).map(f => f[4]))].join('\n')
+  : execSync(`lsof -nP -iTCP:${port} -sTCP:LISTEN -t 2>/dev/null || true`).toString().trim();
 
 // THE DRIVE FLAGS (see probe.mjs's 2026-09-25 note): Krill's loader talks to a REAL 1541, so the true
 // drive is ON and the kernal-trap loader OFF -- with the trap loader the boot stalls after the quote
@@ -97,7 +105,9 @@ export const launch = (args, opts = {}) => {
   let cfgArgs = [];
   if (opts.config !== false) {
     const cfg = typeof opts.config === 'string' ? opts.config : join(mkdtempSync(join(tmpdir(), 'vice-')), 'vice.cfg');
-    writeFileSync(cfg, '');
+    // no settings. On Windows, VICE 3.9 puts up a "no version tag found in configuration file" dialog
+    // for an EMPTY file on every launch, so there it gets the version header and nothing else
+    writeFileSync(cfg, IS_WIN ? '[Version]\nConfigVersion=3.9\n' : '');
     cfgArgs = ['-config', cfg];
   }
   const out = opts.log ? openSync(opts.log, 'w') : 'ignore';
@@ -107,7 +117,10 @@ export const launch = (args, opts = {}) => {
     if (dead) return; dead = true; live.delete(kill);
     if (cap) clearTimeout(cap);   // THIS run's cap only: left armed, it killed the next run and the whole
                                   // tool (endcheck, 2026-11-19: run 1's 90 s cap fired inside run 2)
-    try { process.kill(-proc.pid, 'SIGKILL'); } catch {}     // the WHOLE group: wrapper and emulator
+    // the WHOLE group: wrapper and emulator. Windows has no process groups to signal; taskkill /T
+    // takes the process and its children (synchronous, so still safe in the 'exit' handler)
+    if (IS_WIN) { try { execSync(`taskkill /PID ${proc.pid} /T /F`, { stdio: 'ignore' }); } catch {} }
+    else try { process.kill(-proc.pid, 'SIGKILL'); } catch {}
   };
   live.add(kill);
   proc.on('exit', () => { /* the wrapper exited; the group may not have -- kill() still sweeps it */ });
