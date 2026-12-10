@@ -2062,6 +2062,7 @@ for (let k = 0; k < 4; k++) glyphs.push(new Array(8).fill(seamRow([k])));
 // Indexed (v-1)*4 + k for start row 2v and column k, so SEAMSTEP can use a subset of the same
 // glyphs -- 4px wants only v=2 -- and switching costs no charset rebuild.
 const SEAMQ0 = glyphs.length;
+if (SEAMQ0 < 2) throw new Error('SEAMQ0 < 2: seamDrw\'s sdQT holds SEAMQ0 - 1 and up, and uses 0 for "no half-height variant"');
 for (let v = 1; v <= 3; v++)
   for (let k = 0; k < 4; k++)
     glyphs.push([...Array(8)].map((_, r) => r < 2 * v ? seamRow([]) : seamRow([k])));
@@ -27559,31 +27560,20 @@ sdFd:   cmp #13                 ; A is still sdRow, from the compare above
 ${SEAMHALF ? `        ; gap = 8*start + h - 100, the black space between the wall at the seam and where the
         ; line would start. Push the line down by MASK - (gap & MASK) so the residual lands in a
         ; band SEAMSTEP px wide, and the edge steps by SEAMSTEP instead of by a whole char row.
-        lda sdSRow
-        asl
-        asl
-        asl
-        clc
-        adc sdH
-        sec
-        sbc #100
-        cmp #$08
-        bcs sdFull              ; the line already starts a whole row or more below the wall:
-        and #${hx(SEAMMASK)}    ;   pushing it further down would only widen the gap
-        sta sdCode
-        lda #${hx(SEAMMASK)}
-        sec
-        sbc sdCode
-        beq sdFull              ; offset 0 is the plain full-height line
-        lsr                     ; v = offset/2, so 1, 2 or 3
-        sec
-        sbc #$01
-        asl
-        asl                     ; (v-1)*4
-        clc
-        adc sdK                 ; + the seam's column
-        clc
-        adc #${hx(SEAMQ0)}
+        ; gap < 8 is s < (108 - h)/8 (A = sdRow = sdSRow here). gap >= 0 always: s >= rsT[window
+        ; min] >= rsT[h] = ceil((100 - h)/8). So the test is s == rsT[h] -- except that rsT is 0
+        ; for every h >= 100, where s = 0 passes only up to h = 107. (Not "cmp rsT-8,x": a far
+        ; corner, which has no height cutoff, gets here with h = 4..7 and that would read mapT.)
+        ldx sdH
+        cmp rsT,x
+        bne sdFull              ; the line already starts a whole row or more below the wall:
+        cpx #108                ;   pushing it further down would only widen the gap
+        bcs sdFull
+        lda #$07                ; gap & 7 = (h - 100) & 7: the row drops out
+        !byte $cb,$00           ; = "sbx #0": X = h AND 7 (SBX, undocumented); sets the carry
+        lda sdQT,x              ; the gap's half-height variant (sdQT) - 1, 0 for the plain line
+        beq sdFull
+        adc sdK                 ; + 1 (the carry) + the seam's sub-column
         sta sdCode
         jsr sdPut               ; the line's first row, and its mirror below the horizon, where
         inc sdRow               ;   fontB turns the same code into a line in rows 0-3
@@ -27594,7 +27584,11 @@ ${SEAMHALF ? `        ; gap = 8*start + h - 100, the black space between the wal
         jmp rfSlE               ; rfSlDr's own entry into the chain, from row sdRow: it loads
                                 ;   seamT,x too, so the line's code is what the chain stores
 sdNext: jmp rfNext
-; sdCode into row sdRow of the live buffer at this column, AND into the row it mirrors to below
+${SEAMHALF ? `; sdQT: h & 7 -> gap = (h - 100) & 7 -> SEAMQ0 + 4*(v-1) - 1 (the -1 because SBX leaves the carry
+; set for the adc), v = (MASK - (gap & MASK)) / 2 the variant that puts the line's top MASK - (gap & MASK)
+; pixels down; 0 where that offset is 0, the plain line
+sdQT:   !byte ${[...Array(8)].map((_, h) => { const off = SEAMMASK - (((h - 100) & 7) & SEAMMASK); return off ? SEAMQ0 + 4 * (off / 2 - 1) - 1 : 0; }).join(',')}
+` : ''}; sdCode into row sdRow of the live buffer at this column, AND into the row it mirrors to below
 ; the horizon -- the same pairing the solid chain does in one store, so callers never have to
 ; think about the second write. The buffer base is page-aligned, so rowLoT/rowHiT (which hold
 ; row*40) need only the high byte added.
@@ -29844,14 +29838,16 @@ for (const m of asm.matchAll(/!byte \$9c,([^\n;]*)/g)) {
 }
 if (SHYCOL && !/!byte \$9c,</.test(asm)) throw new Error('SHYCOL is on but no SHY was emitted');
 // ---- SBX's precondition (see X_MINUS_IMM): X = (A AND X) - imm is "X -= imm" only with A = $ff ----
+// The one other form allowed is "lda #m / sbx #0", which is X &= m (seamDrw's sdQT index).
 {
   const ls = asm.split('\n'), code = l => l.replace(/;.*/, '').replace(/^[a-zA-Z]\w*:/, '').trim();
   ls.forEach((l, i) => {
     if (!/^!byte \$cb\b/.test(code(l))) return;
     let j = i - 1; while (j >= 0 && !code(ls[j])) j--;
-    if (!/^lda #\$ff$/i.test(code(ls[j] ?? '')))
-      throw new Error(`SBX at line ${i + 1} is not preceded by "lda #$ff": X = (A AND X) - imm, so ` +
-        `without A = $ff it is not "X -= imm" (found: "${code(ls[j] ?? '')}")`);
+    const prev = code(ls[j] ?? '');
+    if (!/^lda #\$ff$/i.test(prev) && !(/^!byte \$cb,\$00$/i.test(code(l)) && /^lda #/i.test(prev)))
+      throw new Error(`SBX at line ${i + 1} is not preceded by "lda #$ff" (X -= imm) or "lda #m" with imm 0 ` +
+        `(X &= m): X = (A AND X) - imm (found: "${prev}")`);
   });
 }
 const BANK3_SQUATTERS = [...asm.matchAll(/^([a-zA-Z][a-zA-Z0-9_]*)\s*=\s*\$([0-9a-fA-F]+)/gm)]
