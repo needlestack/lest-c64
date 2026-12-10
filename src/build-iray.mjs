@@ -4135,8 +4135,10 @@ const AUTOMOVE = PIVLAB ? 'plStep' : SPINF ? 'spinFrm' : WALKF ? 'walkFrm' : SPI
 const VBANK = 0xc000;                   // VIC bank 3
 const SCR_A = 0xe000;                   // both screens must stay CPU-writable: renderSym
 const SCR_B = 0xe400;                   //   writes one of them every frame
-// sdPut ORs a screen's page into rowHiT instead of adding it: only right while they share no bits
-if (rowHi.some(h => h & ((SCR_A | SCR_B) >> 8))) throw new Error('sdPut: "ora baseHi" needs the screen pages\' low bits clear of rowHiT (0..3)');
+// "ora baseHi" builds a screen row's pointer (sdPut, occStamp, the fall's fills, setRow...) by ORing
+// the buffer's page into the row's high byte (0..3 for rows 0..24) instead of adding it: only right
+// while the screens' pages have those bits clear
+if (rowHi.some(h => h & ((SCR_A | SCR_B) >> 8))) throw new Error('"ora baseHi": the screen pages\' low bits must be clear of a row\'s high byte (0..3)');
 // THE CHARSETS ARE PLAIN RAM NOW (2026-09-16). They sat under the I/O hole at $d000/$d800 so
 // the hole -- 4K the VIC reads but the CPU cannot see in port mode $35 -- held something the CPU
 // touched least. But the CPU DOES touch them: cpChr builds B from A at boot, the death scene
@@ -13524,15 +13526,13 @@ dhK:    lda tmp
         lda rowLoT,y
         sta ppPtr
         lda rowHiT,y
-        clc
-        adc baseHi
+        ora baseHi
         sta ppPtr+1
         iny
         lda rowLoT,y
         sta ep2
         lda rowHiT,y
-        clc
-        adc baseHi
+        ora baseHi
         sta ep2+1
         ldy #$00
 dhJ:    lda colH,x
@@ -18236,8 +18236,7 @@ oSCR1:  cmp #$19
 ${process.env.OCCFBN ? '        inc oSHist+7            ; OCCFBN: ...and rows that got past the bounds checks\n' : ''}        lda rowLoT,y
         sta osPtr
         lda rowHiT,y
-        clc
-        adc baseHi
+        ora baseHi
         sta osPtr+1
         lda osL
         lsr
@@ -18417,8 +18416,7 @@ oSDR1:  cmp #$19
         lda rowLoT,y
         sta osPtr
         lda rowHiT,y
-        clc
-        adc baseHi
+        ora baseHi
         sta osPtr+1
         ldy osDC
         lda (osPtr),y           ; the seam does not reach every row of the box: the rows above the
@@ -20015,9 +20013,8 @@ fgLp:   lda ${hx16(CHARSET_B + BLANK * 8)},y  ;  so a DROP gets the level being 
         pha
         lda mul40LoT,x
         sta fdD
-        clc
         lda mul40HiT,x
-        adc baseHi
+        ora baseHi
         sta fdD+1
         pla
 ${!ANYFLOORDK ? '' : `        jsr fdSpl               ; a DROP's band crosses the arc's top: two fills, not one
@@ -20031,9 +20028,8 @@ fdnOk:  tax
 ` : '        ldx arcHi'}               ; point fdD at the band explicitly rather than relying on the
         lda mul40LoT,x          ;   fills to have walked there
         sta fdD
-        clc
         lda mul40HiT,x
-        adc baseHi
+        ora baseHi
         sta fdD+1
         jsr arcBand             ; the curve itself, at pixel resolution via the ramps
 ${!ANYFLOORDK ? `        lda arcBlw              ; ---- and the rows below the arc ----
@@ -20179,8 +20175,7 @@ fwSrcD:
         lda mul40LoT,x
         sta fdD
         lda mul40HiT,x
-        clc
-        adc baseHi
+        ora baseHi
         sta fdD+1
         ldy #39
 fwB:    lda (fdS),y
@@ -24736,8 +24731,7 @@ ${HUD || PROFILE || DIEDBG ? `setRow:                         ; A = char row -> 
         lda rowLoT,x
         sta ppPtr
         lda rowHiT,x
-        clc
-        adc baseHi
+        ora baseHi
         sta ppPtr+1
         rts
 ` : ''}
