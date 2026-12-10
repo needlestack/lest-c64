@@ -10769,7 +10769,7 @@ sHyP    = $915d                 ; 12 columns
 sHyC    = $9169                 ; 12 columns
 sHyPN   = $9175
 sHyN    = $9176
-plo     = $9a                   ; mul8's product, low byte (the high byte comes back in A)
+plo     = $9a                   ; mul8's and sideMul24's low byte (the high byte comes back in A)
 phi     = $9b                   ; a caller's copy of that high byte, where it needs one later
 cx0     = $82                   ; collision box corners, in map cells
 cx1     = $83
@@ -12812,8 +12812,9 @@ rgItC:  jmp rgIter
 
 ; ---- mul8: X * Y -> A (high byte) : plo (low byte), 8x8 -> 16 unsigned, exact ----
 ; Keeps Y; clobbers X. X is the SHARED operand: mul8 patches it into three operands below, so
-; mul8_samex multiplies a new Y by the X of the last mul8 for 12 cycles less (the pairs that
-; multiply both bytes of a 16-bit value by one byte use it).
+; mul8_samex multiplies a new Y by the X of the last mul8 for 12 cycles less. No caller uses it
+; at present: the pairs that multiplied both bytes of a 16-bit value by one byte became sideMul
+; and sideMul24 (2026-12-10). The entry is a label on the fall-through and costs nothing.
 ; Quarter squares, f(n) = n*n/4: with a the shared operand and b the one in Y, a*b = f(a+b) -
 ; f(|b-a|). Both sums are read with Y = b from an operand whose low byte is patched to a,
 ; "lda f0LoT,y" and "lda f0HiT,y", so a sum past 255 runs on into f1LoT/f1HiT (the tables'
@@ -15224,17 +15225,19 @@ hzOut:  lda #$01                ; past the map diagonal -> tiny far wall
         rts
 
 ; ---- sideMul: X * (A:Y) >> 8 -> A (= s2, flags set) : s1, 8x16 -> 16 unsigned, exact ----
+; ---- sideMul24: the same entry, read as 24 bits: A (bits 16-23) : s1 (8-15) : plo (0-7) ----
 ; X = fr, A = the multiplicand's high byte (mhi), Y = its low byte (mlo). Clobbers X and Y, and
-; fr, which holds X for the two subtracts. The low byte of the 24-bit product is not formed: only
-; its borrow, so s2:s1 is exactly bits 8-23. A and the Z flag hold s2, so a caller that only tests
-; it for saturation needs no load.
+; fr, which holds X for the two subtracts. A and the Z flag hold the top byte, so a caller that only
+; tests it (for saturation, or for overflow past 16 bits) needs no load. The low byte always goes
+; to plo: three cycles a call, against a 45-byte routine of its own for two cold callers.
 ; Quarter squares as in mul8: the four sums (smS0-smS3, f0LoT,y and f0HiT,y for each half) read
 ; with Y = mlo or mhi from operands whose low byte is patched to fr, running on into f1LoT/f1HiT
 ; past 255; the X register holds |mlo-fr| or |mhi-fr| to index f0 for the differences. fr*mlo goes
 ; first and leaves its high byte in A; fr*mhi is added to it, with mhi and |mhi-fr| parked in two
-; patched immediates while X and Y do the low half. (Until 2026-12-10 it read fr/mhi/mlo from zero page and branched on every
-; sum's carry for f0 or f1: 141 cycles, now ~100.)
+; patched immediates while X and Y do the low half. (Until 2026-12-10 it read fr/mhi/mlo from zero
+; page and branched on every sum's carry for f0 or f1: 141 cycles, now ~103.)
 sideMul:
+sideMul24:
         stx fr
         stx smS0+1
         stx smS1+1
@@ -15254,7 +15257,8 @@ smA:    sta smD+1
         eor #$ff
 smB:    tax
 smS0:   lda f0LoT,y             ; f(fr+mlo)
-        sbc f0LoT,x             ; result discarded -- only the borrow into the high byte
+        sbc f0LoT,x
+        sta plo                 ; bits 0-7: sideMul24's low byte (sideMul's callers ignore it)
 smS1:   lda f0HiT,y
         sbc f0HiT,x             ; A = fr*mlo >> 8, C = 1
 smH:    ldy #$00                ; mhi
@@ -18681,18 +18685,13 @@ ohOk:   lda o1
         jsr oabs
         ldx ohgt
         ldy oaL
-        jsr mul8
-        sta o1
+        lda oaH
+        jsr sideMul24           ; |right| * h, 24 bits: A = bits 16-23
+        bne opjNo               ; |right|*h past 65535 is far outside the FOV
         lda plo
         sta o0
-        ldy oaH
-        jsr mul8_samex          ; ohgt is still patched in
-        bne opjNo               ; |right|*h past 65535 is far outside the FOV
-        clc
-        lda o1
-        adc plo
+        lda s1
         sta o1
-        bcs opjNo
 ${FINECOL ? `${FINECOL_ALL ? '' : `        lda oidx                ; FINECOL: the SENTRIES only, entities 0..svN-1 (holes are all
         cmp svNT                ;   past nOrbT, so past them too)
 ${HAS_BIG ? `        bcc ocfGo
@@ -21910,22 +21909,15 @@ dfStp:  lda frameCnt            ; ---- how much of the remaining turn is THIS fr
         lda #$00
         sbc dvQ1
         sta dvQ1
-dfAb:   ldx dtv                 ; |rest| * dtv, 24-bit: (hi * dtv) << 8 + lo * dtv
-        ldy dvQ1
-        jsr mul8
-        sta dmU
-        lda plo
-        sta dmT
+dfAb:   ldx dtv                 ; |rest| * dtv, 24-bit
         ldy dvQ0
-        jsr mul8_samex          ; dtv is still patched in
-        clc
-        adc dmT
-        sta dvQ1
-        lda plo                 ; (lda leaves the carry for dvQ2)
-        sta dvQ0
-        lda dmU
-        adc #$00
+        lda dvQ1
+        jsr sideMul24
         sta dvQ2
+        lda s1
+        sta dvQ1
+        lda plo
+        sta dvQ0
         jsr udiv                ; / ticks left: this frame's share, never more than the rest
         bit dmS
         bmi dfSn
