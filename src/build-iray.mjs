@@ -10702,7 +10702,7 @@ colc    = $75                   ; cell column, parked while the chains own X
 rbv     = $76                   ; first cell row that is not fully ceiling
 rsv     = $77                   ; first cell row that is fully wall
 erow    = $78                   ; current row inside the edge run
-jv      = $79                   ; 2 bytes: chain entry vector, then the edge store pointer
+jv      = $79                   ; 2 bytes: EDGECHAIN's row vector (the run chains compile their page into the jmp)
 ${DUMPH ? 'ep2     = $7b                   ; 2 bytes: mirrored-row store pointer (DUMPH only)\n' : ''}bufOff  = $7d                   ; 0 or 14: selects the chain set for the buffer being drawn
 nbnd    = $14                   ; delimiters the search pinned this frame
 bcur    = $18                   ; subIns/subEmt: the delimiter being sorted, and its swap
@@ -13003,12 +13003,10 @@ ${RAYCNT ? '        inc chnN\n' : ''}${EDGCHK ? `        clc                    
         adc bufOff
         tay
         lda blkLoT,y
-        sta jv
-        lda blkHiT,y
-        sta jv+1
+        sta bkJmp+1             ; the low byte only: both buffers' chains share a page (see chainPg)
         ldx colc
         lda #${hx(BLANK)}       ; A must be loaded last: the chain stores it as-is
-        jmp (jv)                ; -> descending chain -> jmp rfEdge
+bkJmp:  jmp bkA12               ; -> descending chain -> jmp rfEdge
         ; ---- wall-top run: rows rb .. rs-1, one real cell each ----
         ; Test at the bottom, not the top: 23 of 40 columns have no edge row at all, and
         ; the old shape made every one of them load erow back out of memory to discover it.
@@ -13296,12 +13294,10 @@ rcHave: sta cqtmp
         adc bufOff
         tay
         lda edgLoT,y
-        sta jv
-        lda edgHiT,y
-        sta jv+1
+        sta edJmp1+1            ; the low byte only: every edge stub is on edA0's page (see chainPg)
         ldx colc
         lda ecode
-        jmp (jv)                ; -> edA<row>/edB<row> -> inc erow -> jmp rfEdgeL
+edJmp1: jmp edA0                ; -> edA<row>/edB<row> -> inc erow -> jmp rfEdgeL
         ; ---- solid run: rows rs .. 12 ----
 ${EDGECHAIN ? `        ; ---- EDGECHAIN: rows 1..12, one routine each (see ecRow) ----
 ${[...Array(12)].map((_, i) => ecRow(i + 1)).join('')}ecLoT:  !byte ${[...Array(12)].map((_, i) => `<ecR${i + 1}`).join(',')}
@@ -13322,13 +13318,11 @@ vsChk:  ldx vsOn                ; ---- VSPLIT: inside THIS column's stack? ----
         adc bufOff
         tay
         lda edgLoT,y
-        sta jv
-        lda edgHiT,y
-        sta jv+1
+        sta edJmp2+1
         ldx colc
         lda vsCode
         sta ecode
-        jmp (jv)                ; -> edA<row> -> inc erow -> jmp rfEdgeT
+edJmp2: jmp edA0                ; -> edA<row> -> inc erow -> jmp rfEdgeT
 vsEnd:  lda #$ff                ; the far top's row and below: back to real selection
         sta vsOn
         jmp rfEdgeL
@@ -13397,12 +13391,10 @@ ${EDGCHK ? `        lda #$0d                ; rows this chain WRITES: rs..12
         adc bufOff
         tay
         lda sldLoT,y
-        sta jv
-        lda sldHiT,y
-        sta jv+1
+        sta slJmp1+1            ; the low byte only: both buffers' chains share a page (see chainPg)
         ldx colc
         ${SEAMS ? 'lda seamT,x             ; SOLID, or this column\'s seam variant' : `lda #${hx(SOLID)}`}
-        jmp (jv)                ; -> ascending chain -> jmp rfNext
+slJmp1: jmp slA0                ; -> ascending chain -> jmp rfNext
 rfNext: ldx colc
         dex
         bpl rfCol               ; down to column 0
@@ -15880,12 +15872,11 @@ stepThrT2: !byte ${[...Array(SLOTN)].map((_, i) => stepThrN(1, i)).join(',')}
 stepThrT3: !byte ${[...Array(SLOTN)].map((_, i) => stepThrN(2, i)).join(',')}
 ` : ''}
 hzBaseT: !byte ${HZBASE.join(',')}
+; The chains' entry points, LOW BYTES ONLY: each kind of chain sits on one page (see chainPg), so
+; its high byte is compiled into the jmp that enters it (bkJmp, slJmp1/2, edJmp1/2).
 blkLoT: !byte ${blkEnt('<')}
-blkHiT: !byte ${blkEnt('>')}
 sldLoT: !byte ${sldEnt('<')}
-sldHiT: !byte ${sldEnt('>')}
 edgLoT: !byte ${edgEnt('<')}
-edgHiT: !byte ${edgEnt('>')}
 ; REMOVED 2026-09-26, nothing in the image named it: t1TabT/tbTabT: the SUPERSEDED form of the fill early-out. kTab two lines above is what
 ; ships -- fill = h + kTab[R] -- and these were the per-cell-row thresholds it replaced.
 ${SPRITES ? `
@@ -23529,7 +23520,9 @@ ${chainSrc('slA', SCR_A, ROWSA, 'rfNext')}
 ${chainSrc('slB', SCR_B, ROWSA, 'rfNext')}
 ${edgeSrc('edA', SCR_A)}
 ${edgeSrc('edB', SCR_B)}
-chainEnd:
+${FALLTAIL ? `; the fall tail's store stubs (see fallTail): chain entries 28..34, so on the edge chains' page
+${[...Array(FTROWS)].map((_, r) => `edT${r}:\tsta fallTailB${r ? '+' + 40 * r : ''},x\n\trts`).join('\n')}
+` : ''}chainEnd:
         ; ---- the two rung finders, in the sliver before fallSnapD at $4900 ----
         ; Out here only because the main code block ends a few bytes short of ORB_SMALL once
         ; PROFILE adds its ticks. Reached by a patched jsr from holeTail, so nothing falls in.
@@ -27463,12 +27456,10 @@ ${SEAMHALF ? `        ; gap = 8*start + h - 100, the black space between the wal
         adc bufOff
         tay
         lda sldLoT,y
-        sta jv
-        lda sldHiT,y
-        sta jv+1
+        sta slJmp2+1
         ldx colc
         lda seamT,x
-        jmp (jv)                ; -> ascending chain -> jmp rfNext
+slJmp2: jmp slA0                ; -> ascending chain -> jmp rfNext
 sdNext: jmp rfNext
 ; sdCode into row sdRow of the live buffer at this column, AND into the row it mirrors to below
 ; the horizon -- the same pairing the solid chain does in one store, so callers never have to
@@ -29104,20 +29095,7 @@ ftMax:  !byte 0
 ftR:    !byte 0
 ftT1T:  !byte ${ftT1.join(',')}
 ftTbT:  !byte ${ftTb.join(',')}
-edT0:	sta fallTailB,x
-	rts
-edT1:	sta fallTailB+40,x
-	rts
-edT2:	sta fallTailB+80,x
-	rts
-edT3:	sta fallTailB+120,x
-	rts
-edT4:	sta fallTailB+160,x
-	rts
-edT5:	sta fallTailB+200,x
-	rts
-edT6:	sta fallTailB+240,x
-	rts
+; (the store stubs, edT0..6, are with the edge chains: they must share edA0's page)
 ` : ''}
 ${PLAN === 3 ? `        * = $ae00
 bfsD0:  !fill 256, 255            ; A FULL PAGE: the clear loop runs until X wraps      ; the angel's other distance map -- see bfsD1 at $5e00
@@ -29800,8 +29778,14 @@ const ALIGNED_T = {
     // origins, and alignment survives it only if it is declared HERE. These were not, and the
     // per-instruction profile caught rampThrT crossing a page on 100% of lookups, rampThi 80%,
     // rampTlo 72%, stepThrT1 92%. clamp8T is the same kind of table on the same path.
-    // (Not edgLoT/edgHiT: 35 bytes each, and anything listed here is placed at a PAGE START by
-    // compact.mjs -- two pages of padding to fix a crossing the current layout does not have.)
+    // (Not edgLoT: 35 bytes, and anything listed here is placed at a PAGE START by compact.mjs.)
+    // ---- THE RUN CHAINS, EACH KIND ON ONE PAGE (chainPg) ----
+    // renderSym enters a chain by a jmp whose HIGH byte is compiled in and whose low byte comes from
+    // blkLoT/sldLoT/edgLoT -- 8 cycles a jump less than loading both bytes for a jmp (jv). So every
+    // entry of a kind, both buffers' (and the fall tail's stubs, for the edge kind), must share a
+    // page. Starting each kind on one is how a run says that here: 156, 156 and 228+28 = 256 bytes,
+    // and compact.mjs fills what is left of the first two pages with unaligned data.
+    bkA12: 256, slA0: 256, edA0: 256,
     ...(PLAN === 3 ? { rampTlo: 256, rampThi: 256, rampThrT: 256, stepThrT1: 256, stepThrT2: 256, stepThrT3: 256,
         stepT1lo: 256, stepT1hi: 256, stepT2lo: 256, stepT2hi: 256, stepT3lo: 256, stepT3hi: 256 } : {}),
     // hTabT MUST start on a page, and this list is where that is said. The height lookup builds
@@ -30467,6 +30451,12 @@ try {
   for (const [a, b] of [['f0LoT', 'f1LoT'], ['f0HiT', 'f1HiT']])
     if ((r.labels[a] & 255) || r.labels[b] !== r.labels[a] + 0x100) throw new Error(
       `${b} at ${hx16(r.labels[b])} must be the page right after ${a} at ${hx16(r.labels[a])} (sideMulAxis reads across them)`);
+  // chainPg: the chain-entry jmps carry their target's high byte compiled in (bkJmp, slJmp1/2,
+  // edJmp1/2), so every entry blkLoT/sldLoT/edgLoT can name must be on that jmp's page
+  for (const [pg, ents] of [['bkA12', blkEnt('')], ['slA0', sldEnt('')], ['edA0', edgEnt('')]])
+    for (const n of ents.split(',').filter(n => n !== '0'))
+      if ((r.labels[n] >> 8) !== (r.labels[pg] >> 8)) throw new Error(
+        `chain entry ${n} at ${hx16(r.labels[n])} is not on ${pg}'s page (${hx16(r.labels[pg] & 0xff00)}): its jmp's high byte is compiled in`);
   const END = END_OPTS ? buildEnding(END_OPTS) : null;
   if (END) {
     writeFileSync('./build/end.syms.json', JSON.stringify(END.iend.labels));   // IEND's labels, for a monitor session
