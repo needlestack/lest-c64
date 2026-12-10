@@ -10454,10 +10454,9 @@ spTick: lda paF
         clc
         adc #$c0                ; 192 a dtt tick, the rate readKeys turns at
         sta paF
-        lda pa
-        adc #$00
-        sta pa
-        dex
+        bcc spTkN               ; the carry into pa
+        inc pa
+spTkN:  dex
         bne spTick
 spinDn: rts
 `;
@@ -13581,10 +13580,9 @@ spTick: lda paF
         clc
         adc #$c0                ; 192 a dtt tick, the rate readKeys turns at
         sta paF
-        lda pa
-        adc #$00
-        sta pa
-        dex
+        bcc spTkN               ; the carry into pa
+        inc pa
+spTkN:  dex
         bne spTick
 spinDn: rts
 ` : ''}${SPINF ? `
@@ -23123,9 +23121,8 @@ ohNx:   dec ohT
         lda ohBL
         adc ohWc
         sta ohBL
-        lda ohBH
-        adc #$00
-        sta ohBH
+        bcc ohLp                ; no carry into ohBH (ohLp reloads A and sets its own carry)
+        inc ohBH
         jmp ohLp
 ohDone: rts
 
@@ -27736,10 +27733,9 @@ spwP:   lda shD+1               ; 64 cells to the side: the shift below would wr
         clc                     ;   top byte once it has been shifted left twice
         adc #$20
         sta shD
-        lda shD+1
-        adc #$00
-        sta shD+1
-        asl shD
+        bcc shDc                ; the carry into shD+1 (the asl below sets its own)
+        inc shD+1
+shDc:   asl shD
         rol shD+1
         asl shD
         rol shD+1
