@@ -10769,8 +10769,7 @@ uwL     = $20                   ; seam pass scratch: u low byte, then the projec
 uwH     = $21
 sdK     = $92                   ; the seam code's offset from SEAM0, decoded once
 sdH     = $91                   ; the wall's height AT the seam's own column
-sdCol   = $8f                   ; seamDrw: the seam's own pixel column, and the row the SEAM
-sdSRow  = $9f                   ;   (not the wall) starts on
+sdSRow  = $9f                   ; seamDrw: the row the SEAM (not the wall) starts on
 cuQL    = $8d                   ; calcU's fine angle: its low byte, its quadrant, and which of
 cuQH    = $8e                   ;   px/py it reads. Shares the seam scratch below -- calcU runs at
 cuP     = $8f                   ;   span setup, before the walk.
@@ -27491,58 +27490,53 @@ seamDrw:${RAYCNT ? ' inc chnN\n       ' : ''} lda rsv
         sec
         sbc #${hx(SEAM0)}
         sta sdK                 ; seamT holds only single lines now -- see subCvM -- so the
-        sta sdCode              ;   code's offset IS the sub-column
-        txa
-        asl
-        asl
-        clc
-        adc sdCode
-        sta sdCol
+        clc                     ;   code's offset IS the sub-column
+        adc col4T,x             ; + 4*cell: the seam's own column
         tay
         lda colH,y
         sta sdH                 ; the wall at the seam
         ; The window is clamped so it can never run off either end, which keeps the bounds test
         ; out of the loop. At the edges it slides rather than shrinks, and still contains the
         ; seam's cell either way -- s<3 means cell 0, s>156 means cell 39.
-        lda sdCol
-        sec
-        sbc #$03
-        bcs sdW0
-        lda #$00
-sdW0:   cmp #154
-        bcc sdW1
-        lda #153
-sdW1:   tay
-        ; The minimum over the window's seven columns, unrolled, the running minimum in A: a
-        ; column that is not lower costs a cmp and a taken bcc. (It was a loop through sdMin, 17
-        ; cycles a column; this is ~8. ~5 windows a frame on level 1's spin.)
-        lda colH,y
+        dey
+        dey
+        dey                     ; column - 3: the window's first column, clamped below
+        cpy #154
+        bcc sdW1                ; in range: the usual case
+        cpy #$fd                ; wrapped below 0 (column < 3)?
+        ldy #153                ;   (ldy leaves the carry alone)
+        bcc sdW1                ; no: off the right end
+        ldy #$00
+sdW1:
+        ; The minimum over the window's seven columns, unrolled, the running minimum in A (for
+        ; the cmp) and X (for rsT, so no tay) by LAX: a column that is not lower costs a cmp and
+        ; a taken bcc. (It was a loop through sdMin, 17 cycles a column; this is ~8. ~5 windows a frame on level 1's spin.)
+        !byte $bf,<colH,>colH   ; = "lax colH,y" (LAX abs,Y)
         cmp colH+1,y
         bcc sdW2
-        lda colH+1,y
+        !byte $bf,<colH+1,>colH+1   ; = "lax colH+1,y" (LAX abs,Y)
 sdW2:
         cmp colH+2,y
         bcc sdW3
-        lda colH+2,y
+        !byte $bf,<colH+2,>colH+2   ; = "lax colH+2,y" (LAX abs,Y)
 sdW3:
         cmp colH+3,y
         bcc sdW4
-        lda colH+3,y
+        !byte $bf,<colH+3,>colH+3   ; = "lax colH+3,y" (LAX abs,Y)
 sdW4:
         cmp colH+4,y
         bcc sdW5
-        lda colH+4,y
+        !byte $bf,<colH+4,>colH+4   ; = "lax colH+4,y" (LAX abs,Y)
 sdW5:
         cmp colH+5,y
         bcc sdW6
-        lda colH+5,y
+        !byte $bf,<colH+5,>colH+5   ; = "lax colH+5,y" (LAX abs,Y)
 sdW6:
         cmp colH+6,y
         bcc sdW7
-        lda colH+6,y
+        !byte $bf,<colH+6,>colH+6   ; = "lax colH+6,y" (LAX abs,Y)
 sdW7:
-        tay                     ; where the LINE starts, at or below where the wall's run does
-        lda rsT,y
+        lda rsT,x               ; where the LINE starts, at or below where the wall's run does
         cmp sdRow
         bcs sdSR
         lda sdRow               ; never above the cell's solid run
