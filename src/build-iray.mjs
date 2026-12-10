@@ -2865,84 +2865,74 @@ const qIdxBT = [...Array(CN)].map((_, v) => qIdxB(v + CLO));
 // needs its own clc, and the four share one bounds test instead of paying inx/cpx/bcs/jmp.
 // ---- castRay's side-distance multiply, ONE source for both axes ----
 // The X and Y copies were textual twins (2,601 characters each, identical under x<->y): the ddH == 1
-// shortcut, the quarter-square high half, the low half and the deliberately skipped borrow. Generated
+// shortcut, the low half and the quarter-square high half (exact since 2026-12-10). Generated
 // from here so a fix to one axis can never miss the other.
 const sideMulAxis = ax => { const A = ax === 'x' ? { dd: 'ddx', sd: 'sdx', l: 'cx', trig: '|cos|' }
                                                  : { dd: 'ddy', sd: 'sdy', l: 'cy', trig: '|sin|' };
-  return `        ; ---- ${A.dd}H == 1: THE HIGH HALF IS THE FRACTION ITSELF ----
+  return `        ; frc * (${A.dd}H:${A.dd}) >> 8 -> ${A.sd}H:${A.sd}, EXACT (2026-12-10). Quarter squares, f(n) = n*n/4:
+        ; fr*m = f(fr+m) - f(|m-fr|). The sums are read as "lda f0LoT,y" with Y = m and the operand's LOW
+        ; byte patched to fr (the ${A.l}S* stores below), so a sum past 255 runs on into f1LoT -- the tables
+        ; are laid out [f0LoT][f1LoT][f0HiT][f1HiT] for exactly this. That replaces the branch on the
+        ; sum's carry to pick f0 or f1 on every product, and is a cycle faster than (zp),y.
+        ; The low half now computes its borrow, so the result is exact: it used to skip the two low-byte
+        ; loads and come out one high on 11% of the real deltas (at most 1/256 of a cell).
+        ; Measured over every frc against the 512 real deltas: 83.75 cycles an axis, from 97.38.
+        sta ${A.l}S0+1
+        sta ${A.l}S1+1
+        ; --- low half: fr * ${A.dd}L; only its high byte and its borrow survive the >>8 ---
+        ldy ${A.dd}
+        tya
+        sec
+        sbc frc
+        bcs ${A.l}ma
+        sbc #$00                ; |${A.dd}L-fr| (carry clear: -1, then complement)
+        eor #$ff
+${A.l}ma:   tax
+${A.l}S0:   lda f0LoT,y             ; f(fr+${A.dd}L): the operand's low byte is fr
+        sbc f0LoT,x             ; result discarded -- only the borrow into the high byte
+${A.l}S1:   lda f0HiT,y
+        sbc f0HiT,x             ; A = fr*${A.dd}L >> 8, C = 1
+        ; ---- ${A.dd}H == 1: THE HIGH HALF IS THE FRACTION ITSELF ----
         ; The delta is SCALE/${A.trig} with SCALE = 256, so its high byte is exactly 1 whenever
-        ; ${A.trig} > 0.5 -- and every ray has at least one such axis. fr * 1 needs no quarter-square
-        ; pair: it is fr, exactly (f(fr+1) - f(fr-1) = fr with no rounding), so the result is
-        ; byte-identical. 17 cycles against ~60; the full product pays 10 for the test.
+        ; ${A.trig} > 0.5 -- and every ray has at least one such axis (two thirds of the deltas).
+        ; fr * 1 is fr, so the sum is just added. This path falls through; the other jumps.
         ldx ${A.dd}H
         dex
         beq ${A.l}m1
-        lda frc                  ; --- high half: fr * mhi -> ${A.sd}H:s1 ---
-        clc
-        adc ${A.dd}H
-        tax
-        bcc ${A.l}mh0
-        lda f1LoT,x
-        tay                     ; the low byte rides in Y instead of zero page: this routine
-        lda f1HiT,x             ; never used Y at all, and it is the hottest one here
+        ; --- high half: + fr * ${A.dd}H ---
+        sta qhi
+        lda ${A.dd}H             ; C = 1 still
+        sbc frc
+        bcs ${A.l}mb
+        sbc #$00                ; |${A.dd}H-fr|
+        eor #$ff
+${A.l}mb:   tax
+        ldy ${A.dd}H
+        lda frc
+        sta ${A.l}S2+1
+        sta ${A.l}S3+1
+        lda qhi                 ; C = 1: the adc adds one more, taken back below
+${A.l}S2:   adc f0LoT,y
+        bcs ${A.l}mc
+        sbc f0LoT,x             ; C = 0 from the adc: takes the extra one back
+        sta ${A.sd}
+        lda #$00
+${A.l}S3:   adc f0HiT,y             ; + the low subtract's carry (1 = no borrow)
+        sbc f0HiT,x             ; C = 0 here: - 1
         sta ${A.sd}H
-        jmp ${A.l}mh1
-${A.l}mh0:   lda f0LoT,x
-        tay
-        lda f0HiT,x
-        sta ${A.sd}H
-${A.l}mh1:   lda frc
-        sec
-        sbc ${A.dd}H
-        bcs ${A.l}mh2
-        eor #$ff                ; |fr-mhi|; carry is already clear from the borrow
-        adc #$01
-${A.l}mh2:   tax
-        sec
-        tya
+        jmp ${A.l}mD
+${A.l}mc:   clc                     ; the low add carried: 1 more into the high byte
         sbc f0LoT,x
         sta ${A.sd}
-        lda ${A.sd}H
-        sbc f0HiT,x
-        sta ${A.sd}H
-        jmp ${A.l}mL
-${A.l}m1:   lda frc                  ; ${A.dd}H == 1: ${A.sd}H:${A.sd} = 0:fr (X is 0 after the dex)
+        lda #$01
+        bne ${A.l}S3            ; always
+${A.l}m1:   clc
+        adc frc
         sta ${A.sd}
-        stx ${A.sd}H
-${A.l}mL:   lda frc                  ; --- low half: only the HIGH byte survives the >>8 ---
-        clc
-        adc ${A.dd}
-        tax
-        bcc ${A.l}ml0
-        lda f1HiT,x
-        sta qhi
-        jmp ${A.l}ml1
-${A.l}ml0:   lda f0HiT,x
-        sta qhi
-${A.l}ml1:   lda frc
-        sec
-        sbc ${A.dd}
-        bcs ${A.l}ml2
-        eor #$ff
-        adc #$01
-${A.l}ml2:   tax
-        ; THE BORROW FROM THE LOW BYTES IS DELIBERATELY NOT COMPUTED. This half only ever
-        ; contributed the high byte of fr*${A.dd}L, so the two low-byte loads and the subtract
-        ; that produced their borrow existed only to be +/-1 correct in the LAST bit.
-        ; Dropping them leaves the product high by 0 or 1 -- the side distance wrong by at
-        ; most 1/256 of a cell, one-sided, and NOT accumulated: the DDA adds exact deltas
-        ; from here on. On screen: colH = 88/d so dColH ~ 88*(1/256)/d^2, and a wall top is
-        ; only VISIBLE below colH 100, i.e. d >= 0.88 cells -- so the worst visible error is
-        ; 0.45 of a logical pixel, falling off as the square of distance.
-        sec
-        lda qhi
-        sbc f0HiT,x             ; high byte of fr*${A.dd}L, straight into ${A.sd}
-        clc
-        adc ${A.sd}
-        sta ${A.sd}
-        lda ${A.sd}H
-        adc #$00
+        lda #$00
+        rol
         sta ${A.sd}H
+${A.l}mD:
 `; };
 // ---- joyMask: which keyboard-matrix lines the JOYSTICK is holding down ----
 // Joystick port 1 shares $dc01 with the keyboard's columns, so a key read can see a stick
@@ -26493,13 +26483,15 @@ fdWas:  !byte $01               ; not $00 and not $ff: neither state, so the FIR
                                 ;   builds and nothing depends on what powers up here
 `}
 
+; f(n) = n*n/4 for n = 0..511, as two 512-byte runs: [f0LoT][f1LoT] and [f0HiT][f1HiT]. castRay's
+; side-distance multiply (sideMulAxis) reads f(fr+m) as "lda f0LoT,y" with the operand's low byte
+; patched to fr, so a sum past 255 runs on into the next page -- which must be f1. No origin between
+; the halves of a pair, so compaction moves each pair as one run; asserted after the build.
         * = ${hx16(RELOC)}
 f0LoT:  ${chunk(f0Lo).trim()}
-        * = ${hx16(RELOC + 0x100)}
-f0HiT:  ${chunk(f0Hi).trim()}
-        * = ${hx16(RELOC + 0x200)}
 f1LoT:  ${chunk(f1Lo).trim()}
-        * = ${hx16(RELOC + 0x300)}
+        * = ${hx16(RELOC + 0x200)}
+f0HiT:  ${chunk(f0Hi).trim()}
 f1HiT:  ${chunk(f1Hi).trim()}
         * = ${hx16(RELOC + 0x400)}
 ; A FULL PAGE, not MAPN bytes. mkRuns clears these with "ldx #0 ... inx / bne", so all 256 are
@@ -30541,6 +30533,11 @@ try {
     // its long silences are base + mult * 0..255 frames (default 300,4: 5-22 s)
     genOpts: { now: !!process.env.ENDGENNOW, gap: (process.env.ENDGAP ?? '300,4').split(',').map(Number) },
     ramp: (([at, cap, climb]) => ({ at, cap, climb }))((process.env.ENDRAMP ?? '30,119,2').split(',').map(Number)) } : null;
+  // castRay's side-distance multiply reads f(fr+m) through f0LoT/f0HiT and on into the next page, so
+  // each f1 table must be the page right after its f0 table (see sideMulAxis and the tables' origins)
+  for (const [a, b] of [['f0LoT', 'f1LoT'], ['f0HiT', 'f1HiT']])
+    if ((r.labels[a] & 255) || r.labels[b] !== r.labels[a] + 0x100) throw new Error(
+      `${b} at ${hx16(r.labels[b])} must be the page right after ${a} at ${hx16(r.labels[a])} (sideMulAxis reads across them)`);
   const END = END_OPTS ? buildEnding(END_OPTS) : null;
   if (END) {
     writeFileSync('./build/end.syms.json', JSON.stringify(END.iend.labels));   // IEND's labels, for a monitor session
