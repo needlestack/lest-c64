@@ -4135,6 +4135,8 @@ const AUTOMOVE = PIVLAB ? 'plStep' : SPINF ? 'spinFrm' : WALKF ? 'walkFrm' : SPI
 const VBANK = 0xc000;                   // VIC bank 3
 const SCR_A = 0xe000;                   // both screens must stay CPU-writable: renderSym
 const SCR_B = 0xe400;                   //   writes one of them every frame
+// sdPut ORs a screen's page into rowHiT instead of adding it: only right while they share no bits
+if (rowHi.some(h => h & ((SCR_A | SCR_B) >> 8))) throw new Error('sdPut: "ora baseHi" needs the screen pages\' low bits clear of rowHiT (0..3)');
 // THE CHARSETS ARE PLAIN RAM NOW (2026-09-16). They sat under the I/O hole at $d000/$d800 so
 // the hole -- 4K the VIC reads but the CPU cannot see in port mode $35 -- held something the CPU
 // touched least. But the CPU DOES touch them: cpChr builds B from A at boot, the death scene
@@ -28873,21 +28875,28 @@ subCk:  inc saL
         sta seamT,x
 subCx:  rts
 
-sdPut:  ldy sdRow
-        jsr sdPut1
-        lda #24
-        sec
-        sbc sdRow
-        tay
-sdPut1: lda rowLoT,y
+; Both pointers first, then one load of sdCode for both stores (it was a jsr to itself for the
+; mirror, reloading colc and sdCode: ~22 cycles a call more). The page is ORed in: rowHiT is 0..3
+; and the screens' pages have those bits clear (checked at build time). The second pointer is jv,
+; EDGECHAIN's row vector, which is set fresh before every jmp (jv) and idle here. Clobbers A, X, Y.
+sdPut:  ldx sdRow
+        lda rowLoT,x
         sta sdPtr
-        lda rowHiT,y
-        clc
-        adc baseHi
+        lda rowHiT,x
+        ora baseHi
         sta sdPtr+1
-        lda sdCode
+        txa
+        eor #$0f
+        tax                     ; 15 - row (row <= 12), so the +9 below reads row 24 - row:
+        lda rowLoT+9,x          ;   the row it mirrors to below the horizon
+        sta jv
+        lda rowHiT+9,x
+        ora baseHi
+        sta jv+1
         ldy colc
+        lda sdCode
         sta (sdPtr),y
+        sta (jv),y
         rts
 
 ${HAZRT ? `        ; The walker and all its data. The dispatcher stays down in the
