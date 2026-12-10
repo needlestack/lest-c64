@@ -1028,6 +1028,8 @@ for (let c = 0; c < NLOG; c++) {
 //        \___ where it was ___/  \_ rotation _/  \______ translation, first order ______/
 // then qToColT turns q' back into a column. The 2^14 is a ROUND: a bare >>15 truncates toward
 // -inf, which is -0.4 of a column every frame and at w=0 there is no slack for it.
+// (Since 2026-12-10 the translation is computed as R sin(a - phi) * rcp, the step in polar form
+// once a frame: see pivOne. The same value, to the rounding.)
 // Requires FINEANG (for rayOffQS) and PLAN=3 (for the three table pages it frees; see the
 // emission site). Both are the defaults, so this is on unless something else is being tested.
 const PIVOT = +(process.env.PLAN ?? 3) === 3;
@@ -10943,6 +10945,8 @@ pvTH    = $800d                 ;   24-bit product it feeds
 pvPH    = $800e
 pvPB    = $800f
 pvSgn   = $8010                 ; sign of the term, carried around the unsigned multiply
+pvPhi   = $8026                 ; this frame's step in polar form (pivPrep -> pivOne): its direction,
+pvR2    = $8027                 ;   a byte angle, and twice its length in 1/256 cells
 pvI2    = $8011                 ; the hint index, saved across mul8 (which needs X)
 pvMode  = $802a                 ; 0 = predict in full, 1 = turned in place (the translation
                                 ;   term is identically zero), 2 = nothing moved at all.
@@ -12282,7 +12286,7 @@ ${PIVLAB ? '        lda #$00\n        sta plPN                ; PIVLAB: this fra
         jsr pvC63
         sta pvDY
         ; ---- how much of the prediction does this frame actually need? ----
-        ; pivOne was 890 cycles a hint (now ~700, see pv1All) -- 11% of the worst frame at nine hints -- and
+        ; pivOne was 890 cycles a hint (now ~270, see pivOne) -- 11% of the worst frame at nine hints -- and
         ; almost all of it is the translation term: two signed multiplies for the displacement
         ; and a third for the reciprocal. When the camera has not translated that term is
         ; identically zero, so the whole chain computes a very expensive nothing. Turning on
@@ -12292,9 +12296,105 @@ ${PIVLAB ? '        lda #$00\n        sta plPN                ; PIVLAB: this fra
         sta pvMode
         lda pvDX
         ora pvDY
-        bne pvMDn               ; the camera moved: the full prediction earns its cycles
-
-        inc pvMode
+        beq pvStl               ; the camera did not move: no translation term this frame
+        ; ---- the step in polar form, once a frame: pvR2 = 2R, pvPhi = its direction ----
+        ; pivOne's translation term is dX sin a - dY cos a = R sin(a - phi): one sine a hint.
+        ; Fold onto the first octant, ratio 64*min/max (both <= 63: seven steps of an 8-bit divide,
+        ; the last one rounding), atanQT, unfold. R by projection, max cos t + min sin t, which is
+        ; exact for the octant angle t; doubled, since 2R <= 178 still fits a byte and makes u the
+        ; high byte of pivOne's product. ~440 cycles a moving frame, against ~220 saved a hint.
+pvPol:  lda pvDX
+        bpl ppX
+        eor #$ff
+        clc
+        adc #$01
+ppX:    sta pvTL                ; |dX|
+        lda pvDY
+        bpl ppY
+        eor #$ff
+        clc
+        adc #$01
+ppY:    ldx #$00                ; the octant is not swapped...
+        cmp pvTL
+        bcc ppO                 ; ...while |dY| < |dX|
+        ldx pvTL                ; steeper than 45 degrees: max is |dY|, min |dX|
+        sta pvTL
+        txa
+        ldx #$40                ; swapped
+ppO:    stx pvPB
+        sta pvTH                ; pvTL = max (>= 1), pvTH = min
+        ldx #$07
+        lda #$00
+        sta pvPH                ; the quotient
+        lda pvTH
+ppD:    asl
+        cmp pvTL
+        bcc ppDn
+        sbc pvTL                ; carry stays set: a one bit
+ppDn:   rol pvPH
+        dex
+        bne ppD
+        lda pvPH
+        lsr                     ; the seventh bit rounds
+        adc #$00
+        tax                     ; 64 * min / max, 0..64
+        lda atanQT,x            ; the octant angle, quarter-units
+        clc
+        adc #$02
+        lsr
+        lsr
+        sta pvPH                ; ...in byte units, 0..32
+        clc
+        adc #$40
+        tay
+        ldx sinST,y             ; 128 cos t
+        ldy pvTL
+        jsr mul8                ; max cos t
+        sta pvTL
+        lda plo
+        sta pvSgn
+        ldy pvPH
+        ldx sinST,y             ; 128 sin t
+        ldy pvTH
+        jsr mul8                ; min sin t
+        tax
+        lda plo
+        clc
+        adc pvSgn
+        sta pvSgn
+        txa
+        adc pvTL                ; 128 R
+        sta pvTL
+        lda pvSgn
+        clc
+        adc #$20                ; 2R = 128 R >> 6, rounded
+        bcc ppR
+        inc pvTL
+ppR:    asl
+        rol pvTL
+        asl
+        rol pvTL
+        lda pvTL
+        sta pvR2
+        lda pvPH                ; phi: the octant angle, unfolded
+        ldx pvPB
+        beq ppU1
+        eor #$ff
+        clc
+        adc #$41                ; swapped: 64 - t
+ppU1:   bit pvDX
+        bpl ppU2
+        eor #$ff
+        clc
+        adc #$81                ; west: 128 - it
+ppU2:   bit pvDY
+        bpl ppU3
+        eor #$ff
+        clc
+        adc #$01                ; and with y negative, minus it
+ppU3:   sta pvPhi
+        jmp pvMDn
+pvStl:  inc pvMode
         lda dqa
         bne pvMDn
         inc pvMode
@@ -12440,7 +12540,7 @@ pivPush:ldx sp
         stx sp
         rts
 
-; pvC63: signed A -> clamped to +-63, so the term's quarter-square sums fit a signed byte (pv1All)
+; pvC63: signed A -> clamped to +-63, so the step's length doubled (pvR2) fits a byte
 pvC63:  cmp #$80
         bcs pc63n
         cmp #$40
@@ -12475,137 +12575,49 @@ pvcN:   lda pvTL                ; high byte $ff: fits iff the low byte IS negati
 pvcD:   rts
 
 ; pivOne: X = hint index -> A = predicted column.
-;   q' = rayOffQS[col] - dqa + ((pvDX*sin(a) - pvDY*cos(a)) * rcp + 2^14 >> 15)
+;   q' = rayOffQS[col] + u - dqa,   u = R sin(a - phi) * rcp >> 15   (quarter-units)
 ; and qToColT turns q' back into a column, which is why there is no divide anywhere here --
 ; the rectilinear column spacing is baked into that table.
+; u is the step's SIDEWAYS component at the boundary, over its distance: dX sin a - dY cos a is
+; R sin(a - phi) for the step in polar form, which pivPrep computes once a frame (pvR2 = 2R,
+; pvPhi = phi). So a hint costs one sine and two multiplies -- rcp * |sin| (mul8), then that
+; times 2R (sideMul), whose high byte IS u, rounded by the next byte's top bit -- and the sums are
+; signed bytes, saturating, since |u| <= 89 and every term is a byte. (2026-12-10. It was
+; dX sin a - dY cos a as two inline signed quarter-square products at sin x64, then * rcp, a
+; >>14 and 16-bit sums with a clamp: 490 cycles a hint while moving, now ~240.)
 pivOne: stx pvI2
         lda pvMode              ; see pvMDn: skip what this frame's motion makes zero
         beq pv1All
         cmp #$02
         bcs pv1Sti
-        lda #$00                ; turned in place: daq = 0, so the term, both multiplies and
-        sta pvTL                ; the reciprocal are all skipped -- only the rotation is left
-        sta pvTH
-        jmp pv1r
+        lda #$00                ; turned in place: no translation term, only the rotation
+        beq pv1r                ; always
 pv1Sti: lda pvBnd,x             ; nothing moved: the boundary is still exactly where it was
         rts                     ; pinned, which is a better answer than the rounding the
                                 ; qToColT round trip would give it
-; ---- the translation term, signed quarter squares (2026-10-15) ----
-; t = dX*sin(a) - dY*cos(a), with sin/cos at x64 and dX/dY clamped to +-63 (a quarter cell a
-; frame), so every a+b and a-b fits a SIGNED byte and ab = f0[|a+b|] - f0[|a-b|] comes out
-; signed with no sign bookkeeping at all. The old route took magnitudes, carried the sign in
-; pvSgn through two unsigned mul8s and a pvNeg per operand: ~960 cycles a hint, ~5k a moving
-; frame (tools/pivlab.mjs). Then u = |t| * rcp >> 14 as before (x64 not x128, so 14 not 15).
-pvS     = pvPH                  ; sin and cos live in the product bytes until the product
-pvC     = pvPB                  ;   needs them -- both are spent by then
-pv1All: ldy pvAng,x
-        lda sinST,y
-        cmp #$80
-        ror                     ; sin x64, sign kept
-        sta pvS
-        tya
-        clc
-        adc #$40                ; cos(a) = sin(a + a quarter turn)
-        tay
-        lda sinST,y
-        cmp #$80
-        ror
-        sta pvC
-        lda pvDX
-        clc
-        adc pvS
-        bpl pvq1a
-        eor #$ff
-        clc
-        adc #$01
-pvq1a:   tax
-        lda pvDX
+pv1All: lda pvAng,x
         sec
-        sbc pvS
-        bpl pvq1b
-        eor #$ff
-        clc
-        adc #$01
-pvq1b:   tay
-        lda f0LoT,x             ; t = f0[|a+b|] - f0[|a-b|]
-        sec
-        sbc f0LoT,y
-        sta pvTL
-        lda f0HiT,x
-        sbc f0HiT,y
-        sta pvTH
-        lda pvDY
-        clc
-        adc pvC
-        bpl pvq2a
-        eor #$ff
-        clc
-        adc #$01
-pvq2a:   tax
-        lda pvDY
-        sec
-        sbc pvC
-        bpl pvq2b
-        eor #$ff
-        clc
-        adc #$01
-pvq2b:   tay
-        lda pvTL                ; t -= f0[|a+b|] - f0[|a-b|]
-        sec
-        sbc f0LoT,x
-        sta pvTL
-        lda pvTH
-        sbc f0HiT,x
-        sta pvTH
-        lda pvTL
-        clc
-        adc f0LoT,y
-        sta pvTL
-        lda pvTH
-        adc f0HiT,y
-        sta pvTH
-        lda #$00
+        sbc pvPhi
+        tay                     ; a - phi
+        lda pvRcp,x
+        tax                     ; mul8's shared operand: rcp
+        lda sinST,y             ; 128 sin(a - phi), signed
         sta pvSgn
-        lda pvTH
-        bpl pv1p
-        lda #$00                ; |term|, sign remembered
-        sec
-        sbc pvTL
-        sta pvTL
-        lda #$00
-        sbc pvTH
-        sta pvTH
-        lda #$ff
-        sta pvSgn
-pv1p:   ldy pvI2                ; |term| * rcp, 16x8 -> 24 bits, of which only bits 8..23 are
-        ldx pvRcp,y             ;   kept: the >>14 below takes only bits 14..21, and +2^13 cannot
-        ldy pvTL                ;   carry out of byte 0's contribution by more than the rounding
-        lda pvTH                ;   it is for
-        bne pv1w
-        jsr mul8                ; high byte zero -- the common case, an 8x8 multiply
-        sta pvPH
-        lda #$00
-        sta pvPB
-        beq pv1n                ; always
-pv1w:   jsr sideMul             ; rcp * pvTH:pvTL >> 8
-        sta pvPB
-        lda s1
-        sta pvPH
-pv1n:   lda pvPH                ; + 2^13: a bare >>14 truncates toward -inf, and -0.4 of a
-        clc                     ; column every frame is enough to miss at a one-column bracket
-        adc #$20
-        sta pvPH
-        lda pvPB
-        adc #$00
-        sta pvPB
-        asl pvPH                ; >>14 = (pvPB<<2) | the top two bits of pvPH
-        rol pvPB
-        asl pvPH
-        rol pvPB
-        lda pvPB
-        ldy pvSgn
+        bpl pv1a
+        eor #$ff
+        clc
+        adc #$01                ; |sin|: -128 comes out as 128, which is right unsigned
+pv1a:   tay
+        jsr mul8                ; rcp * |sin| -> A:plo
+        ldy plo
+        ldx pvR2
+        jsr sideMul             ; * 2R >> 16 -> A, with the next byte in s1
+        ldy s1
+        cpy #$80
+        adc #$00                ; rounded: |u| <= 89
+        bit pvSgn
         bpl pv1s
-        eor #$ff                ; put the sign back
+        eor #$ff                ; the sine's sign
         clc
         adc #$01
 pv1s:${PIVLAB ? `   cmp #$00                ; PIVLAB: a translation term that rounded to nothing
@@ -12615,39 +12627,24 @@ pv1s:${PIVLAB ? `   cmp #$00                ; PIVLAB: a translation term that ro
         bne plZt0
         inc plR+${plo('k3H')},x
 plZt0:  lda #$00
-plZt:` : ''}   sta pvTL                ; daq, signed byte -> sign-extend for the 16-bit sum
-        ldy #$00
-        bit pvTL
-        bpl pv1e
-        ldy #$ff
-pv1e:   sty pvTH
-pv1r:   ldx pvI2                ; + rayOffQS[col], sign-extended
-        ldy pvBnd,x
-        lda rayOffQS,y
-        clc
-        adc pvTL
-        sta pvTL
-        lda rayOffQS,y
-        and #$80
-        beq pv1f
-        lda #$ff
-pv1f:   adc pvTH                ; carry from the low add is still live
-        sta pvTH
-        lda pvTL                ; - dqa, sign-extended
-        sec
+plZt:` : ''}
+pv1r:   ldx pvI2                ; + rayOffQS[col], - dqa: signed bytes, and an overflow saturates
+        ldy pvBnd,x             ;   to the edge on the side of the TRUE sum (a wrapped sum shows the
+        clc                     ;   opposite sign). Off-screen offsets saturate, so a boundary that
+        adc rayOffQS,y          ;   rotated out of view lands on column 0 or 159 and merges away.
+        bvc pv1t                ;   (|u| <= 89, |dqa| <= 96, |rayOffQS| <= 94: only a near boundary,
+        bmi pv1u                ;   a fast step and a turn of a dozen ticks together can saturate
+        lda #$80                ;   the first sum and not the second, which costs probes, not pixels)
+        bne pv1t                ; always
+pv1u:   lda #$7f
+pv1t:   sec
         sbc dqa
-        sta pvTL
-        lda dqa
-        and #$80
-        beq pv1g
-        lda #$ff
-pv1g:   sta tmp
-        lda pvTH
-        sbc tmp
-        sta pvTH
-        jsr pvClmp              ; off-screen offsets saturate, so a boundary that rotated out
-        clc                     ; of view lands on column 0 or 159 and merges away
-        adc #$80
+        bvc pv1v
+        bmi pv1w
+        lda #$80
+        bne pv1v                ; always
+pv1w:   lda #$7f
+pv1v:   eor #$80                ; qToColT's +128 bias
         tay
         lda qToColT,y
         rts
@@ -28902,7 +28899,10 @@ agPt:   lda #$00                ; fdA -> charset A's glyph for rim code X. X sur
 ; table landed on $c000 -- which is stackLT, the subdivision's own stack. It rendered fine until
 ; the recursion got deep enough to reach it, then corrupted every span from mid-screen right.
 rayOffQS: !byte ${rayOffQ.map(v => v & 255).join(',')}
-        ; Step tables, one page each. Addressed by qA*(LM*LB) + qM*LB + qB, so a full byte of
+${PIVOT && !DIE ? `; atanQT: atan(r/64) in quarter-units, r = 0..64 -- pivPrep's step direction (emitted with dieAim's
+; code when DIE is on)
+atanQT: !byte ${atanQT.join(',')}
+` : ''}        ; Step tables, one page each. Addressed by qA*(LM*LB) + qM*LB + qB, so a full byte of
         ; index -- exactly the case a page crossing taxes, and exactly why they are up here
         ; rather than packed in below the height tables where they used to live.
         * = $a9a0
