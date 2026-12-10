@@ -2870,8 +2870,9 @@ const qIdxBT = [...Array(CN)].map((_, v) => qIdxB(v + CLO));
 const sideMulAxis = ax => { const A = ax === 'x' ? { dd: 'ddx', sd: 'sdx', l: 'cx', trig: '|cos|' }
                                                  : { dd: 'ddy', sd: 'sdy', l: 'cy', trig: '|sin|' };
   return `        ; frc * (${A.dd}H:${A.dd}) >> 8 -> ${A.sd}H:${A.sd}, EXACT (2026-12-10). Quarter squares, f(n) = n*n/4:
-        ; fr*m = f(fr+m) - f(|m-fr|). The sums are read as "lda f0LoT,y" with Y = m and the operand's LOW
-        ; byte patched to fr (the ${A.l}S* stores below), so a sum past 255 runs on into f1LoT -- the tables
+        ; fr*m = f(fr+m) - f(|m-fr|). The sums are read as "lda f0LoT,y" / "lda f0HiT,y" with Y = m and the
+        ; operand's LOW byte patched to fr (the ${A.l}S* stores below), so a sum past 255 runs on into
+        ; f1LoT/f1HiT, and the X register holds |m-fr| to index f0 for the differences -- the tables
         ; are laid out [f0LoT][f1LoT][f0HiT][f1HiT] for exactly this. That replaces the branch on the
         ; sum's carry to pick f0 or f1 on every product, and is a cycle faster than (zp),y.
         ; The low half now computes its borrow, so the result is exact: it used to skip the two low-byte
@@ -10768,10 +10769,8 @@ sHyP    = $915d                 ; 12 columns
 sHyC    = $9169                 ; 12 columns
 sHyPN   = $9175
 sHyN    = $9176
-mp      = $98                   ; mul8 operands / product
-mq      = $99
-plo     = $9a
-phi     = $9b
+plo     = $9a                   ; mul8's product, low byte (the high byte comes back in A)
+phi     = $9b                   ; a caller's copy of that high byte, where it needs one later
 cx0     = $82                   ; collision box corners, in map cells
 cx1     = $83
 cy0     = $84
@@ -10995,9 +10994,10 @@ ${SPRITES ? `; ---- orb scratch ----
 ; The absolute half was at $cbxx, which the bank-3 move turned into graphics-only space. It is
 ; now the LAST FREE PAGE of the array hole ($8500-$85ef) -- one page, every relative offset
 ; preserved. The zero-page half is seamSpan's scratch, dead by the time orbMove runs. NOTE
-; mul8's own mp/mq/plo/phi sit at $98-$9b: ivH/ohgt/ocptr are deliberately ABOVE them and
-; o0-o2/ivL below, because relaxing that once put ivH on mp and every jsr mul8 ate its own
-; inputs -- the orb simply vanished.
+; mul8's plo/phi sit at $9a-$9b (and its operands at $98-$99, until they became patched
+; immediates on 2026-12-10): ivH/ohgt/ocptr are deliberately ABOVE them and o0-o2/ivL below,
+; because relaxing that once put ivH on mp and every jsr mul8 ate its own inputs -- the orb
+; simply vanished.
 oaL     = $87
 oaH     = $88
 oaS     = $89
@@ -11007,7 +11007,7 @@ o0      = $94
 o1      = $95
 o2      = $96
 ivL     = $97
-ivH     = $9c                    ; $98-$9b is mul8's mp/mq/plo/phi -- step over it
+ivH     = $9c                    ; $9a-$9b is mul8's plo/phi -- step over it
 ohgt    = $9d
 cnB     = $aa                    ; ENTCONE: the cell delta's bearing, as the quadrant is applied
 cnT     = $ab                    ;   ...then its distance's tolerance, then twice it. ZERO PAGE
@@ -12577,25 +12577,23 @@ pvq2b:   tay
         sta pvTH
         lda #$ff
         sta pvSgn
-pv1p:   ldx pvI2                ; |term| * rcp, 16x8 -> 24 bits
-        lda pvRcp,x
-        sta mq
-        lda pvTL
+pv1p:   ldy pvI2                ; |term| * rcp, 16x8 -> 24 bits
+        ldx pvRcp,y
+        ldy pvTL
         jsr mul8                ; the product's LOW byte is never read: the >>14 below takes
-        lda phi                 ; only bits 14..21, and +2^13 cannot carry out of byte 0's
-        sta pvPH                ; contribution by more than the rounding it is for
-        lda #$00
+        sta pvPH                ; only bits 14..21, and +2^13 cannot carry out of byte 0's
+        lda #$00                ; contribution by more than the rounding it is for
         sta pvPB
-        lda pvTH
+        ldy pvTH
         beq pv1n                ; high byte zero -- the common case, one multiply not two
-        jsr mul8                ; mq still holds rcp
+        jsr mul8_samex          ; rcp is still patched in
+        sta pvPB
         clc
         lda pvPH
         adc plo
         sta pvPH
-        lda phi
-        adc #$00
-        sta pvPB
+        bcc pv1n
+        inc pvPB
 pv1n:   lda pvPH                ; + 2^13: a bare >>14 truncates toward -inf, and -0.4 of a
         clc                     ; column every frame is enough to miss at a one-column bracket
         adc #$20
@@ -12815,35 +12813,32 @@ rgItC:  jmp rgIter
 ; boundary landing on a cell edge turned the whole cell into a diagonal. It is also now
 ; redundant: the face boundary is rendered as a true vertical step (see cstepT).
 
-; 8x8 -> 16 unsigned, A * mq -> phi:plo, off the same quarter-square tables as sideMul.
-mul8:   sta mp
-        clc
-        adc mq
-        tax
-        bcc m8l0
-        lda f1LoT,x
-        sta plo
-        lda f1HiT,x
-        sta phi
-        jmp m8l1
-m8l0:   lda f0LoT,x
-        sta plo
-        lda f0HiT,x
-        sta phi
-m8l1:   lda mp
+; ---- mul8: X * Y -> A (high byte) : plo (low byte), 8x8 -> 16 unsigned, exact ----
+; Keeps Y; clobbers X. X is the SHARED operand: mul8 patches it into three operands below, so
+; mul8_samex multiplies a new Y by the X of the last mul8 for 12 cycles less (the pairs that
+; multiply both bytes of a 16-bit value by one byte use it).
+; Quarter squares, f(n) = n*n/4: with a the shared operand and b the one in Y, a*b = f(a+b) -
+; f(|b-a|). Both sums are read with Y = b from an operand whose low byte is patched to a,
+; "lda f0LoT,y" and "lda f0HiT,y", so a sum past 255 runs on into f1LoT/f1HiT (the tables'
+; layout, see sideMulAxis). |b-a| is formed by "sbc #a", patched too, and goes into the X register
+; to index f0LoT/f0HiT for the difference. So mul8 owns no zero page but plo. (Until 2026-12-10 it was A * mq -> phi:plo, branching on the
+; sum's carry to pick f0 or f1: 70.5 cycles, now 50.5, or 38.5 through mul8_samex.)
+mul8:   stx m8s+1
+        stx m8a+1
+        stx m8b+1
+mul8_samex:
+        tya
         sec
-        sbc mq
-        bcs m8l2
+m8s:    sbc #$00                ; Y - X
+        bcs m8p
+        sbc #$00                ; |Y-X| (carry clear: -1, then complement)
         eor #$ff
-        adc #$01
-m8l2:   tax
-        sec
-        lda plo
+m8p:    tax                     ; C = 1 on both paths
+m8a:    lda f0LoT,y             ; f(X+Y): the operand's low byte is X
         sbc f0LoT,x
         sta plo
-        lda phi
+m8b:    lda f0HiT,y
         sbc f0HiT,x
-        sta phi
         rts
 
 ; ================= render: 4x8 multicolor cells + vertical symmetry =================
@@ -14676,8 +14671,11 @@ cuSin:  sty cuP
         beq cuZ                 ; ...but r = 0 is a whole quadrant, where the sine is exactly 0
 cuUp:   tax
         lda qcosT,x
-cuZ:    sta fr
+cuZ:    tax                     ; fr
+        ldy mlo
+        lda mhi
         jsr sideMul
+        sta s2
         ldx cuP
         lda cuQH
         and #$02                ; quadrants 0 and 1: the sine is positive
@@ -15228,72 +15226,55 @@ hzOut:  lda #$01                ; past the map diagonal -> tiny far wall
         sta pp
         rts
 
-; sideMul: fr(8) * (mhi:mlo)(16) >>8 -> s2:s1
-; Quarter-square multiply (a*b = f[a+b] - f[|a-b|], f[n] = n^2/4) inlined twice. It used to
-; be two jsr's to a shared mul8 with the operands shuffled through qa/qb; at two calls per
-; ray and ~60 cycles each, that plumbing was most of the routine's overhead.
+; ---- sideMul: X * (A:Y) >> 8 -> A (= s2, flags set) : s1, 8x16 -> 16 unsigned, exact ----
+; X = fr, A = the multiplicand's high byte (mhi), Y = its low byte (mlo). Clobbers X and Y, and
+; fr, which holds X for the two subtracts. The low byte of the 24-bit product is not formed: only
+; its borrow, so s2:s1 is exactly bits 8-23. A and the Z flag hold s2, so a caller that only tests
+; it for saturation needs no load.
+; Quarter squares as in mul8: the four sums (smS0-smS3, f0LoT,y and f0HiT,y for each half) read
+; with Y = mlo or mhi from operands whose low byte is patched to fr, running on into f1LoT/f1HiT
+; past 255; the X register holds |mlo-fr| or |mhi-fr| to index f0 for the differences. fr*mlo goes
+; first and leaves its high byte in A; fr*mhi is added to it, with mhi and |mhi-fr| parked in two
+; patched immediates while X and Y do the low half. (Until 2026-12-10 it read fr/mhi/mlo from zero page and branched on every
+; sum's carry for f0 or f1: 141 cycles, now ~100.)
 sideMul:
-        lda fr                  ; --- high half: fr * mhi -> s2:s1 ---
-        clc
-        adc mhi
-        tax
-        bcc smh0
-        lda f1LoT,x
-        tay                     ; the low byte rides in Y instead of zero page: this routine
-        lda f1HiT,x             ; never used Y at all, and it is the hottest one here
-        sta s2
-        jmp smh1
-smh0:   lda f0LoT,x
-        tay
-        lda f0HiT,x
-        sta s2
-smh1:   lda fr
+        stx fr
+        stx smS0+1
+        stx smS1+1
+        stx smS2+1
+        stx smS3+1
+        sta smH+1               ; mhi
         sec
-        sbc mhi
-        bcs smh2
-        eor #$ff                ; |fr-mhi|; carry is already clear from the borrow
-        adc #$01
-smh2:   tax
-        sec
-        tya
+        sbc fr
+        bcs smA
+        sbc #$00                ; |mhi-fr|
+        eor #$ff
+smA:    sta smD+1
+        tya                     ; C = 1 on both paths
+        sbc fr
+        bcs smB
+        sbc #$00                ; |mlo-fr|
+        eor #$ff
+smB:    tax
+smS0:   lda f0LoT,y             ; f(fr+mlo)
+        sbc f0LoT,x             ; result discarded -- only the borrow into the high byte
+smS1:   lda f0HiT,y
+        sbc f0HiT,x             ; A = fr*mlo >> 8, C = 1
+smH:    ldy #$00                ; mhi
+smD:    ldx #$00                ; |mhi-fr|
+smS2:   adc f0LoT,y             ; C = 1: the adc adds one more, taken back below
+        bcs smC
+        sbc f0LoT,x             ; C = 0 from the adc: takes the extra one back
+        sta s1
+        lda #$00
+smS3:   adc f0HiT,y             ; + the low subtract's carry (1 = no borrow)
+        sbc f0HiT,x             ; C = 0 here: - 1
+        rts
+smC:    clc                     ; the low add carried: 1 more into the high byte
         sbc f0LoT,x
         sta s1
-        lda s2
-        sbc f0HiT,x
-        sta s2
-        lda fr                  ; --- low half: only the HIGH byte survives the >>8 ---
-        clc
-        adc mlo
-        tax
-        bcc sml0
-        lda f1LoT,x
-        tay
-        lda f1HiT,x
-        sta qhi
-        jmp sml1
-sml0:   lda f0LoT,x
-        tay
-        lda f0HiT,x
-        sta qhi
-sml1:   lda fr
-        sec
-        sbc mlo
-        bcs sml2
-        eor #$ff
-        adc #$01
-sml2:   tax
-        sec
-        tya
-        sbc f0LoT,x             ; result discarded -- only the borrow into the high byte
-        lda qhi                 ; matters, so the old "sta qlo" here was writing a dead value
-        sbc f0HiT,x             ; A = high byte of fr*mlo, so it can go straight into s1
-        clc
-        adc s1
-        sta s1
-        lda s2
-        adc #$00
-        sta s2
-        rts
+        lda #$01
+        bne smS3                ; always
 
 ; ---- raster IRQ: count video frames ----
 ; Two raster IRQs per frame implement the mirror trick. Charset B is charset A with every
@@ -18701,25 +18682,20 @@ ohOk:   lda o1
         lda rgtH
         sta oaH
         jsr oabs
-        lda ohgt
-        sta mq
-        lda oaL
+        ldx ohgt
+        ldy oaL
         jsr mul8
+        sta o1
         lda plo
         sta o0
-        lda phi
-        sta o1
-        lda ohgt
-        sta mq
-        lda oaH
-        jsr mul8
+        ldy oaH
+        jsr mul8_samex          ; ohgt is still patched in
+        bne opjNo               ; |right|*h past 65535 is far outside the FOV
         clc
         lda o1
         adc plo
         sta o1
-        lda phi
-        adc #$00
-        bne opjNo               ; |right|*h past 65535 is far outside the FOV
+        bcs opjNo
 ${FINECOL ? `${FINECOL_ALL ? '' : `        lda oidx                ; FINECOL: the SENTRIES only, entities 0..svN-1 (holes are all
         cmp svNT                ;   past nOrbT, so past them too)
 ${HAS_BIG ? `        bcc ocfGo
@@ -18731,23 +18707,21 @@ ${HAS_BIG ? `        bcc ocfGo
         bne ocfDn
 ocfGo:
 ` : `        bcs ocfDn
-`}`}        lda ocF                 ; ---- FINECOL: + |right| * frac(h) / 256 ----
+`}`}        ldx ocF                 ; ---- FINECOL: + |right| * frac(h) / 256 ----
         beq ocfDn               ; Without it the column moves only when h ticks over a whole row,
-        sta mq                  ;   and at a distance h is ~10: the column held still (or drifted
-        lda oaL                 ;   with |right| alone) and then jumped ~10% when h stepped, so an
-        jsr mul8                ;   orb gliding in at an angle sawtoothed sideways, "right a few
-        lda phi                 ;   pixels, then a left jump" (the user, 2026-10-13). Two more
-        sta o2                  ;   mul8s per projection.
-        lda oaH
-        jsr mul8
+        ldy oaL                 ;   and at a distance h is ~10: the column held still (or drifted
+        jsr mul8                ;   with |right| alone) and then jumped ~10% when h stepped, so an
+        sta o2                  ;   orb gliding in at an angle sawtoothed sideways, "right a few
+        ldy oaH                 ;   pixels, then a left jump" (the user, 2026-10-13). Two more
+        jsr mul8_samex          ;   mul8s per projection.
+        sta ogL
         clc
         lda o2
         adc plo
         sta o2
-        lda phi
-        adc #$00
-        sta ogL
-        clc
+        bcc ocfC
+        inc ogL
+ocfC:   clc
         lda o0
         adc o2
         sta o0
@@ -18756,21 +18730,18 @@ ocfGo:
         sta o1
         bcs opjNo
 ocfDn:
-` : ''}        lda #179                ; /183.2, as *179 >> 15. The product is 24 bits and a 15-bit
-        sta mq                  ; shift of it is just (b2 << 1) | (b1 >> 7) -- no shift loop.
-        lda o0
+` : ''}        ldx #179                ; /183.2, as *179 >> 15. The product is 24 bits and a 15-bit
+        ldy o0                  ; shift of it is just (b2 << 1) | (b1 >> 7) -- no shift loop.
         jsr mul8
-        lda phi
         sta o2
-        lda #179
-        sta mq
-        lda o1
-        jsr mul8
+        ldy o1
+        jsr mul8_samex
+        tax
         clc
         lda o2
         adc plo
         sta o2
-        lda phi
+        txa
         adc #$00
         asl o2
         rol
@@ -21905,10 +21876,10 @@ dfOP:   cmp #${hx(DIE_CTR)}
         ; dieAim aims at the angel's cell centre; where the sprite actually lands can differ by a
         ; column or two (the projection's own rounding). One column is COL_FINE units of angle, and
         ; this frame's offset was measured at this pa, so pa +- off * COL_FINE is where it is.
-        lda dieOff              ; already a magnitude, so there is no sign to strip
+        ldy dieOff              ; already a magnitude, so there is no sign to strip
 dfLP:   ldx #${hx(COL_FINE)}
-        stx mq
         jsr mul8                ; phi:plo = |off| * COL_FINE
+        sta phi
         lda dieSgn              ; which side it sits on decides which way to correct
         bmi dfLN
         clc                     ; right of centre: turning up sweeps it left, onto the middle
@@ -21957,22 +21928,19 @@ dfStp:  lda frameCnt            ; ---- how much of the remaining turn is THIS fr
         lda #$00
         sbc dvQ1
         sta dvQ1
-dfAb:   lda dtv                 ; |rest| * dtv, 24-bit: (hi * dtv) << 8 + lo * dtv
-        sta mq
-        lda dvQ1
+dfAb:   ldx dtv                 ; |rest| * dtv, 24-bit: (hi * dtv) << 8 + lo * dtv
+        ldy dvQ1
         jsr mul8
+        sta dmU
         lda plo
         sta dmT
-        lda phi
-        sta dmU
-        lda dvQ0
-        jsr mul8                ; (mq survives: mul8 only reads it)
-        lda plo
-        sta dvQ0
+        ldy dvQ0
+        jsr mul8_samex          ; dtv is still patched in
         clc
-        lda phi
         adc dmT
         sta dvQ1
+        lda plo                 ; (lda leaves the carry for dvQ2)
+        sta dvQ0
         lda dmU
         adc #$00
         sta dvQ2
@@ -23316,14 +23284,10 @@ omCs:   !byte $ff,$ff           ; the |cos|,|sin| the tables were built for
 ; oFrac: (signed A * unsigned X) >> 8, negated if Y is $ff. A is 0.5 minus the player's
 ; fractional position, so the result is the shared fractional term of one product -- and it
 ; always fits a signed byte, since |A| <= 128 and X <= 255.
-oFrac:  stx mq
-        sta tmp
+oFrac:  sta tmp
         cmp #$00                ; STA does not set flags -- without this the branch tested
         bpl ofP                 ; whatever the caller's ldy left, so a negative offset was
                                 ; multiplied as its unsigned byte and never negated
-        eor #$ff
-        clc
-        adc #$01
         tya
         eor #$ff
         tay                     ; A was negative: flip the sign we were handed
@@ -23332,15 +23296,14 @@ oFrac:  stx mq
         clc
         adc #$01
 ofP:    sty tmp2
-        jsr mul8
-        lda tmp2
+        tay
+        jsr mul8                ; X * |A|: A = the high byte
+        ldy tmp2
         bpl ofD
-        sec
-        lda #$00
-        sbc phi
-        rts
-ofD:    lda phi
-        rts
+        eor #$ff                ; negate
+        clc
+        adc #$01
+ofD:    rts
 
 ; |a| with the sign kept aside, so every product below can be done unsigned and negated once.
 oabs:   lda #$00
@@ -27602,22 +27565,19 @@ ssCtR:  lda #$ff
         lda ssHR
         sbc ssHL
 ssCtT:  tax                     ; X = the height difference across the span
-        lda recipLoT,x
-        sta mlo
+        ldy recipLoT,x
         lda recipHiT,x
-        sta mhi
-        jsr sideMul             ; s1 = fr * 256 / difference, the fraction along the span
-        lda s2
+        ldx fr
+        jsr sideMul             ; s1 = fr * 256 / difference, the fraction along the span; A = s2
         beq ssCtF
         lda #$ff                ; saturated: the crossing is at the far end
         bne ssCtG               ; always
 ssCtF:  lda s1                  ; NOT s2 -- reading the high byte here made t zero every time,
-ssCtG:  sta mq                  ;   so c* collapsed to spanL: a right-receding wall lost every
+ssCtG:  tax                     ;   so c* collapsed to spanL: a right-receding wall lost every
                                 ;   seam past its first column while a left-receding one lost
                                 ;   none. The user spotted it as exactly that asymmetry.
-        lda ssW
+        ldy ssW
         jsr mul8
-        lda phi
         clc
         adc spanL
         sta ssCut
@@ -28553,25 +28513,23 @@ ssbP:   lda saH
         lsr sbH
         ror sbL
         jmp ssbP
-ssFit:  ldx spanL               ; P = a * h_L, Q = b * h_R, both 8x8 -> 16
-        lda colH,x
-        sta mq
-        lda saL
+ssFit:  ldy spanL               ; P = a * h_L, Q = b * h_R, both 8x8 -> 16
+        ldx colH,y
+        ldy saL
         jsr mul8
+        sta sPhi
         lda plo
         sta sPlo
-        lda phi
-        sta sPhi
-        ldx spanR
-        lda colH,x
-        sta mq
-        lda sbL
+        ldy spanR
+        ldx colH,y
+        ldy sbL
         jsr mul8
+        tax
         clc                     ; sum = P + Q
         lda plo
         adc sPlo
         sta sSlo
-        lda phi
+        txa
         adc sPhi
         sta sShi
         bcc ssNrm
@@ -28586,27 +28544,22 @@ ssNrm:  lda sShi                ; scale P and sum until the sum is a byte: recip
         lsr sPhi
         ror sPlo
         jmp ssNrm
-ssDiv:  lda sSlo
+ssDiv:  ldx sSlo
         beq ssOne               ; degenerate (zero-length wall): leave it alone
-        tax
-        lda sPlo                ; t = P*256/sum, via one reciprocal multiply
-        sta fr
-        lda recipLoT,x
-        sta mlo
+        ldy recipLoT,x
         lda recipHiT,x
-        sta mhi
-        jsr sideMul
-        lda s2
+        ldx sPlo                ; t = P*256/sum, via one reciprocal multiply
+        jsr sideMul             ; A = s2
         beq ssT8
         lda #$ff                ; t saturated at 1.0
         jmp ssOff
 ssT8:   lda s1
-ssOff:  sta mq                  ; offset = (t * width) >> 8
-        lda ssW
+ssOff:  tax                     ; offset = (t * width) >> 8
+        ldy ssW
         jsr mul8
         clc                     ; FH = spanL + (t*W >> 8): the column BEFORE rounding, which is
-        lda phi                 ;   what the band has to be measured against -- rounding is the
-        adc spanL               ;   step it exists to override, so it cannot come first.
+        adc spanL               ;   what the band has to be measured against -- rounding is the
+                                ;   step it exists to override, so it cannot come first.
         sta ssFH
         ; ---- hold last frame's line while the solve stays within one column of it ----
         ; The target is FH + plo/256, so a previous line at c is inside the open band (FH-1, FH+1)
@@ -29038,12 +28991,14 @@ ${SEAMS ? `; The corner-partner tables used to sit at RELOC+$2800, which IS $ae0
 ; fall, which is a cold path, so the move costs nothing. (A hand-layout placement, like the others
 ; of its day; compaction places it now.)
 ; ---- arcPx: the boundary's pixel row at cell edge Y ----
-; px = crown + (|E| * arcD[edge] >> 8), signed by arcNg. mul8 keeps Y, which is what lets the
-; caller walk the 41 edges with the index in Y throughout.
-arcPx:  lda arcD,y
-        sta mq
-        lda arcA
+; px = crown + (|E| * arcD[edge] >> 8), signed by arcNg. The caller walks the 41 edges with the
+; index in Y throughout; mul8 takes its operand in Y, so the index is parked in apxY's operand.
+arcPx:  sty apxY+1
+        ldx arcD,y
+        ldy arcA
         jsr mul8
+apxY:   ldy #$00                ; the caller's edge index back
+        sta phi
         lda arcNg
         bne apxN
         clc
@@ -30755,7 +30710,7 @@ try {
     const code = asm.split('\n').map(l => l.replace(/;.*$/, '')).join('\n');
     for (const n of Object.keys(zp)) if (new RegExp(`\\b${n}\\+1\\b`).test(code)) two.add(n);
     // If a future pass wants to share zero page with seamSpan's scratch, note where the trap
-    // is: mul8's own mp/mq/plo/phi sit at $98-$9b in the middle of that range and are live
+    // is: mul8's plo/phi sit at $9a-$9b in the middle of that range and are live
     // inside every jsr mul8. The orb pass shared them once and each multiply ate its own inputs.
     // The same collision check for the $cb00 scratch block. Zero page has been guarded for a
     // while; this block has not, and two variables quietly shared $cb21 for several commits.
