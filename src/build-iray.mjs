@@ -12979,59 +12979,69 @@ ehMiss: lda colH,y
         ; are its END columns and the middle two need not be looked at. 97% of cells, measured.
         ; The four-way scan below is kept for the other 3%, where two linear pieces meet and the
         ; extreme can be in the middle.
+        ldy col4T,x             ; 4*cell, for both paths (the lda below sets the flags)
         lda cstepT,x
         bne pmSlow
-        ; X MUST survive this: it is the cell column, and the run-cache test right after pmB3
-        ; is a cmp against cwA,x. The first cut held h3 in X and addressed the cache with a
-        ; wall height instead -- six views went 914 -> 6913 wrong pixels.
-        ldy col4T,x
-        lda colH,y              ; h0
+        ; The cell's min and max become rbv = rbT[max] and rsv = rsT[min] (clamped >= rbv).
+        ; The fast path keeps them in REGISTERS: X takes one height and Y the other, and X is
+        ; the cell column again by the run-cache test right after (cmp cwA,x) because it is
+        ; reloaded from colc -- 3 cycles, against parking both heights in tmp/tmp2 and reading
+        ; them back. (The first cut of the old shape held h3 in X and never restored it: the
+        ; cache was addressed with a wall height, and six views went 914 -> 6913 wrong pixels.
+        ; So the restore is not optional.)
+        !byte $bf,<colH,>colH   ; = "lax colH,y" (LAX abs,Y, undocumented and stable): A = X = h0
         cmp colH+3,y            ; vs h3
+        lda colH+3,y
+        tay                     ; Y = h3 (neither touches the carry the cmp left)
         bcs pmFhi
-        sta tmp                 ; h0 < h3: min = h0, max = h3
-        lda colH+3,y
-        sta tmp2
-        jmp pmB3
-pmFhi:  sta tmp2                ; h0 >= h3: max = h0, min = h3
-        lda colH+3,y
-        sta tmp
-        jmp pmB3
-pmSlow: ldy col4T,x             ; first logical column of this cell; colH is page-aligned, so
-        lda colH,y              ; the +1/+2/+3 forms cannot cross a page
-        sta tmp                 ; running min
-        sta tmp2                ; running max
-        lda colH+1,y
-        cmp tmp
-        bcs pmA1
-        sta tmp
-pmA1:   cmp tmp2
-        bcc pmB1
-        sta tmp2
-pmB1:   lda colH+2,y
-        cmp tmp
-        bcs pmA2
-        sta tmp
-pmA2:   cmp tmp2
-        bcc pmB2
-        sta tmp2
-pmB2:   lda colH+3,y
-        cmp tmp
-        bcs pmA3
-        sta tmp
-pmA3:   cmp tmp2
-        bcc pmB3
-        sta tmp2
-pmB3:   ldy tmp2
+        lda rsT,x               ; h0 < h3: X = min, Y = max
+        sta rsv
         lda rbT,y
-        sta rbv
-        ldy tmp
-        lda rsT,y
-        cmp rbv
-        bcs rfRs
-        lda rbv                 ; a tall column can put rs below rb; keep the runs disjoint
-rfRs:   sta rsv
-        ; ---- ceiling run: rows 0 .. rb-1 ----
-        lda rbv
+        jmp pmCl
+pmSlow: ; Y is 4*cell (above): colH is page-aligned, so the +1/+2/+3 forms cannot cross a page.
+        ; Two unrolled passes, min for rsT and then max for rbT, the running value in A AND X:
+        ; the cmp needs it in A, the table lookup in X, and LAX loads both in one instruction
+        ; (4 cycles, like the lda it replaces) so no tax. X is the cell column again after.
+        !byte $bf,<colH,>colH   ; = "lax colH,y" (LAX abs,Y, undocumented and stable)
+        cmp colH+1,y
+        bcc pmN1
+        !byte $bf,<colH+1,>colH+1   ; = "lax colH+1,y" (LAX abs,Y, undocumented and stable)
+pmN1:
+        cmp colH+2,y
+        bcc pmN2
+        !byte $bf,<colH+2,>colH+2   ; = "lax colH+2,y" (LAX abs,Y, undocumented and stable)
+pmN2:
+        cmp colH+3,y
+        bcc pmN3
+        !byte $bf,<colH+3,>colH+3   ; = "lax colH+3,y" (LAX abs,Y, undocumented and stable)
+pmN3:
+        lda rsT,x
+        sta rsv
+        !byte $bf,<colH,>colH   ; = "lax colH,y" (LAX abs,Y, undocumented and stable)
+        cmp colH+1,y
+        bcs pmX1
+        !byte $bf,<colH+1,>colH+1   ; = "lax colH+1,y" (LAX abs,Y, undocumented and stable)
+pmX1:
+        cmp colH+2,y
+        bcs pmX2
+        !byte $bf,<colH+2,>colH+2   ; = "lax colH+2,y" (LAX abs,Y, undocumented and stable)
+pmX2:
+        cmp colH+3,y
+        bcs pmX3
+        !byte $bf,<colH+3,>colH+3   ; = "lax colH+3,y" (LAX abs,Y, undocumented and stable)
+pmX3:
+        lda rbT,x
+        jmp pmCl
+pmFhi:  lda rsT,y               ; h0 >= h3: X = max, Y = min
+        sta rsv
+        lda rbT,x
+        ; Every path arrives with rsv stored and rb in A.
+pmCl:   sta rbv
+        ldx colc                ; the cell column again: every path to here used X
+        cmp rsv
+        bcc rfRs                ; rb < rs: the runs are already disjoint
+        sta rsv                 ; a tall column can put rs below rb: rs = rb keeps them disjoint
+rfRs:   ; ---- ceiling run: rows 0 .. rb-1 (A = rbv) ----
 rfCw1:  cmp cwA,x               ; operand patched above
         beq rfEdge              ; same length as this buffer already holds: leave it alone
 ${EDGCHK ? '        ldy cwA,x               ; EDGCHK: the old run length, before it is lost\n        sty chOld\n' : ''}rfCw2:  sta cwA,x
