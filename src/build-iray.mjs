@@ -12577,23 +12577,20 @@ pvq2b:   tay
         sta pvTH
         lda #$ff
         sta pvSgn
-pv1p:   ldy pvI2                ; |term| * rcp, 16x8 -> 24 bits
-        ldx pvRcp,y
-        ldy pvTL
-        jsr mul8                ; the product's LOW byte is never read: the >>14 below takes
-        sta pvPH                ; only bits 14..21, and +2^13 cannot carry out of byte 0's
-        lda #$00                ; contribution by more than the rounding it is for
-        sta pvPB
-        ldy pvTH
-        beq pv1n                ; high byte zero -- the common case, one multiply not two
-        jsr mul8_samex          ; rcp is still patched in
-        sta pvPB
-        clc
-        lda pvPH
-        adc plo
+pv1p:   ldy pvI2                ; |term| * rcp, 16x8 -> 24 bits, of which only bits 8..23 are
+        ldx pvRcp,y             ;   kept: the >>14 below takes only bits 14..21, and +2^13 cannot
+        ldy pvTL                ;   carry out of byte 0's contribution by more than the rounding
+        lda pvTH                ;   it is for
+        bne pv1w
+        jsr mul8                ; high byte zero -- the common case, an 8x8 multiply
         sta pvPH
-        bcc pv1n
-        inc pvPB
+        lda #$00
+        sta pvPB
+        beq pv1n                ; always
+pv1w:   jsr sideMul             ; rcp * pvTH:pvTL >> 8
+        sta pvPB
+        lda s1
+        sta pvPH
 pv1n:   lda pvPH                ; + 2^13: a bare >>14 truncates toward -inf, and -0.4 of a
         clc                     ; column every frame is enough to miss at a one-column bracket
         adc #$20
@@ -18710,18 +18707,12 @@ ocfGo:
 `}`}        ldx ocF                 ; ---- FINECOL: + |right| * frac(h) / 256 ----
         beq ocfDn               ; Without it the column moves only when h ticks over a whole row,
         ldy oaL                 ;   and at a distance h is ~10: the column held still (or drifted
-        jsr mul8                ;   with |right| alone) and then jumped ~10% when h stepped, so an
-        sta o2                  ;   orb gliding in at an angle sawtoothed sideways, "right a few
-        ldy oaH                 ;   pixels, then a left jump" (the user, 2026-10-13). Two more
-        jsr mul8_samex          ;   mul8s per projection.
-        sta ogL
-        clc
-        lda o2
-        adc plo
+        lda oaH                 ;   with |right| alone) and then jumped ~10% when h stepped, so an
+        jsr sideMul             ;   orb gliding in at an angle sawtoothed sideways, "right a few
+        sta ogL                 ;   pixels, then a left jump" (the user, 2026-10-13). One more
+        lda s1                  ;   sideMul per projection.
         sta o2
-        bcc ocfC
-        inc ogL
-ocfC:   clc
+        clc
         lda o0
         adc o2
         sta o0
@@ -18731,19 +18722,10 @@ ocfC:   clc
         bcs opjNo
 ocfDn:
 ` : ''}        ldx #179                ; /183.2, as *179 >> 15. The product is 24 bits and a 15-bit
-        ldy o0                  ; shift of it is just (b2 << 1) | (b1 >> 7) -- no shift loop.
-        jsr mul8
-        sta o2
-        ldy o1
-        jsr mul8_samex
-        tax
-        clc
-        lda o2
-        adc plo
-        sta o2
-        txa
-        adc #$00
-        asl o2
+        ldy o0                  ; shift of it is just (b2 << 1) | (b1 >> 7) -- no shift loop,
+        lda o1                  ; and b0 is never needed: sideMul's s2:s1 is b2:b1.
+        jsr sideMul
+        asl s1
         rol
         bcs opjNo               ; past 255 columns off centre: nowhere near the screen
         sta ocoff
