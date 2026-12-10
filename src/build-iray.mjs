@@ -10766,9 +10766,8 @@ uwL     = $20                   ; seam pass scratch: u low byte, then the projec
 uwH     = $21
 sdK     = $92                   ; the seam code's offset from SEAM0, decoded once
 sdH     = $91                   ; the wall's height AT the seam's own column
-sdCol   = $8f                   ; seamDrw: the seam's own pixel column, the window minimum
-sdMin   = $9e                   ;   around it, and the row the SEAM (not the wall) starts on
-sdSRow  = $9f
+sdCol   = $8f                   ; seamDrw: the seam's own pixel column, and the row the SEAM
+sdSRow  = $9f                   ;   (not the wall) starts on
 cuQL    = $8d                   ; calcU's fine angle: its low byte, its quadrant, and which of
 cuQH    = $8e                   ;   px/py it reads. Shares the seam scratch below -- calcU runs at
 cuP     = $8f                   ;   span setup, before the walk.
@@ -14165,7 +14164,7 @@ ${DVK_CODE}
 ` : ''}` : TESTRIG ? `; ---- TESTRIG's drivers, IN readKeys' PLACE (2026-11-14) ----
 ; The rig plays no keys (its idle stands still), so readKeys goes, as in every auto-mover build, and
 ; the drivers take its place. WHERE each piece goes is a measured answer to the pinned hot loops
-; after this point (cdda/asLp, sdWl/ogEnL), which move with every byte the stream gains or loses:
+; after this point (cdda/asLp, ogEnL; sdWl until 2026-12-10), which move with every byte the stream gains or loses:
 ;   all ~305 bytes as one data-placed float, readKeys kept: the image ~340 B fuller, no level slot fit;
 ;   readKeys gone and nothing in its place:                 211 B of page padding, no fit;
 ;   everything here, in the stream:                          162 B of padding, no fit;
@@ -27511,17 +27510,35 @@ sdW0:   cmp #154
         bcc sdW1
         lda #153
 sdW1:   tay
-        lda #$ff
-        sta sdMin
-        ldx #$07
-sdWl:   lda colH,y
-        cmp sdMin
-        bcs sdWn
-        sta sdMin
-sdWn:   iny
-        dex
-        bne sdWl
-        ldy sdMin               ; where the LINE starts, at or below where the wall's run does
+        ; The minimum over the window's seven columns, unrolled, the running minimum in A: a
+        ; column that is not lower costs a cmp and a taken bcc. (It was a loop through sdMin, 17
+        ; cycles a column; this is ~8. ~5 windows a frame on level 1's spin.)
+        lda colH,y
+        cmp colH+1,y
+        bcc sdW2
+        lda colH+1,y
+sdW2:
+        cmp colH+2,y
+        bcc sdW3
+        lda colH+2,y
+sdW3:
+        cmp colH+3,y
+        bcc sdW4
+        lda colH+3,y
+sdW4:
+        cmp colH+4,y
+        bcc sdW5
+        lda colH+4,y
+sdW5:
+        cmp colH+5,y
+        bcc sdW6
+        lda colH+5,y
+sdW6:
+        cmp colH+6,y
+        bcc sdW7
+        lda colH+6,y
+sdW7:
+        tay                     ; where the LINE starts, at or below where the wall's run does
         lda rsT,y
         cmp sdRow
         bcs sdSR
@@ -29972,7 +29989,7 @@ writeFileSync('./build/iray.aligned.json', JSON.stringify(ALIGNED_T));
 // 'isFTa..isDx' / 'isFTd..isDn' (ISCASC): each direction's two cascades, their bottoms and the 9th-bit
 // handlers between -- every group ends in a taken bcc back to its cascade's top, and the first
 // layout had the fast one crossing a page on 88% of groups.
-writeFileSync('./build/iray.hotloops.json', JSON.stringify(['cdda', 'sdWl', 'asLp', 'obKLp', 'ogEnL', 'irq..irqTk',
+writeFileSync('./build/iray.hotloops.json', JSON.stringify(['cdda', 'asLp', 'obKLp', 'ogEnL', 'irq..irqTk',
   ...(SLBR ? ['slA0..rfNext'] : []), ...(ISCASC ? ['isFTa..isDx', 'isFTd..isDn'] : [])]));
 writeFileSync('./build/iray.bufsizes.json', JSON.stringify(Object.fromEntries(
   [...asm.matchAll(/^([a-zA-Z][a-zA-Z0-9_]*)\s*=\s*\$([0-9a-fA-F]+)\s*(?:;.*)?$/gm)]
