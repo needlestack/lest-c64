@@ -3111,7 +3111,7 @@ const ispanHi = (id, step) => `ish${id}:  sec
 const chainSrc = (nm, base, rows, tail) => rows.map(r => {
   const a = base + r * 40, b = base + (24 - r) * 40;
   return `${nm}${r}:` + `\tsta ${hx16(a)},x` + (r === 12 ? '' : `\n\tsta ${hx16(b)},x`);
-}).join('\n') + `\n\tjmp ${tail}`;
+}).join('\n') + (tail ? `\n\tjmp ${tail}` : '');   // no tail: it falls into what follows
 const ROWSD = [...Array(13)].map((_, i) => 12 - i), ROWSA = [...Array(13)].map((_, i) => i);
 // One stub per cell row: store the edge char at that row AND its mirror, step the row, and
 // go back round. The run chains get their address for free from "sta abs,x" -- row baked
@@ -3140,7 +3140,9 @@ const SEAMMASK = 8 - SEAMSTEP;
 const SEAMHALF = SEAMSTEP !== 8;
 // entry tables: blk indexed by rb (target row rb-1), sld indexed by rs (target row rs)
 const blkEnt = sel => ['0', ...ROWSA.map(r => `${sel}bkA${r}`)].concat(['0', ...ROWSA.map(r => `${sel}bkB${r}`)]).join(',');
-const sldEnt = sel => [...ROWSA.map(r => `${sel}slA${r}`), '0'].concat([...ROWSA.map(r => `${sel}slB${r}`), '0']).join(',');
+// (SLBR: the solid chains are entered by a computed BRANCH from slBr, so sldLoT holds offsets)
+const sldEnt = sel => [...ROWSA.map(r => `${sel}slA${r}`), '0'].concat([...ROWSA.map(r => `${sel}slB${r}`), '0'])
+  .map(n => SLBR && sel === '<' && n !== '0' ? `${n}-slBr-2` : n).join(',');   // < takes the whole sum
 const edgEnt = sel => [...ROWSA.map(r => `${sel}edA${r}`), '0'].concat([...ROWSA.map(r => `${sel}edB${r}`), '0']).concat(FALLTAIL ? [...Array(FTROWS)].map((_, r) => `${sel}edT${r}`) : []).join(',');
 if (PLAN === 3) {
   // ---- the two invariants renderSym's skip-calcM shortcut RELIES on, asserted ----
@@ -3765,6 +3767,10 @@ const RAYCNT = flag('RAYCNT') || flag('EDGCHK');
 // measures the ceiling on what such a cache could skip, before building one. It compares against
 // ONE frame back, not the two the double buffer would really impose, so it is an UPPER bound.
 const EDGCHK = flag('EDGCHK');
+// SLBR: the solid run chains are entered by a computed BRANCH (slBr) instead of a jmp: chain A just
+// above rfSlDr, chain B straight after the branch, falling into rfNext. EDGCHK's counting in front
+// of the branch puts chain A's far end out of a branch's reach, so that build keeps the jmp.
+const SLBR = !EDGCHK;
 // Every level, not the disk's. These tables are indexed by LEVEL ID - 1 and there is one row per
 // table, so the count has to reach the highest level the build can ever be IN. Sized off the old
 // CHAIN, a LATE=5,6,7 build stopped at 4, and levels 5, 6 and 7 read
@@ -13326,7 +13332,10 @@ edJmp2: jmp edA0                ; -> edA<row> -> inc erow -> jmp rfEdgeT
 vsEnd:  lda #$ff                ; the far top's row and below: back to real selection
         sta vsOn
         jmp rfEdgeL
-rfSolX: ldx colc                ; rfSolid indexes the seam and run caches by X = COLUMN. The edge
+${SLBR ? `; buffer A's solid chain: entered by slBr's computed branch (below rfSlDr), so it must sit
+; within a branch's reach of it -- here, after vsEnd's jmp, where nothing falls into it
+${chainSrc('slA', SCR_A, ROWSA, 'rfNext')}
+` : ''}rfSolX: ldx colc                ; rfSolid indexes the seam and run caches by X = COLUMN. The edge
                                 ;   chain's twelve rows each ended "ldx colc / jmp rfSolid": one
                                 ;   shared here -- the same instructions and cycles, 3 bytes a copy
                                 ;   smaller (2026-11-24, room for THE PIPELINE)
@@ -13350,7 +13359,43 @@ ${EDGCHK ? '        ldy cbA,x\n        sty chOld\n' : ''}rfCb2:  sta cbA,x
 ${PARTIAL ? `        bcs rfNext              ; rs GREW: the solid run starts later, so it only gave rows up,
                                 ; and the edge loop (rb..rs-1) has just redrawn every one of
                                 ; them. Rows rs..12 are a suffix of what the buffer holds.
-` : ''}        jmp rfSlDr
+` : ''}rfSlDr:${RAYCNT ? ' inc chnN\n       ' : ''} lda rsv
+        cmp #13
+        bcs rfNext
+${EDGCHK ? `        lda #$0d                ; rows this chain WRITES: rs..12
+        sec
+        sbc rsv
+        clc
+        adc chwN
+        sta chwN
+        lda chOld
+        sec
+        sbc rsv                 ; rows NEEDED: only what the solid run just gained upward
+        clc
+        adc chdN
+        sta chdN
+        lda rsv
+` : ''}rfSlE:  clc                     ; seamDrw joins here, with A = the run's first row
+        adc bufOff
+        tay
+        lda sldLoT,y
+${SLBR ? `        sta slBr+1              ; a computed BRANCH: sldLoT holds each entry's offset from slBr+2.
+        ldx colc                ;   The same cycles as a jmp, but no page to own: chain A is just
+        ${SEAMS ? 'lda seamT,x             ; SOLID, or this column\'s seam variant' : `lda #${hx(SOLID)}`}
+slBr:   bne slB0                ; (never 0 -- asserted -- so always taken) ahead of rfSolX, and
+${chainSrc('slB', SCR_B, ROWSA, null)}
+                                ; chain B is here, falling into rfNext with no jmp at all. The seam
+                                ; path (rfSlSm) sits after rfNext so the cache's beq/bcs rfNext and
+                                ; rfSolid's bne rfSlSm all stay branches (asserted: see SLBR)
+` : `        sta slJmp1+1            ; the low byte only: both buffers' chains share a page (see chainPg)
+        ldx colc
+        ${SEAMS ? 'lda seamT,x             ; SOLID, or this column\'s seam variant' : `lda #${hx(SOLID)}`}
+slJmp1: jmp slA0                ; -> ascending chain -> jmp rfNext
+`}rfNext: ldx colc
+        dex
+        bpl rfCol               ; down to column 0
+        rts
+; ---- the seam columns' path, out of the solid path's way (rfSolid's bne rfSlSm) ----
 ${SEAMS ? `rfSlSm:${BRK_MARK || HAS_CURTAIN ? `${BRK_MARK && HAS_CURTAIN ? ` cmp #${hx(BRK_MK)}
         beq rfSlMk
        ` : ''} cmp #${hx(BRK_MARK ? (HAS_CURTAIN ? CURT_MK : BRK_MK) : CURT_MK)}               ; a NEW FACE's marked fill (or the CURTAIN's): drawn by the plain chain and
@@ -13371,34 +13416,7 @@ rfCb3:  sta cbA,x               ; and the column redraws. It must be STORED WITH
                                 ; pixels across the six views.
         jmp seamDrw             ; seam columns draw their run out at SEAM_BLK, which is the whole
                                 ; cost here: the block below ORB_SMALL has no room for the rest
-` : ''}rfSlDr:${RAYCNT ? ' inc chnN\n       ' : ''} lda rsv
-        cmp #13
-        bcs rfNext
-${EDGCHK ? `        lda #$0d                ; rows this chain WRITES: rs..12
-        sec
-        sbc rsv
-        clc
-        adc chwN
-        sta chwN
-        lda chOld
-        sec
-        sbc rsv                 ; rows NEEDED: only what the solid run just gained upward
-        clc
-        adc chdN
-        sta chdN
-        lda rsv
-` : ''}        clc
-        adc bufOff
-        tay
-        lda sldLoT,y
-        sta slJmp1+1            ; the low byte only: both buffers' chains share a page (see chainPg)
-        ldx colc
-        ${SEAMS ? 'lda seamT,x             ; SOLID, or this column\'s seam variant' : `lda #${hx(SOLID)}`}
-slJmp1: jmp slA0                ; -> ascending chain -> jmp rfNext
-rfNext: ldx colc
-        dex
-        bpl rfCol               ; down to column 0
-        rts
+` : ''}
 ${PLAN === 3 ? `
 ; calcM: A = w1 + w2, the two columns the bucket index does not carry. Same cap and clamp the
 ; endpoints get -- (h + K) must fit a signed byte, and clampT is the only thing that turns a
@@ -23516,8 +23534,8 @@ qmT:    !byte ${qmT.join(',')}
 ${PLAN === 3 ? '' : `rampT:  ${chunk(rampT).trim()}`}
 ${chainSrc('bkA', SCR_A, ROWSD, 'rfEdge')}
 ${chainSrc('bkB', SCR_B, ROWSD, 'rfEdge')}
-${chainSrc('slA', SCR_A, ROWSA, 'rfNext')}
-${chainSrc('slB', SCR_B, ROWSA, 'rfNext')}
+${SLBR ? '' : `${chainSrc('slA', SCR_A, ROWSA, 'rfNext')}
+${chainSrc('slB', SCR_B, ROWSA, 'rfNext')}`}
 ${edgeSrc('edA', SCR_A)}
 ${edgeSrc('edB', SCR_B)}
 ${FALLTAIL ? `; the fall tail's store stubs (see fallTail): chain entries 28..34, so on the edge chains' page
@@ -27452,14 +27470,8 @@ ${SEAMHALF ? `        ; gap = 8*start + h - 100, the black space between the wal
         cmp #13
         bcs sdNext              ; the half row WAS the whole line
 ` : ''}sdFull: lda sdRow
-        clc
-        adc bufOff
-        tay
-        lda sldLoT,y
-        sta slJmp2+1
-        ldx colc
-        lda seamT,x
-slJmp2: jmp slA0                ; -> ascending chain -> jmp rfNext
+        jmp rfSlE               ; rfSlDr's own entry into the chain, from row sdRow: it loads
+                                ;   seamT,x too, so the line's code is what the chain stores
 sdNext: jmp rfNext
 ; sdCode into row sdRow of the live buffer at this column, AND into the row it mirrors to below
 ; the horizon -- the same pairing the solid chain does in one store, so callers never have to
@@ -29785,7 +29797,8 @@ const ALIGNED_T = {
     // entry of a kind, both buffers' (and the fall tail's stubs, for the edge kind), must share a
     // page. Starting each kind on one is how a run says that here: 156, 156 and 228+28 = 256 bytes,
     // and compact.mjs fills what is left of the first two pages with unaligned data.
-    bkA12: 256, slA0: 256, edA0: 256,
+    // (With SLBR the solid chains are code beside rfSlDr instead, reached by a branch: no page.)
+    bkA12: 256, edA0: 256, ...(SLBR ? {} : { slA0: 256 }),
     ...(PLAN === 3 ? { rampTlo: 256, rampThi: 256, rampThrT: 256, stepThrT1: 256, stepThrT2: 256, stepThrT3: 256,
         stepT1lo: 256, stepT1hi: 256, stepT2lo: 256, stepT2hi: 256, stepT3lo: 256, stepT3hi: 256 } : {}),
     // hTabT MUST start on a page, and this list is where that is said. The height lookup builds
@@ -29844,7 +29857,10 @@ writeFileSync('./build/iray.aligned.json', JSON.stringify(ALIGNED_T));
 // taken branch that crosses a page is one. It used to be phase-locked to where the hand-written layout
 // had it, which compaction silently SKIPPED once that layout no longer assembled; the real rule is
 // this one: no page boundary inside the timed code, so no branch in it can cross one.
-writeFileSync('./build/iray.hotloops.json', JSON.stringify(['cdda', 'sdWl', 'asLp', 'obKLp', 'ogEnL', 'irq..irqTk']));
+// 'slA0..rfNext' (SLBR): both solid chains and the computed branch between them, so no entry costs
+// the taken branch a page-crossing cycle.
+writeFileSync('./build/iray.hotloops.json', JSON.stringify(['cdda', 'sdWl', 'asLp', 'obKLp', 'ogEnL', 'irq..irqTk',
+  ...(SLBR ? ['slA0..rfNext'] : [])]));
 writeFileSync('./build/iray.bufsizes.json', JSON.stringify(Object.fromEntries(
   [...asm.matchAll(/^([a-zA-Z][a-zA-Z0-9_]*)\s*=\s*\$([0-9a-fA-F]+)\s*(?:;.*)?$/gm)]
     .map(m => [m[1], parseInt(m[2], 16)]).filter(([, a]) => a >= 0x0200)
@@ -30453,10 +30469,25 @@ try {
       `${b} at ${hx16(r.labels[b])} must be the page right after ${a} at ${hx16(r.labels[a])} (sideMulAxis reads across them)`);
   // chainPg: the chain-entry jmps carry their target's high byte compiled in (bkJmp, slJmp1/2,
   // edJmp1/2), so every entry blkLoT/sldLoT/edgLoT can name must be on that jmp's page
-  for (const [pg, ents] of [['bkA12', blkEnt('')], ['slA0', sldEnt('')], ['edA0', edgEnt('')]])
+  for (const [pg, ents] of [['bkA12', blkEnt('')], ...(SLBR ? [] : [['slA0', sldEnt('')]]), ['edA0', edgEnt('')]])
     for (const n of ents.split(',').filter(n => n !== '0'))
       if ((r.labels[n] >> 8) !== (r.labels[pg] >> 8)) throw new Error(
         `chain entry ${n} at ${hx16(r.labels[n])} is not on ${pg}'s page (${hx16(r.labels[pg] & 0xff00)}): its jmp's high byte is compiled in`);
+  // SLBR: every solid entry within slBr's reach, and the branch always taken -- whatever A holds there
+  // (SOLID, a seam line's code or a face/curtain mark: what seamT can hold) must not be 0
+  if (SLBR) {
+    for (const n of sldEnt('').split(',').filter(n => n !== '0')) {
+      const d = r.labels[n] - (r.labels.slBr + 2);
+      if (d < -128 || d > 127) throw new Error(`solid chain entry ${n} is ${d} bytes from slBr: out of a branch's reach`);
+    }
+    for (const [nm, c] of [['SOLID', SOLID], ['SEAM0', SEAM0], ['BRK_MK', BRK_MK], ['CURT_MK', CURT_MK]])
+      if (c === 0) throw new Error(`${nm} is char code 0: slBr's bne would not be taken`);
+    // ...and the branches around the chains must not have been promoted to branch + jmp, which costs
+    // the solid path a cycle a column (rfSolid's bne rfSlSm) or three (the cache's beq rfNext)
+    const lst = r.listing.filter(e => e.len && /^\s*(?:rf\w+:\s*)?b(?:ne|eq|cs|cc)\s+(?:rfNext|rfSlSm)\b/i.test(e.src ?? ''));
+    for (const e of lst) if (e.len !== 2) throw new Error(`"${e.src.trim()}" at ${hx16(e.at)} was promoted to a jmp: the chains moved it out of reach`);
+    if (!lst.length) throw new Error('SLBR: found none of the branches to rfNext/rfSlSm in the listing');
+  }
   const END = END_OPTS ? buildEnding(END_OPTS) : null;
   if (END) {
     writeFileSync('./build/end.syms.json', JSON.stringify(END.iend.labels));   // IEND's labels, for a monitor session
