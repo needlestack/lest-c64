@@ -11881,15 +11881,14 @@ ${NORAY ? '        jmp subDn' : ''}
 ${[...Array(NCELL)].map((_, i) => `        sta cstepT+${i}`).join('\n')}${SEAMS ? `
         lda #${hx(SOLID)}       ; and every wall column back to a plain fill
 ${[...Array(NCELL)].map((_, i) => `        sta seamT+${i}`).join('\n')}${SEAMDBG ? '\n        pha\n        lda #$00\n        sta sdbgN\n        pla' : ''}
-        ldx #${HYSN - 1}        ; roll the band forward one frame. A is dead here -- the profile
-sHyCp:  lda sHyC,x              ;   tick and the "lda py+1" below both reload it.
-        sta sHyP,x
+        ldx sHyN                ; roll the band forward one frame: only the sHyN lines placed last
+        stx sHyPN               ;   frame (ssHyL reads sHyP below sHyPN and nothing else does, so
+        beq sHyCd               ;   the rest were never worth copying: 2026-12-11, it copied all
+sHyCp:  lda sHyC-1,x            ;   ${HYSN}, ~165 cycles a frame for the usual 0-2). A is dead here --
+        sta sHyP-1,x            ;   the profile tick and the "lda py+1" below both reload it.
         dex
-        bpl sHyCp
-        lda sHyN
-        sta sHyPN
-        lda #$00
-        sta sHyN` : ''}
+        bne sHyCp
+sHyCd:  stx sHyN                ; X = 0 both ways here` : ''}
 ${PROFILE && !PROFILE1 ? '        jsr pfT1              ; per-frame table clears\n' : ''}        lda py+1                ; the DDA's starting cell, once for the whole frame
 ${MULW}
         clc
@@ -30154,6 +30153,13 @@ try {
         `$${lo.toString(16)}-$${hi.toString(16)} by ${Math.min(dataHi, hi) - Math.max(dataLo, lo)} bytes ` +
         `(move tables above the f-tables)`);
     }
+  }
+  // rayAll's band roll copies sHyN entries (2026-12-11), so sHyN must start at 0 <= HYSN: it is
+  // only ever written 0 there or stepped under a cpx #HYSN, so its first value is the image's.
+  if (SEAMS) {
+    const a = r.labels.sHyN, org = r.prg[0] | r.prg[1] << 8;
+    if (a === undefined || a < org || a - org + 2 >= r.prg.length || r.prg[a - org + 2] !== 0)
+      throw new Error(`sHyN at ${hx16(a ?? 0)}: the image must load it as 0 -- rayAll's band roll copies that many entries`);
   }
   // The charset ships as a raw binary for the loader to place, not as part of the image.
   writeFileSync('./build/iray.prg', Buffer.from(r.prg));
