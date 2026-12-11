@@ -24,16 +24,29 @@
 //   session(port, cmds)            one-shot: connect (stops the CPU), run cmds, resume
 import { fileURLToPath } from 'url';   // a FILE path: .pathname is URL-encoded (a space is %20)
 import { execSync, spawn } from 'child_process';
-import { readFileSync, statSync, writeFileSync, mkdtempSync, openSync } from 'fs';
+import { readFileSync, statSync, writeFileSync, mkdtempSync, openSync, existsSync } from 'fs';
 import net from 'net';
-import { tmpdir } from 'os';
+import { tmpdir, homedir } from 'os';
 import { join } from 'path';
 
 // LEST_ROOT: the tree to build and run, when it isn't this one. regress.sh points THIS tree's tools
 // at the base revision's worktree, so both sides are measured by one tool set and a tool change in
 // the working tree (a new VICE path, 2026-10-15) can't make the base side fail.
 export const ROOT = process.env.LEST_ROOT || fileURLToPath(new URL('..', import.meta.url));
-export const X64 = process.env.X64SC || '/Applications/vice-arm64-gtk3-3.9/bin/x64sc';   // X64SC=<path> for another VICE install
+// HEADLESS BY DEFAULT (2026-12-11, the user: a regression's 50 runs each took focus). The tools run a
+// VICE 3.10 configured --enable-headlessui: it has no UI at all, so it can never open a window or take
+// focus. Built once in ~/Dev/vice-headless (README.md, Building). Checked against 3.9 before the switch:
+// vprof's 300-frame level-1 spin identical to the cycle in every routine (only the VIC's stolen cycles
+// moved, by ~40 in 300k), and an -exitscreenshot byte-identical.
+// VICESHOW=1 runs the windowed 3.9 app instead, to watch a run; X64SC=<path> names any other VICE.
+const VICE_HEADLESS = join(homedir(), 'Dev/vice-headless/vice-3.10/src/x64sc');
+const VICE_WINDOWED = '/Applications/vice-arm64-gtk3-3.9/bin/x64sc';
+export const X64 = process.env.X64SC || (process.env.VICESHOW === '1' ? VICE_WINDOWED : VICE_HEADLESS);
+// The headless build ships no ROMs: it takes Homebrew VICE's (`brew install vice`; the same ROM files).
+// Read once here rather than per launch; `brew --prefix vice` is a subprocess.
+// Any build under a vice-headless folder counts (X64SC may name another copy of it).
+const HEADLESS = X64.includes('vice-headless');
+const ROM_DIR = HEADLESS ? execSync('brew --prefix vice').toString().trim() + '/share/vice' : null;
 
 export const parseEnv = (str, base = process.env) => {
   const env = { ...base };
@@ -70,11 +83,13 @@ export const portHeld = port =>
 // THE DRIVE FLAGS (see probe.mjs's 2026-09-25 note): Krill's loader talks to a REAL 1541, so the true
 // drive is ON and the kernal-trap loader OFF -- with the trap loader the boot stalls after the quote
 // screen. -autostart-handle-tde makes autostart use that drive. Passed explicitly every time because
-// VICE drops at-default resources from vicerc. MINIMIZED by default (2026-11-15, the user: a test suite's
-// window after window kept grabbing focus); VICESHOW=1 starts it visible, to watch a run.
+// VICE drops at-default resources from vicerc. NO WINDOW: the headless build has none (see X64), and its
+// command line knows no -minimized; the windowed 3.9 (VICESHOW=1) starts visible, to watch a run.
+// The trap device flag was renamed in 3.10: +virtualdev8 there is +trapdevice8 (same resource).
 // PAL=1: run VICE as a PAL machine. The DISK is the same either way: since 2026-11-15 the game detects a PAL
 // C64 at boot (the KERNAL's $02a6), so `PAL=1 node tools/fpsr.mjs "" suite` tests the one disk on PAL.
-export const LAUNCH_FLAGS = [process.env.PAL === '1' ? '-pal' : '-ntsc', process.env.VICESHOW === '1' ? '+minimized' : '-minimized', '-drive8truedrive', '+virtualdev8', '-autostart-handle-tde'];
+export const LAUNCH_FLAGS = [process.env.PAL === '1' ? '-pal' : '-ntsc', '-drive8truedrive',
+  HEADLESS ? '+trapdevice8' : '+virtualdev8', '-autostart-handle-tde'];
 
 // ---- process-group lifetime: one registry, cleaned on every way out ----
 const live = new Set();
@@ -101,7 +116,16 @@ export const launch = (args, opts = {}) => {
     cfgArgs = ['-config', cfg];
   }
   const out = opts.log ? openSync(opts.log, 'w') : 'ignore';
-  const proc = spawn(X64, [...cfgArgs, ...args], { stdio: ['ignore', out, out], detached: true });
+  if (!existsSync(X64)) {
+    console.error(`no VICE at ${X64}` + (HEADLESS ? ' -- build it as README.md says (or VICESHOW=1 for the windowed 3.9)' : ''));
+    process.exit(2);
+  }
+  const romArgs = ROM_DIR ? ['-directory', ROM_DIR] : [];
+  // -config MUST BE THE FIRST ARGUMENT. VICE ignores it anywhere else, then reads the user's own
+  // ~/.config/vice/vicerc -- and if that says SaveResourcesOnExit=1, SAVES each run's
+  // test flags into it. 2026-12-11: a wrapper that put -directory first left the user's VICE with 3.10's
+  // ROM directory, no sound and a PAL video chip.
+  const proc = spawn(X64, [...cfgArgs, ...romArgs, ...args], { stdio: ['ignore', out, out], detached: true });
   let dead = false, cap = null;
   const kill = () => {
     if (dead) return; dead = true; live.delete(kill);

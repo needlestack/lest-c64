@@ -26,7 +26,6 @@ import { portHeld, launch, LAUNCH_FLAGS } from './vice.mjs';
 // runs from the project root wherever it is started from. It takes no file paths of its own.
 process.chdir(fileURLToPath(new URL('..', import.meta.url)));
 
-const VICE = process.env.X64SC || '/Applications/vice-arm64-gtk3-3.9/bin/x64sc';   // as tools/vice.mjs
 // (PAL=1 only picks the machine VICE emulates: since 2026-11-15 there is ONE disk, which detects a PAL
 // C64 itself -- there is no lest-c64-pal.d64 any more.)
 // D64=path (2026-11-14): build to, and boot, that disk instead -- so a suite of probe runs (fpsr) can
@@ -202,7 +201,7 @@ const PORT = 6600 + (process.pid % 300);
 // so autostart uses that drive rather than side-loading the first file past it. Both drive
 // resources are still passed explicitly because VICE writes vicerc on exit and drops resources
 // that are at their defaults, so the file cannot be relied on to still say what it said.
-// Minimized unless VICESHOW=1 (LAUNCH_FLAGS, tools/vice.mjs).
+// Headless (no window) unless VICESHOW=1 (X64 and LAUNCH_FLAGS, tools/vice.mjs).
 // The cost is real time: a true 1541 puts the boot at ~25 emulated seconds, against ~2 before.
 const LOG = `/tmp/probe-vice-${process.pid}.log`;
 // --trap AND --watch KEEP WARP. A checkpoint is event-driven: it fires when the PC enters the

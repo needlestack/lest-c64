@@ -114,8 +114,25 @@ Requirements:
 
 The assembler (`src/asm6502.mjs`) and the disk-image writer (`src/d64lib.js`)
 are part of the project. The test tools in `tools/` also need
-[VICE](https://vice-emu.sourceforge.io/) 3.9; they look for
-`/Applications/vice-arm64-gtk3-3.9/bin/x64sc`, and `X64SC` names another.
+[VICE](https://vice-emu.sourceforge.io/). By default they run a **headless**
+VICE 3.10, which opens no windows, so a long test run never takes focus. They
+look for it at `~/Dev/vice-headless/vice-3.10/src/x64sc`, with its ROMs from
+Homebrew's VICE (`brew install vice`). To build it, unpack the 3.10 source
+(`vice-3.10.tar.gz` from the VICE site) in `~/Dev/vice-headless`, then:
+
+```sh
+brew install bison flex
+export PATH="/opt/homebrew/opt/bison/bin:/opt/homebrew/opt/flex/bin:$PATH"
+cd ~/Dev/vice-headless/vice-3.10
+./configure --enable-headlessui --disable-pdf-docs --disable-html-docs \
+  --without-pulse --without-alsa --without-flac --without-vorbis --without-mpg123 \
+  --without-lame --disable-catweasel --disable-hardsid --disable-parsid --without-libieee1284
+make -j10
+```
+
+`VICESHOW=1` runs the windowed VICE 3.9 app instead
+(`/Applications/vice-arm64-gtk3-3.9/bin/x64sc`), to watch a run. `X64SC`
+names any other VICE.
 
 ```sh
 node src/build-iray.mjs                               # the whole game, levels 1-10 -> lest-c64.d64 and lest-c64.crt
