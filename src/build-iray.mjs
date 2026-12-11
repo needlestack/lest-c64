@@ -18564,9 +18564,12 @@ oipy:   sta oay
         eor ocosS
         ldy oax
         jsr oTmC
-        lda orL
+        clc                     ; kf goes on with the first term (2026-12-11): the sum is mod 65536
+        lda orL                 ;   either way, and the copy of the first term into fwd, and the
+        adc kfL                 ;   reload of fwdH for the sign test, are gone
         sta fwdL
         lda orH
+        adc kfH
         sta fwdH
         lda oiyS
         eor osinS
@@ -18578,15 +18581,8 @@ oipy:   sta oay
         sta fwdL
         lda fwdH
         adc orH
-        sta fwdH
-        clc
-        lda fwdL
-        adc kfL
-        sta fwdL
-        lda fwdH
-        adc kfH
-        sta fwdH
-        lda fwdH                ; behind the camera, or close enough to be inside us. Tested
+        sta fwdH                ; (N and Z are the adc's: fwdH)
+                                ; behind the camera, or close enough to be inside us. Tested
         bmi opjNo               ; HERE, before "right" costs two more products: at any given
         bne ofwOk               ; moment most of the world is behind you
         lda fwdL
@@ -18597,9 +18593,12 @@ ofwOk:  ; right = Iy*cos - Ix*sin + kr
         eor ocosS
         ldy oay
         jsr oTmC
+        clc                     ; kr with the first term, as kf above (2026-12-11)
         lda orL
+        adc krL
         sta rgtL
         lda orH
+        adc krH
         sta rgtH
         lda oixS
         eor osinS
@@ -18609,16 +18608,11 @@ ofwOk:  ; right = Iy*cos - Ix*sin + kr
         lda rgtL
         sbc orL
         sta rgtL
+        sta o0                  ; |right| -> o0:o1 below starts from right itself
         lda rgtH
         sbc orH
         sta rgtH
-        clc
-        lda rgtL
-        adc krL
-        sta rgtL
-        lda rgtH
-        adc krH
-        sta rgtH
+        sta o1                  ; (N is the sbc's: rgtH)
         ; ---- beside the camera: off screen by construction, so stop HERE ----
         ; The column is F_COL * |right| / forward with F_COL ~ 184. The widest thing drawn is the
         ; exit hole at 36 columns each side of its centre (holeXOffT; the orbs reach 24), and
@@ -18635,10 +18629,8 @@ ofwOk:  ; right = Iy*cos - Ix*sin + kr
         ; dropped. Verified at 3/4: fovBad = 0 on both walkthroughs. Do not tighten this without
         ; re-running FOVCHK=1 on a route that shows the hole at the screen edge.
         ; Signed compare: right can be negative; forward is known positive here (tested above).
-        lda rgtL                ; |right| -> o0:o1. o0..o2 and ogL/ogH are orbProj's own
-        sta o0                  ;   scratch, all written AFTER this point, so they are free here
-        lda rgtH
-        sta o1
+                                ; |right| -> o0:o1. o0..o2 and ogL/ogH are orbProj's own
+                                ;   scratch, all written AFTER oTmS above, so they are free here
         bpl ofvP
         sec
         lda #$00
