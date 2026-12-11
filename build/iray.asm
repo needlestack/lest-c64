@@ -587,10 +587,10 @@ hlv     = $ea                  ; which hole is live (hlvOf, its x32 line-of-sigh
 ohF     = $909b                  ; the rung's flag byte: bit 0 hmag, bit 1 two sprites, bit 2 vmag
 pcell   = $909c                  ; the cell the player stands in, for the hole's LOS gate
 odb     = $ada7                  ; DBGORB scratch: six bytes shown as hex on screen row 3
-obX     = $36d1
-obY     = $36d9
-obP     = $36e1
-obC     = $36e9                  ; per-sprite state, flushed to the VIC in the border
+obX     = $63c0
+obY     = $63c8
+obP     = $63d0
+obC     = $63d8                  ; per-sprite state, flushed to the VIC in the border
 ofx     = $b5fb
 ofy     = $b5fc
 kxc     = $b5fd
@@ -681,7 +681,7 @@ ohL     = $6a                 ; the span being tested: its left column, and the 
 ohBX    = $4e
 ocolN   = $ac                 ; centre column went left of 0: ocol holds the magnitude
 
-bndT    = $3691                 ; columns where a face or saturation state begins ($40 max)
+bndT    = $36b1                 ; columns where a face or saturation state begins ($40 max)
                                 ; MOVED OFF $7f00 (2026-09-26). It is 64 bytes and it was
                                 ;   holding a page down on its own -- the best ratio in the
                                 ;   build -- while the 192 above it sat free. Emptying it
@@ -5726,12 +5726,15 @@ oSDNx:  ldy osDC
 oSDDn:  rts
 
 osFlush:
-        ldx #$08                ; ALL eight slots, not onv: the hole and the carried-orb icon
-osLp:   dex                     ;   allocate DOWNWARD from 7, so a loop bounded by onv set their
+        ldx #$07                ; ALL eight slots, not onv: the hole and the carried-orb icon
+                                ;   allocate DOWNWARD from 7, so a loop bounded by onv set their
                                 ;   enable bit and never wrote X/Y/pointer -- both stayed parked
                                 ;   at 0,0, off the top of the screen. Flushing an unallocated
                                 ;   slot in between is free: its enable bit is clear.
-        txa
+        lda flkDk               ; FLKSPR: in the dark the body wears the darker colour. Asked ONCE
+        bne osLpD               ;   a flush, with a copy of the loop for each answer (2026-12-11: it
+                                ;   was asked in the loop, 7 cycles a slot, ~55 a frame on every level)
+osLp:   txa
         asl
         tay
         lda obX,x
@@ -5742,14 +5745,26 @@ osLp:   dex                     ;   allocate DOWNWARD from 7, so a loop bounded 
         sta $e3f8,x             ; the pointer lives in the SCREEN, so both buffers need it
         sta $e7f8,x
         lda obC,x
-        ldy flkDk               ; FLKSPR: in the dark the body wears the darker colour
-        beq osC
-        tay
-        lda flkMapT,y
-osC:
         sta $d027,x
-        cpx #$00
-        bne osLp
+        dex
+        bpl osLp
+        bmi osLpE               ; always: the light loop is done
+osLpD: txa
+        asl
+        tay
+        lda obX,x
+        sta $d000,y
+        lda obY,x
+        sta $d001,y
+        lda obP,x
+        sta $e3f8,x             ; the pointer lives in the SCREEN, so both buffers need it
+        sta $e7f8,x
+        ldy obC,x               ; the dark body
+        lda flkMapT,y
+        sta $d027,x
+        dex
+        bpl osLpD
+osLpE:
         jsr idolLat             ; THIS frame's finding, not last frame's. Latched at the start
                                 ;   of the projection it lagged a whole rendered frame: on the
                                 ;   frame you set the idol down, carry is already 0 and the world

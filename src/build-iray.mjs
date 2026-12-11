@@ -18379,12 +18379,15 @@ oSDNx:  ldy osDC
 oSDDn:  rts
 
 osFlush:
-        ldx #$08                ; ALL eight slots, not onv: the hole and the carried-orb icon
-osLp:   dex                     ;   allocate DOWNWARD from 7, so a loop bounded by onv set their
+        ldx #$07                ; ALL eight slots, not onv: the hole and the carried-orb icon
+                                ;   allocate DOWNWARD from 7, so a loop bounded by onv set their
                                 ;   enable bit and never wrote X/Y/pointer -- both stayed parked
                                 ;   at 0,0, off the top of the screen. Flushing an unallocated
                                 ;   slot in between is free: its enable bit is clear.
-        txa
+${FLKSPR ? `        lda flkDk               ; FLKSPR: in the dark the body wears the darker colour. Asked ONCE
+        bne osLpD               ;   a flush, with a copy of the loop for each answer (2026-12-11: it
+                                ;   was asked in the loop, 7 cycles a slot, ~55 a frame on every level)
+` : ''}${[['osLp', false], ...(FLKSPR ? [['osLpD', true]] : [])].map(([L, dark]) => `${L}:${dark ? ' ' : '   '}txa
         asl
         tay
         lda obX,x
@@ -18394,16 +18397,13 @@ osLp:   dex                     ;   allocate DOWNWARD from 7, so a loop bounded 
         lda obP,x
         sta ${hx16(SCR_A + 0x3f8)},x             ; the pointer lives in the SCREEN, so both buffers need it
         sta ${hx16(SCR_B + 0x3f8)},x
-        lda obC,x
-${FLKSPR ? `        ldy flkDk               ; FLKSPR: in the dark the body wears the darker colour
-        beq osC
-        tay
+${dark ? `        ldy obC,x               ; the dark body
         lda flkMapT,y
-osC:
-` : ''}        sta $d027,x
-        cpx #$00
-        bne osLp
-${HAS_IDOL ? `        jsr idolLat             ; THIS frame's finding, not last frame's. Latched at the start
+` : `        lda obC,x
+`}        sta $d027,x
+        dex
+        bpl ${L}
+`).join(FLKSPR ? '        bmi osLpE               ; always: the light loop is done\n' : '')}${FLKSPR ? 'osLpE:\n' : ''}${HAS_IDOL ? `        jsr idolLat             ; THIS frame's finding, not last frame's. Latched at the start
                                 ;   of the projection it lagged a whole rendered frame: on the
                                 ;   frame you set the idol down, carry is already 0 and the world
                                 ;   entity is already placed, but idolOn still said "not in view"
