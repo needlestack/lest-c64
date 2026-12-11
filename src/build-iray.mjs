@@ -12691,22 +12691,28 @@ pv1s:${PIVLAB ? `   cmp #$00                ; PIVLAB: a translation term that ro
         inc plR+${plo('k3H')},x
 plZt0:  lda #$00
 plZt:` : ''}
-pv1r:   ldx pvI2                ; + rayOffQS[col], - dqa: signed bytes, and an overflow saturates
-        ldy pvBnd,x             ;   to the edge on the side of the TRUE sum (a wrapped sum shows the
-        clc                     ;   opposite sign). Off-screen offsets saturate, so a boundary that
-        adc rayOffQS,y          ;   rotated out of view lands on column 0 or 159 and merges away.
-        bvc pv1t                ;   (|u| <= 89, |dqa| <= 96, |rayOffQS| <= 94: only a near boundary,
-        bmi pv1u                ;   a fast step and a turn of a dozen ticks together can saturate
-        lda #$80                ;   the first sum and not the second, which costs probes, not pixels)
-        bne pv1t                ; always
-pv1u:   lda #$7f
+pv1r:   ldx pvI2                ; + rayOffQS[col], - dqa, as signed bytes that may wrap, and ONE clamp
+        ldy pvBnd,x             ;   at the end: X counts the wraps (+1 past 127, -1 past -128), so the
+        ldx #$00                ;   true sum is A + 256 X throughout. |u| <= 89, |rayOffQS| <= 94 and
+        clc                     ;   |dqa| <= 96 keep it in -279..279, X in -1..1 at the end. (Clamping
+        adc rayOffQS,y          ;   the first sum lost what the second could bring back into range:
+        bvc pv1t                ;   70 + 90 - 70 came out 57, not 90. PR #3 review.)
+        bmi pv1u                ; V set: the sign shown is the wrong one
+        dex                     ; shows positive: the true sum went below -128
+        bvs pv1t                ; always (dex leaves V)
+pv1u:   inx                     ; shows negative: the true sum went past 127
 pv1t:   sec
         sbc dqa
-        bvc pv1v
-        bmi pv1w
-        lda #$80
-        bne pv1v                ; always
-pv1w:   lda #$7f
+        bvc pv1c
+        bmi pv1p
+        dex
+        bvs pv1c                ; always
+pv1p:   inx
+pv1c:   cpx #$00
+        beq pv1v                ; in range: A is the answer
+        lda #$7f                ; out of range, saturated on the true sum's side:
+        cpx #$80                ;   X = -1 sets the carry, and $7f + 1 = $80
+        adc #$00
 pv1v:   eor #$80                ; qToColT's +128 bias
         tay
         lda qToColT,y

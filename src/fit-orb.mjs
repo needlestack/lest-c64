@@ -13,11 +13,13 @@ import { existsSync } from 'fs';
 import { isAbsolute } from 'path';
 
 // SOURCE ART lives in art/. A bare file name ('goat6.png') means art/goat6.png; anything with a
-// slash is a path and is taken as given -- so IDOLART=some/other.png still points anywhere.
+// slash is a path and is taken as given -- so IDOLART=some/other.png still points anywhere. On
+// Windows a backslash is a slash too (IDOLART=custom\orb.png), and so is a drive (C:orb.png).
 // Resolved against this file, not the working directory, so a tool run from elsewhere finds it.
 const ART = fileURLToPath(new URL('../art/', import.meta.url));
+const SEP = process.platform === 'win32' ? /[\\/:]/ : /\//;
 export const artPath = f => {
-  const p = f.includes('/') || isAbsolute(f) ? f : ART + f;   // isAbsolute: a Windows path has no '/'
+  const p = SEP.test(f) || isAbsolute(f) ? f : ART + f;
   if (!existsSync(p)) throw new Error(`source art not found: ${p}`);
   return p;
 };
