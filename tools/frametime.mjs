@@ -1,0 +1,103 @@
+#!/usr/bin/env node
+// frametime.mjs -- how long each frame of a fixed workload TAKES, not just how many there are.
+//
+//   RIG=build/rig.json node tools/frametime.mjs "level=1 mode=walkf bench=300" [--out file.json] [--cmp other.json]
+//   node tools/frametime.mjs "level=1 mode=walkf bench=300" --flags "ANGEL=0"     (builds its own rig)
+//
+// Why: fps is a mean, and a mean hides the frame that stutters. A change that saves 50 cycles on
+// most frames and adds 2,000 to the few near a corner can raise the fps and still make the game
+// feel worse, because one late frame is what the player notices. So this reports the distribution:
+// median, 95th and 98th percentile and the worst frame.
+//
+// How: three checkpoints per rendered frame, read with VICE's stopwatch (monitor stops do not
+// advance it). In normal play the main loop waits in exactly ONE place, subFin's "jsr flipWait"
+// (THE PIPELINE: everything before it renders into the back buffer, everything after draws into
+// the one the last frame is leaving). So for frame k:
+//   interval = mnext(k+1) - mnext(k)           the time between submitted frames: what you SEE,
+//                                              quantised to whole raster frames by the flip
+//   wait     = after the jsr - subFin entry    time spent waiting for the previous frame to go up
+//   work     = interval - wait                 the CPU time the frame actually needed
+// and, what the player actually sees, a fourth checkpoint at flShown in the top-of-frame IRQ, where
+// each frame goes up: shown = flShown(k+1) - flShown(k), always whole raster frames. Its spread is
+// the stutter -- 2,2,2,4,2 reads worse than 3,3,3,3 at a better mean.
+// Falls, deaths and the like take fwait's constant-rate path instead; give a workload without
+// fallnow and they are not in the record. IRQ time is counted in all three (it is real time).
+import { writeFileSync, readFileSync, mkdtempSync } from 'fs';
+import { tmpdir } from 'os'; import { join } from 'path';
+import { portHeld, launch, LAUNCH_FLAGS, textMonitor } from './vice.mjs';
+import { buildRig, patchRig, rigFiles, parseSet } from './rig.mjs';
+
+const args = process.argv.slice(2), SET = args[0] ?? '';
+const opt = (k, d) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : d; };
+const OUT = opt('--out', ''), CMP = opt('--cmp', ''), FLAGS = opt('--flags', '');
+const params = parseSet(SET);
+if (!params.bench) { console.error('needs a fixed workload: bench=n (with mode=spinf or mode=walkf)'); process.exit(1); }
+if (params.fallnow) console.error('note: fallnow puts the fall in the record, which runs at fwait\'s fixed rate');
+const RASTER = process.env.PAL === '1' ? 312 * 63 : 263 * 65;   // cycles per raster frame (see LAUNCH_FLAGS)
+const PORT = 6510;
+
+let json = process.env.RIG;
+if (!json) {
+  try { json = buildRig(Object.fromEntries(FLAGS.split(/\s+/).filter(Boolean).map(a => a.split('=')))); }
+  catch (e) { console.error(e.message); process.exit(1); }
+}
+const { syms: symPath } = rigFiles(json);
+const SYMS = JSON.parse(readFileSync(symPath, 'utf8'));
+const addrOf = n => { if (!(n in SYMS)) throw new Error(`no label ${n} in ${symPath}`); return SYMS[n]; };
+const disk = join(mkdtempSync(join(tmpdir(), 'frametime-')), 'ft.d64');
+try { patchRig(json, disk, params); } catch (e) { console.error(e.message); process.exit(1); }
+const SHOWN = addrOf('flShown'), GO = addrOf('rgGo'), MNEXT = addrOf('mnext'), END = addrOf('benchEnd'), SUB = addrOf('subFin');
+const AFTER = SUB + 3;   // subFin's first instruction is the jsr flipWait (no PROFILE in a rig)
+const held = portHeld(PORT);
+if (held) { console.error(`port ${PORT} is held by pid ${held} -- kill that process (not every x64sc)`); process.exit(2); }
+launch([...LAUNCH_FLAGS, '-warp', '-remotemonitor', '-remotemonitoraddress', `ip4://127.0.0.1:${PORT}`,
+  '-autostart', disk], { hardCapMs: 600000, label: 'frametime' });
+const mon = await textMonitor(PORT), cmd = mon.cmd;
+const PR = /\(C:\$([0-9a-f]{4})\) $/;
+const pcOf = o => parseInt(PR.exec(o)[1], 16);
+const sw = async () => +/Stopwatch:\s*(\d+)/.exec(await cmd('sw'))[1];
+// to rgGo, frame 0 of play on the rig's level, with no limit on the stops on the way (the boot
+// can take a varying number: see vprof's)
+await cmd(`break ${GO.toString(16)}`);
+for (;;) { const o = await cmd('x'); if (pcOf(o) === GO) break; }
+await cmd('delete');
+for (const a of [MNEXT, SUB, AFTER, END, SHOWN]) await cmd(`break ${a.toString(16)}`);
+const ev = [];                                            // [pc, stopwatch]
+for (;;) {
+  const pc = pcOf(await cmd('x'));
+  ev.push([pc, await sw()]);
+  if (pc === END) break;
+}
+mon.close();
+
+// frames: from one mnext to the next, with the subFin wait inside
+const shownAt = ev.filter(([pc]) => pc === SHOWN).map(([, t]) => t);
+const shown = shownAt.slice(1).map((t, k) => Math.round((t - shownAt[k]) / RASTER));
+const frames = [];
+let start = -1, wStart = -1, wait = 0;
+for (const [pc, t] of ev) {
+  if (pc === MNEXT || pc === END) {
+    if (start >= 0) frames.push({ interval: t - start, wait, work: t - start - wait });
+    start = t; wait = 0; wStart = -1;
+  } else if (pc === SUB) wStart = t;
+  else if (pc === AFTER && wStart >= 0) { wait += t - wStart; wStart = -1; }
+}
+const pct = (xs, p) => { const s = [...xs].sort((a, b) => a - b); return s[Math.min(s.length - 1, Math.ceil(p / 100 * s.length) - 1)]; };
+const stats = xs => ({ p50: pct(xs, 50), p95: pct(xs, 95), p98: pct(xs, 98), max: Math.max(...xs), mean: Math.round(xs.reduce((a, b) => a + b, 0) / xs.length) });
+const res = { set: SET, rig: json, raster: RASTER, n: frames.length,
+  work: stats(frames.map(f => f.work)), interval: stats(frames.map(f => f.interval)),
+  shown: { ...stats(shown), hist: Object.fromEntries([...shown.reduce((m, r) => m.set(r, (m.get(r) || 0) + 1), new Map())].sort((a, b) => a[0] - b[0])) },
+  frames, shownFrames: shown };
+const fps = RASTER_HZ => (RASTER_HZ * shown.length / shown.reduce((a, b) => a + b, 0)).toFixed(2);
+const fmt = s => `p50 ${s.p50}  p95 ${s.p95}  p98 ${s.p98}  max ${s.max}  (mean ${s.mean})`;
+let rep = `${SET}: ${frames.length} frames\n  work     ${fmt(res.work)}\n  interval ${fmt(res.interval)}\n` +
+  `  shown    raster frames each frame stayed up: p50 ${res.shown.p50}  p95 ${res.shown.p95}  p98 ${res.shown.p98}  max ${res.shown.max}` +
+  `  (${fps(1022727 / RASTER)} fps)\n           ${Object.entries(res.shown.hist).map(([r, n]) => `${r}: ${n}`).join(', ')}\n`;
+if (CMP) {
+  const o = JSON.parse(readFileSync(CMP, 'utf8'));
+  const d = k => ['p50', 'p95', 'p98', 'max'].map(p => `${p} ${res[k][p] - o[k][p] >= 0 ? '+' : ''}${res[k][p] - o[k][p]}`).join('  ');
+  rep += `  vs ${CMP}:\n    work     ${d('work')}\n    interval ${d('interval')}\n    shown    ${d('shown')}\n`;
+}
+if (OUT) writeFileSync(OUT, JSON.stringify(res));
+console.log(rep.trimEnd());
+process.exit(0);

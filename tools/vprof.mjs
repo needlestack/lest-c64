@@ -119,8 +119,11 @@ if (UNTIL) {
   if (RIGMODE) {                        // the rig: from the first frame of play on the level (rgGo)
     const go = addrOf('rgGo');          // (its checkpoint is already set, by -moncommands, so the
     let o = await m.cmd('r');           //   CPU may be parked on it already when this connects)
+    // Each x can come back short of rgGo with the boot still under way (a stop in the KERNAL's RAM
+    // test, $fd6e/$fd81), and how many it takes varies with the build: 20 was too few for some
+    // from 2026-12-11 on, and the run failed every time. The 240 s cap still ends a real hang.
     for (let k = 0; m.pcOf(o) !== go; k++) {
-      if (k > 20) throw new Error('never reached rgGo');
+      if (k > 5000) throw new Error('never reached rgGo');
       o = await m.cmd('x');
     }
     await m.cmd('delete');

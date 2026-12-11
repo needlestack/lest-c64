@@ -24,7 +24,7 @@
 //   session(port, cmds)            one-shot: connect (stops the CPU), run cmds, resume
 import { fileURLToPath } from 'url';   // a FILE path: .pathname is URL-encoded (a space is %20)
 import { execSync, spawn } from 'child_process';
-import { readFileSync, statSync, writeFileSync, mkdtempSync, openSync } from 'fs';
+import { readFileSync, statSync, writeFileSync, mkdtempSync, openSync, mkdirSync, readdirSync } from 'fs';
 import net from 'net';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -97,6 +97,38 @@ const hookExit = () => {
   process.on('unhandledRejection', e => { killAll(); console.error(e?.stack ?? e); process.exit(1); });
 };
 
+// ---- Windows: the emulator on a desktop of its own ----
+// A test VICE took the keyboard focus for its whole run even with -minimized (and windowsHide did not
+// stop it: GTK activates the window after its first ShowWindow), so a key typed elsewhere during a
+// suite went into the emulated C64 -- into the run. deskspawn.exe starts it on a separate desktop that
+// is never displayed: nothing there can take this one's focus or input. It waits for VICE and exits
+// with its code, hands VICE its stdout/stderr, and VICE is its child, so lifetimes, logs and the
+// taskkill /T below are unchanged. The monitor, warp and screenshots work from VICE's own frame
+// buffer: a still taken there is byte-identical to one taken on screen (2026-12-11).
+// Built here on first use with the C# compiler in every Windows' .NET Framework 4; if that fails the
+// launch falls back to the plain one, with a warning. VICESHOW=1 shows the emulator as before.
+let deskExe;
+const deskSpawn = () => {
+  if (deskExe !== undefined) return deskExe;
+  deskExe = null;
+  if (!IS_WIN || process.env.VICESHOW === '1') return deskExe;
+  try {
+    const src = join(ROOT, 'tools', 'deskspawn.cs'), exe = join(ROOT, 'build', 'tmp', 'deskspawn.exe');
+    let fresh = false;
+    try { fresh = statSync(exe).mtimeMs >= statSync(src).mtimeMs; } catch {}
+    if (!fresh) {
+      mkdirSync(join(ROOT, 'build', 'tmp'), { recursive: true });
+      const fw = join(process.env.WINDIR ?? 'C:\\Windows', 'Microsoft.NET', 'Framework64');
+      const v4 = readdirSync(fw).filter(d => /^v4\./.test(d)).sort().pop();
+      execSync(`"${join(fw, v4, 'csc.exe')}" /nologo /out:"${exe}" "${src}"`, { stdio: 'pipe' });
+    }
+    deskExe = exe;
+  } catch (e) {
+    console.error(`vice.mjs: no deskspawn (${String(e.message).split('\n')[0]}): VICE will open on this desktop and may take the focus`);
+  }
+  return deskExe;
+};
+
 // opts: { config: path|true (a private empty vicerc; default true), log: path, hardCapMs, label }
 // A PRIVATE config by default: the user's vicerc may enable a monitor on a port this run needs, or
 // carry settings that change what the run measures.
@@ -111,7 +143,9 @@ export const launch = (args, opts = {}) => {
     cfgArgs = ['-config', cfg];
   }
   const out = opts.log ? openSync(opts.log, 'w') : 'ignore';
-  const proc = spawn(X64, [...cfgArgs, ...args], { stdio: ['ignore', out, out], detached: true });
+  const desk = deskSpawn();
+  const proc = desk ? spawn(desk, ['lestvice', X64, ...cfgArgs, ...args], { stdio: ['ignore', out, out], detached: true })
+    : spawn(X64, [...cfgArgs, ...args], { stdio: ['ignore', out, out], detached: true });
   let dead = false, cap = null;
   const kill = () => {
     if (dead) return; dead = true; live.delete(kill);
