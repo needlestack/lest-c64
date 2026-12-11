@@ -318,6 +318,45 @@ const EXIT = /^\s*(rts|rti|jmp|brk)\b/i;
 }
 for (const b of runs) b.isCode = b.aligned ? false : b.float ? false : (b.code >= b.data);
 
+// ---- EVERY HOT LOOP OPENS A RUN OF ITS OWN, so each gets its own pad ----
+// Padding can only go in FRONT of a run (step 3), so every hot loop in one run had to fit a page at
+// the same pad -- and with several loops in a long run, often no pad does. 2026-12-11: PR #3's shrinks
+// left cdda, asLp, irq..irqTk and both isFT spans sharing a run with no common pad, and the music
+// build stopped ("share a run and no one pad fits them all"). The source's decorative origins had
+// happened to keep them apart until then.
+// So each hot loop's run is SPLIT just after the last unconditional exit (rts/rti/jmp/brk) before the
+// loop's label: control cannot fall from the exit into the bytes after it, so a pad can go there.
+// The halves stay code, adjacent and in source order (code runs are never reordered), and a pad of 0
+// leaves them exactly where they were -- so a split costs nothing unless the loop needs it, and it
+// never costs more than one shared pad would: the first loop's pad is at most the shared one, and
+// what is left of the shared one still fits the second.
+// Two loops with no exit between them stay in one run, and the shared-pad search below still
+// applies to them.
+{
+  let splits = 0;
+  for (const name of HOTLOOPS) {
+    const label = name.split('..')[0], ll = labelLine.get(label);
+    if (ll === undefined) continue;                  // the re-measure below reports a missing label
+    const k = runs.findIndex(b => b.isCode && b.fromLn <= ll && ll <= b.lastLn);
+    if (k < 0) continue;                             // ...and a loop in no code run
+    const b = runs[k];
+    const inRun = r.listing.filter(e => e.len && b.fromLn <= e.ln - 1 && e.ln - 1 <= b.lastLn);
+    const before = inRun.filter(e => e.ln - 1 < ll);
+    let x = -1;
+    for (let j = 0; j < before.length; j++) if (EXIT.test(before[j].src)) x = j;
+    if (x < 0 || x === inRun.length - 1) continue;   // nothing exits before the loop: it heads its run already, or cannot be split from what falls into it
+    const tail = inRun.slice(x + 1), head = inRun.slice(0, x + 1);
+    const sum = (es, f) => es.reduce((n, e) => n + (f(e) ? e.len : 0), 0);
+    const mk = (es, from) => ({ ...b, fromLn: from, lastLn: es[es.length - 1].ln - 1, lastSrc: es[es.length - 1].src,
+      len: sum(es, () => true), code: sum(es, e => isCode(e.src)), data: sum(es, e => !isCode(e.src)) });
+    // isCode is copied from the whole run: a half that is mostly inline data must not be sent to
+    // the data section, away from the code that branches into it.
+    runs.splice(k, 1, mk(head, b.fromLn), { ...mk(tail, tail[0].ln - 1), aligned: false, names: [], float: false });
+    splits++;
+  }
+  console.log(`  hot-loop splits: ${splits} run(s) split so a hot loop heads its own`);
+}
+
 // (PHASE-LOCK, which kept the raster IRQ's run at the page phase the HAND-WRITTEN layout gave it,
 // went 2026-11-15: that layout stopped assembling long ago and the lock had been printing "SKIPPED"
 // every build since. The real requirement -- no page boundary inside the handler's timed code --
@@ -506,8 +545,15 @@ for (let pass = 0; pass < 6 && !settled; pass++) {
     if (!loops.has(k)) loops.set(k, []);
     loops.get(k).push({ name, base: s - (runs[k].hotPad ?? 0), len: e - s });
   }
-  for (const [k, ls] of loops) {
-    const fits = p => ls.every(l => ((l.base + p) & 255) + l.len <= 256);
+  // IN ADDRESS ORDER, CARRYING EACH CHANGE FORWARD: a run's new pad moves every code run after it
+  // by the difference, so a later loop's base is where it WILL sit, not where it sat this pass.
+  // Worked out all from the old layout, the pads chased each other from pass to pass (cdda 0 -> 48
+  // -> 0, ogEnL 0 -> 84 -> 89 -> 0 -> 155 on the first build with a hot loop per run, 2026-12-11),
+  // and from pass 4, when a pad may only grow, one could lock in bigger than it needs. In order,
+  // the same build settles in one pass.
+  let shift = 0;
+  for (const [k, ls] of [...loops].sort((x, y) => x[0] - y[0])) {
+    const fits = p => ls.every(l => ((l.base + shift + p) & 255) + l.len <= 256);
     const old = runs[k].hotPad ?? 0;
     let p = -1;
     for (let q = pass >= 3 ? old : 0; q < 256; q++) if (fits(q)) { p = q; break; }
@@ -517,6 +563,7 @@ for (let pass = 0; pass < 6 && !settled; pass++) {
       console.log(`  hot loop${ls.length > 1 ? 's' : ''} ${ls.map(l => l.name).join(', ')}: pad ${old} -> ${p} bytes before the run`);
       runs[k].hotPad = p;
       settled = false;
+      shift += p - old;
     }
   }
   const moved = runs.filter((b, k) => b.len !== got[k]).length;
