@@ -13114,7 +13114,10 @@ rfClp:  sta rsv                 ; a tall column can put rs below rb: rs = rb kee
 rfCw3:  cmp cwA,x               ; operand patched above, with rfCw1's
         beq rfSoJ
 ${EDGCHK ? '        ldy cwA,x               ; EDGCHK: the old run length, before it is lost\n        sty chOld\n' : ''}rfCw4:  sta cwA,x
-${PARTIAL ? '        bcs rfCh                ; grew: the chain, which comes back to rfEdge; shrank: on\n' : '        cmp #$00\n        bne rfCh\n'}rfSoJ:  jmp rfSolid             ; nothing between the ceiling and the solid run
+${PARTIAL ? '        bcs rfCh                ; grew: the chain, which comes back to rfEdge; shrank: on\n' : '        cmp #$00\n        bne rfCh\n'}rfSoJ:  jmp rfSolA              ; nothing between the ceiling and the solid run. A = rsv on all three
+                                ;   ways here: rfClp stored it, rfCw4 stored it to cwA too, and
+                                ;   rfEdge's bcs is taken only when rbv >= rsv -- which the clamp
+                                ;   (pmCl) makes rbv = rsv, and A is rbv
         ; ---- wall-top run: rows rb .. rs-1, one real cell each ----
         ; Test at the bottom, not the top: 23 of 40 columns have no edge row at all, and
         ; the old shape made every one of them load erow back out of memory to discover it.
@@ -13378,7 +13381,8 @@ ${chainSrc('slA', SCR_A, ROWSA, 'rfNext')}
                                 ;   chain's twelve rows each ended "ldx colc / jmp rfSolid": one
                                 ;   shared here -- the same instructions and cycles, 3 bytes a copy
                                 ;   smaller (2026-11-24, room for THE PIPELINE)
-rfSolid:${SEAMS ? `; A seam column always redraws. The cache byte HAS room to carry the seam variant as well --
+rfSolid:lda rsv                 ; rfSolA: A = rsv already (rfSoJ's ways in, below rfClp)
+rfSolA:${SEAMS ? `; A seam column always redraws. The cache byte HAS room to carry the seam variant as well --
         ; rs is 0..13, so the top nibble is spare -- and that was tried and MEASURED: 25 chain
         ; draws of 80 with it, 25 without. Not one extra hit.
         ;
@@ -13388,11 +13392,13 @@ rfSolid:${SEAMS ? `; A seam column always redraws. The cache byte HAS room to ca
         ; cell, two physical pixels apiece: finer than a frame of motion, so it changes every
         ; frame and the key never matches. A cache key pays only when it is COARSER than the
         ; movement between frames, and no amount of spare bits changes that.
-        lda seamT,x
-        cmp #${hx(SOLID)}
+        ;
+        ; The seam test is in Y so that A can arrive holding rsv (2026-12-11): rfSoJ, the way in of
+        ; ~3 columns in 4 on level 9, enters at rfSolA with it and skips the lda (3 cycles).
+        ldy seamT,x
+        cpy #${hx(SOLID)}
         bne rfSlSm              ; a seam column bypasses the COMPARE entirely -- see below
-        ` : ''}lda rsv
-rfCb1:  cmp cbA,x
+` : '\n'}rfCb1:  cmp cbA,x
         beq rfNext
 ${EDGCHK ? '        ldy cbA,x\n        sty chOld\n' : ''}rfCb2:  sta cbA,x
 ${PARTIAL ? `        bcs rfNext              ; rs GREW: the solid run starts later, so it only gave rows up,
@@ -13436,13 +13442,12 @@ slJmp1: jmp slA0                ; -> ascending chain -> jmp rfNext
         bpl rfCol               ; down to column 0
         rts
 ; ---- the seam columns' path, out of the solid path's way (rfSolid's bne rfSlSm) ----
-${SEAMS ? `rfSlSm:${BRK_MARK || HAS_CURTAIN ? `${BRK_MARK && HAS_CURTAIN ? ` cmp #${hx(BRK_MK)}
+${SEAMS ? `rfSlSm:${BRK_MARK || HAS_CURTAIN ? `${BRK_MARK && HAS_CURTAIN ? ` cpy #${hx(BRK_MK)}         ; Y = seamT, A = rsv (rfSolA)
         beq rfSlMk
-       ` : ''} cmp #${hx(BRK_MARK ? (HAS_CURTAIN ? CURT_MK : BRK_MK) : CURT_MK)}               ; a NEW FACE's marked fill (or the CURTAIN's): drawn by the plain chain and
+       ` : ''} cpy #${hx(BRK_MARK ? (HAS_CURTAIN ? CURT_MK : BRK_MK) : CURT_MK)}               ; a NEW FACE's marked fill (or the CURTAIN's): drawn by the plain chain and
         bne rfSlS2              ;   CACHED like it, keyed rs + $40 (rs is 0..13) so the key says
-rfSlMk:
-        lda rsv                 ;   which fill too. Unlike a seam's, this key is coarse -- a face's
-        ora #$40                ;   fill changes only where a face boundary moves -- so it hits.
+rfSlMk:                         ;   which fill too. Unlike a seam's, this key is coarse -- a face's
+        ora #$40                ;   fill changes only where a face boundary moves -- so it hits. (A = rsv)
         bne rfCb1               ;   (always: A >= $40.) PARTIAL's "rs grew" holds mark to mark; plain to mark it
                                 ;   would not, so brStr turns a plain entry under a mark to $ff
 rfSlS2:` : ''}${SEAMCNT ? ` inc sdColN
