@@ -21151,18 +21151,27 @@ slOn:   lda kfL                 ; ---- keep the player's terms, add x and y part
 ${HAS_BIG ? `        cmp #${hx(BOLT_DIR)}               ; the BALL LIGHTNING: any angle, its own x and y offsets
         beq snBolt
 ` : ''}        sta slDir
-        lda angSlFT,x
-        jsr snC
-        sta slO
-        ldy slDir
-        lda slDXT,y
+        tay                     ; Y = the direction until snX (2026-12-11: snC and snNeg were jsrs,
+        lda angSlFT,x           ;   and slDir was reloaded for each axis -- ~32 cycles a glide)
+        cmp #$80                ; snC, inline: -128 is outside oFrac's range, so it becomes -127
+        bne snCo1
+        lda #$81
+snCo1:  sta slO                 ; A = the offset o
+        ldx slDXT,y             ; along x? A diagonal (5..8) is along both
         beq snNoX
-        jsr snNeg
-        jsr snX
-snNoX:  ldy slDir
-        lda slDYT,y
+        cpx #$80                ; snNeg, inline: a step backwards ($ff) negates the offset
+        bcc snXp
+        eor #$ff
+        adc #$00                ; C set from the cpx: + 1
+snXp:   jsr snX
+        ldy slDir
+        lda slO
+snNoX:  ldx slDYT,y             ; (A = the offset on both paths in)
         beq snDone
-        jsr snNeg
+        cpx #$80
+        bcc snY
+        eor #$ff
+        adc #$00                ; C set from the cpx: + 1
 snY:    sta slOA                ; along y: forward += o*sin, right += o*cos
         ldx osin
         ldy osinS
@@ -21197,12 +21206,6 @@ snC:    cmp #$80
         bne snCo
         lda #$81
 snCo:   rts
-; snNeg: A = the axis step (1 or $ff) -> A = the offset, negated for a step backwards
-snNeg:  cmp #$80
-        lda slO
-        bcc snDone
-        eor #$ff
-        adc #$00                ; C set from the cmp: + 1
 snDone: rts
 ; kfAdd / krAdd: add A, a signed byte, into kf / kr
 kfAdd:  ldx #$00
