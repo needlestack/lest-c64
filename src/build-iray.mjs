@@ -3237,8 +3237,10 @@ if (PLAN === 3) {
 // compiles the offset into each row's operands, the generic chooser patches it into the low
 // byte of its own (the tables are page-aligned). Three tables, shared by both -- the old
 // clampT / clmp16 / clamp8T are gone, and since 2026-12-11 so is the cap: h + kTab <= 407.
-//   ecMT  = the clamp index 0..15 (level + 3; >= 11 is a full column)
-//   ecM16 = the same, pre-shifted into the high nibble (rampT is indexed wL*16 + wR)
+//   ecMS  = the clamp index 0..15 (level + 3; >= 11 is a full column), SPREAD onto the even bits
+//           (bit k -> bit 2k, see spr): the bucket index is the left's in the odd bits and the
+//           right's in the even ones, so ONE table serves both sides -- the left is just ecMS << 1
+//           (2026-12-11; it was wL*16 + wR, from a second, pre-shifted table, ecM16: 408 bytes)
 //   ecM8  = the LEVEL 0..8, which the offline thresholds were computed on
 // ---- EDGECHAIN (default; EDGECHAIN=0 for the generic chooser only): edge cells of rows 0..12 as one routine PER ROW ----
 // Measured in VICE's per-instruction profile: about half of an edge cell's ~210 cycles depend only
@@ -3256,13 +3258,29 @@ const EDGECHAIN = process.env.EDGECHAIN !== '0' && PLAN === 3;
 // W[j] = f(j - 148): the chain's row R reads W + 8R + 56 with Y = h (0..255), so j runs to 407.
 const ECW = 408, ECOFF = 148;   // 148 = -K of the deepest tail row (R = -7)
 const ecF = v => Math.max(CLO, Math.min(CHI, v)) - CLO;
-const ecMT  = [...Array(ECW)].map((_, j) => ecF(j - ECOFF));
-const ecM16 = ecMT.map(v => v << 4);
+// spr: a clamp index's four bits onto the even bit positions. A ramp bucket (the plan's wL*16 + wR)
+// lives at bkOf(wL, wR) in the emitted tables: wL's bits odd, wR's even -- a bijection on 0..255,
+// so rampTlo/rampThi/rampThrT are the plan's tables permuted (rampPerm), nothing more.
+const spr = v => (v & 1) | (v & 2) << 1 | (v & 4) << 2 | (v & 8) << 3;
+const bkOf = (wL, wR) => spr(wL) << 1 | spr(wR);
+const rampPerm = t => { const o = new Array(256); for (let i = 0; i < 256; i++) o[bkOf(i >> 4, i & 15)] = t[i]; return o; };
+const ecMS  = [...Array(ECW)].map((_, j) => spr(ecF(j - ECOFF)));
 const ecM8  = [...Array(ECW)].map((_, j) => Math.max(0, Math.min(8, j - ECOFF)));
-// ecMT climbs 0..15 one step an entry from j = ECOFF + CLO, so ecM16 there is v << 4 for v = 0..15:
-// a x16 table for a clamp index, in place of four asl (4 cycles less, same or fewer bytes).
-const X16 = ECOFF + CLO;
-if (ecM16.slice(X16, X16 + 16).some((v, i) => v !== i << 4)) throw new Error('ecM16 + X16 is not a x16 table');
+// ecMS climbs through spr(0..15) one step an entry from j = ECOFF + CLO: a spread table for a clamp
+// index that arrives some other way (the fall arc's levels).
+const XS = ECOFF + CLO;
+if (ecMS.slice(XS, XS + 16).some((v, i) => v !== spr(i))) throw new Error('ecMS + XS is not spr(0..15)');
+// The step path indexes its three quantisers by the spread index too: sparse, so the three share
+// one 94-byte block at offsets 0, 2 and 8, where their 16 entries each never collide (qIdxST).
+// qA is stored times 8, the row of qmT it picks, so the step path needs no asl.
+if (Math.max(...qIdxAT) * 8 > 255) throw new Error('qIdxST: qA*8 must fit a byte');
+const QOFF = { A: 0, B: 2, M: 8 };
+const qIdxST = new Array(spr(CN - 1) + Math.max(...Object.values(QOFF)) + 1).fill(0), qUsed = new Set();
+for (const [k, o] of Object.entries(QOFF)) for (let v = 0; v < CN; v++) {
+  if (qUsed.has(spr(v) + o)) throw new Error('qIdxST: the sparse quantisers collide');
+  qUsed.add(spr(v) + o);
+  qIdxST[spr(v) + o] = { A: qIdxAT[v] * 8, B: qIdxBT[v], M: qIdxMT[v] }[k];
+}
 const ecRow = r => {
   const a = 0xe000 + 40 * r, m = 0xe000 + 40 * (24 - r);
   // ldy leaves A and the flags alone, so each pair of lookups combines straight from the table
@@ -3275,9 +3293,10 @@ const ecRow = r => {
   if (r === 0 && Math.max(...[...Array(256)].map((_, i) => rampThrN(i))) > 100)
     throw new Error('ecRow: a ramp threshold over 100 could overflow the chain\'s signed thr - w1 - w2 - 1');
   return `ecR${r}:  ldy colH,x              ; row ${r}: X = 4*column for the whole chain
-        lda ecM16+${8 * r + 56},y
+        lda ecMS+${8 * r + 56},y
+        asl                     ; the left's bits to the odd places (<= $aa: the carry stays clear)
         ldy colH+3,x
-        ora ecMT+${8 * r + 56},y
+        ora ecMS+${8 * r + 56},y
         tay
         lda rampThrT,y
         beq ecH${r}
@@ -3306,7 +3325,7 @@ for (let r = 0; r <= 12; r++) { EC_SITES.push([`ecA${r}`, (40 * r) >> 8]); if (r
 const ecPatch = () => [0, 1, 2, 3].map(k => (k === 0 ? '        ldx baseHi\n' : '        inx\n') +
   EC_SITES.filter(([, p]) => p === k).map(([l]) => `        stx ${l}+2`).join('\n')).join('\n');
 // kTab[R] = K + 148 (see the unsigned clamp tables): the generic chooser's index is h + kTab[R]
-// into ecMT/ecM16/ecM8. Screen rows 8R + 56 (h + kTab <= 407), tail 48 - 8i.
+// into ecMS/ecM8. Screen rows 8R + 56 (h + kTab <= 407), tail 48 - 8i.
 const kTab = [...Array(13)].map((_, R) => 8 * R - 92 + ECOFF)
   .concat(FALLTAIL ? [...Array(FTROWS)].map((_, i) => 8 * (-1 - i) - 92 + ECOFF) : []);
 if (kTab.some(k => k < 0 || k + 255 >= ECW)) throw new Error('kTab: h + kTab must index inside the wide tables for every h');
@@ -10721,8 +10740,6 @@ nyH     = $28
 iterLo  = $29
 iterHi  = $2a
 cb      = $31
-hh0     = $32
-hh1     = $33
 hcur    = $37
 ddxH    = $40
 ddyH    = $41
@@ -13127,16 +13144,33 @@ ${EDGECHAIN ? `        tay                     ; EDGECHAIN: every row, 0..12, ha
         lda cstepT,x            ; a step column: the generic chooser for all its rows (X = colc: from
                                 ;   pmCl, and the ceiling chain is all sta abs,x)
         and #$03
-        bne rfEdgeL
+        bne rfEdgS              ; a step column: VSPLIT's stack is decided here, once, then rfEdgeL
         lda col4T,x
         tax                     ; X = 4*column, which every row of the chain samples from
         lda ecJLoT,y
         sta ecJ+1               ; the low byte only: the jmp table is on one page (see ecJT0)
         clc                     ; the chain's rows add with the carry clear and never set it
 ecJ:    jmp ecJT0               ;   (rfCw1's beq can bring it in set) -> jmp ecR<row>
-` : ''}
+` : `        lda cstepT,x            ; EDGECHAIN=0: every column comes to rfEdgeL, a step column by
+        and #$03                ;   way of VSPLIT's decision below
+        beq rfEdgeL
+`}        ; ---- VSPLIT, decided once a column (A = the step position, X = colc) ----
+        ; Only worth preparing if the column's edge band is at least three rows -- top cell, one or
+        ; more split cells, far-top cell. A band of one or two rows has no middle, and vsPrep on
+        ; every step cell cost the benchmark more than the stacks saved. rsv and rbv are the
+        ; column's, so this is a column's question: it was asked on every step cell, and after the
+        ; stack's last row (vsEnd) the next cell asked it again and re-ran vsPrep to the same answer.
+rfEdgS: sta kpos                ; (vsPrep reads it)
+        lda rsv
+        sec
+        sbc rbv
+        cmp #$03
+        bcc rfEdgeL
+        lda col4T,x
+        tax                     ; X = 4*column, for vsPrep
+        jsr vsPrep              ; side, far-top row and split code for this column
         ; ---- the generic chooser: step columns, the fall's tail (and every row, with EDGECHAIN=0) ----
-        ; A sample is "ldy colH,x / lda W,y" into one of the wide tables (ecMT/ecM16/ecM8, see
+        ; A sample is "ldy colH,x / lda W,y" into one of the wide tables (ecMS/ecM8, see
         ; ECOFF), whose row offset kTab is patched into the LOW byte of the operand here, once a
         ; cell: the tables are page-aligned and kTab + h <= 407 stays inside them, so the raw
         ; height indexes them directly. No cap and no "clc / adc kr" per sample, as in the chain.
@@ -13155,6 +13189,9 @@ ${RAYCNT ? '        inc edgN\n' : ''}${NOEDGE ? `        lda #${hx(SOLID)}
         sta eSM+1
         ldy colc
         ldx col4T,y             ; X = 4*column for every sample
+        lda cstepT,y            ; the cell's step position, or 0: a single face (a ramp)
+        and #$03                ;   (masks subBnd's cell mark; only the POSITION selects a step)
+        sta kpos
         ; m = w1 + w2, the two columns the bucket index does not carry, is needed on both paths
         ; (unless the slot's threshold is 0), so it is formed once, up front, as m + 1: then
         ; "thr < m + 1" is "m >= thr" -- the hi half -- and thr = 0 lands there on its own.
@@ -13164,58 +13201,35 @@ eS1:    lda ecM8,y              ; the LEVEL 0..8, which the offline thresholds w
         sec
 eS2:    adc ecM8,y
         sta cmv                 ; m + 1
-        ldy colH,x
-eS0:    lda ecMT,y              ; left clamp index (0..15)
-        sta hh0
-        ldy colH+3,x
-eS3:    lda ecMT,y              ; right
-        sta hh1
-        ldy colc
-        lda cstepT,y
-        and #$03                ; mask subBnd's cell mark; only the POSITION selects a step
-        bne rfStep
-        ldy hh0                 ; single face: ramp, index = wL*16 + wR
-        lda ecM16+${X16},y        ; (the x16 table: see X16)
-        ora hh1
-        tay
-        lda rampThrT,y          ; the slot's threshold for its ninth index bit (0: none)
-        cmp cmv
-        lda rampThi,y           ; (lda leaves the carry)
-        bcc rfStore             ; thr < m + 1: the hi half
-        lda rampTlo,y
-        jmp rfStore
+        lda kpos
+        beq rfRamp              ; a ramp: only the fall's tail (and EDGECHAIN=0) comes here now
         ; A face boundary inside the cell -- a genuinely vertical step, whose position the
         ; renderer reads straight out of cstepT rather than inferring. The old scheme drew a
         ; flat plateau up to that column, but the near wall is still receding across it, so
         ; corners grew a horizontal cap. Sampling the height at the LAST column before the
         ; boundary as well lets the plateau slope: 1.57 -> 0.65 wrong logical columns a frame.
-rfStep: sta kpos                ; boundary position, 1..3
-        ; VSPLIT: only worth preparing if the column's edge band is at least three rows --
-        ; top cell, one or more split cells, far-top cell. A band of one or two rows has no
-        ; middle, and vsPrep on every step cell cost the benchmark more than the stacks saved.
-        lda rsv
-        sec
-        sbc rbv
-        cmp #$03
-        bcc vsNo
-        jsr vsPrep              ; side, far-top row and split code for this column (keeps X)
-vsNo:   ldy hh0
-        lda qIdxAT,y
-        asl
-        asl
-        asl                     ; qA*8, the row of qmT (< 256: so the carry is clear)
+        ; (VSPLIT's stack is decided once a column, at rfEdgS.) The carry is clear here: m + 1
+        ; <= 17 left the adc above without one.
+        ; Each side's clamp index goes straight into its quantiser, as the edge chain's go
+        ; straight into the bucket: ldy leaves A, tay hands it on, nothing is parked.
+vsNo:   ldy colH,x
+eS0:    lda ecMS,y              ; left clamp index, spread (see ecMS)
+        tay
+        lda qIdxST+${QOFF.A},y          ; qA*8, the row of qmT (stored pre-shifted: see qIdxST)
         sta tmp
-        ldy hh1
-        lda qIdxBT,y
+        ldy colH+3,x
+eS3:    lda ecMS,y              ; right
+        tay
+        lda qIdxST+${QOFF.B},y
         sta qbv
         txa                     ; 4*column
         ldy kpos                ; qmColT = 0,1,1,2 -- never w[0], which qA already covers
         adc qmColT,y
         tax
         ldy colH,x
-eSM:    lda ecMT,y
+eSM:    lda ecMS,y
         tay
-        lda qIdxMT,y
+        lda qIdxST+${QOFF.M},y
         ora tmp                 ; qA*8 + qM
         tay
         lda qmT,y               ; -> qA*(LM*LB) + qM*LB, folded so there is no multiply here
@@ -13236,6 +13250,25 @@ rfSt2:  lda stepThrT2,y
         lda stepT2hi,y
         bcc rfStore
         lda stepT2lo,y
+        jmp rfStore
+        ; Single face: a ramp, the edge chain's code with the row patched in rather than compiled
+        ; (its two sites are its own, and set here: the step path, which every cell of the
+        ; benchmark takes, does not pay for them). The bucket = the left's bits odd, the right's even.
+rfRamp: ldy erow
+        lda kTabT,y
+        sta eR0+1
+        sta eR3+1
+        ldy colH,x
+eR0:    lda ecMS,y
+        asl
+        ldy colH+3,x
+eR3:    ora ecMS,y
+        tay
+        lda rampThrT,y          ; the slot's threshold for its ninth index bit (0: none)
+        cmp cmv
+        lda rampThi,y           ; (lda leaves the carry)
+        bcc rfStore             ; thr < m + 1: the hi half
+        lda rampTlo,y
         jmp rfStore
 rfSt3:  lda stepThrT3,y
         cmp cmv
@@ -15933,7 +15966,7 @@ ccHiT:  !byte ${[...Array(25)].map((_, r) => (0xd800 + r * 40) >> 8).join(',')}
 ; Per-bucket threshold on m = w1 + w2. A bucket whose pair collapsed to a single glyph gets 0,
 ; which compares true for every m and so always picks the fuller half -- the same answer the
 ; single-glyph plan would have given.
-rampThrT: !byte ${[...Array(256)].map((_, i) => rampThrN(i)).join(',')}
+rampThrT: !byte ${rampPerm([...Array(256)].map((_, i) => rampThrN(i))).join(',')}
 stepThrT1: !byte ${[...Array(SLOTN)].map((_, i) => stepThrN(0, i)).join(',')}
 stepThrT2: !byte ${[...Array(SLOTN)].map((_, i) => stepThrN(1, i)).join(',')}
 stepThrT3: !byte ${[...Array(SLOTN)].map((_, i) => stepThrN(2, i)).join(',')}
@@ -22637,10 +22670,13 @@ abLp:   jsr arcPx
         lda apPrev
         jsr arcLvl
         tax                     ; (X is free: arcPx reloads it, and Y is the edge index)
-        lda ecM16+${X16},x        ; hi<<4 | lo: packing two 4-bit LEVELS, not a cell (x16: see X16)
+        lda ecMS+${XS},x         ; two 4-bit LEVELS into one bucket, not a cell: the left's
+        asl                     ;   spread bits odd (see ecMS and XS)...
         sta apIdx
         lda apCur
         jsr arcLvl
+        tax
+        lda ecMS+${XS},x         ; ...the right's even
         ora apIdx
         tax
         ; ---- the two DEGENERATE ends, which rampThi does not define ----
@@ -23565,12 +23601,9 @@ recipLoT: ${chunk(recipLo).trim()}
 recipHiT: ${chunk(recipHi).trim()}
 ; the unsigned clamp tables (see ECOFF): here among the data, NOT beside the code that reads
 ; them -- an aligned table opens a run, and the code after it would be classed as data.
-ecMT:   !byte ${ecMT.join(',')}
-ecM16:  !byte ${ecM16.join(',')}
+ecMS:   !byte ${ecMS.join(',')}
 ecM8:   !byte ${ecM8.join(',')}
-${embedIn('qIdxAT', qIdxAT, [['ecM8', ecM8, true]])}
-qIdxMT: !byte ${qIdxMT.join(',')}
-${embedIn('qIdxBT', qIdxBT, [['qIdxAT', qIdxAT, true], ['ecM8', ecM8, true]])}
+qIdxST: !byte ${qIdxST.join(',')}
 qmT:    !byte ${qmT.join(',')}
 ${PLAN === 3 ? '' : `rampT:  ${chunk(rampT).trim()}`}
 ${chainSrc('bkA', SCR_A, ROWSD, 'rfEdge')}
@@ -28467,7 +28500,7 @@ ofyOk:  sta ofy
 ; Called once, on the top step cell of the column (kpos is set). Rows after that one and strictly
 ; before vsRow are the pure split; vsRow itself, the far top, gets a real selection. The taller
 ; end is the near wall. Out of line because the main block is within 20 bytes of its ceiling.
-vsPrep:                         ; X = 4*column (the chooser's), and it is left so
+vsPrep:                         ; X = 4*column (rfEdgS's)
         lda colH,x              ; left height...
         cmp colH+3,x            ; ...against right
         bcc vsRgt
@@ -29082,9 +29115,9 @@ bfsD0:  !fill 256, 255            ; A FULL PAGE: the clear loop runs until X wra
 ; it. Each is page-aligned so "lda table,y" stays 4 cycles -- a page crossing here would tax the
 ; hottest lookup in the renderer. The single-copy rampT/stepT are not emitted at all under
 ; PLAN=3, which pays back four of these twelve pages.
-rampTlo: ${chunk(rampTlo).trim()}
+rampTlo: ${chunk(rampPerm(rampTlo)).trim()}
         * = ${hx16(RELOC + 0x2a00)}
-rampThi: ${chunk(rampThi).trim()}
+rampThi: ${chunk(rampPerm(rampThi)).trim()}
         * = ${hx16(RELOC + 0x2b00)}
 stepT1lo: ${chunk(stepTlo[0]).trim()}
         * = ${hx16(RELOC + 0x2c00)}
@@ -29098,7 +29131,7 @@ stepT3lo: ${chunk(stepTlo[2]).trim()}
         * = ${hx16(RELOC + 0x3000)}
 stepT3hi: ${chunk(stepThi[2]).trim()}
         * = ${hx16(RELOC + 0x3100)}
-rampThrT: !byte ${[...Array(256)].map((_, i) => rampThrN(i)).join(',')}
+rampThrT: !byte ${rampPerm([...Array(256)].map((_, i) => rampThrN(i))).join(',')}
         * = ${hx16(RELOC + 0x3200)}
 stepThrT1: !byte ${[...Array(SLOTN)].map((_, i) => stepThrN(0, i)).join(',')}
         * = ${hx16(RELOC + 0x3300)}
@@ -29754,7 +29787,7 @@ const ALIGNED_T = {
     // the DDA's two pages: read once or twice a STEP. Listed under their old names (ddxLoT...) until
     // 2026-11-02, which no build emits, so 42% of rays paid a crossing here.
     ddxLoTQ: 256, ddxHiTQ: 256, qcosT: 256,
-    rayOffT: 256, hPgT: 256, ecMT: 256, ecM16: 256, ecM8: 256,   // 256 = START ON A PAGE (see the guard)
+    rayOffT: 256, hPgT: 256, ecMS: 256, ecM8: 256,   // 256 = START ON A PAGE (see the guard)
     // ---- THE CELL CHOOSER'S BYTE-INDEXED TABLES (2026-10-05) ----
     // Their source puts each at a `* = RELOC+$xx00` origin with a comment saying why ("a page
     // crossing here would tax the hottest lookup in the renderer") -- but compaction strips
@@ -29833,7 +29866,10 @@ writeFileSync('./build/iray.aligned.json', JSON.stringify(ALIGNED_T));
 // 'isFTa..isDx' / 'isFTd..isDn' (ISCASC): each direction's two cascades, their bottoms and the 9th-bit
 // handlers between -- every group ends in a taken bcc back to its cascade's top, and the first
 // layout had the fast one crossing a page on 88% of groups.
-writeFileSync('./build/iray.hotloops.json', JSON.stringify(['cdda', 'asLp', 'obKLp', 'ogEnL', 'irq..irqTk',
+// pmCl..rfEdgeL: every column's clamp and run-cache branches (bcs rfClp, beq rfEdgeD), forward and
+// taken about half the time -- a page line between them and their targets cost 24 cy/frame when the
+// generic chooser shrank by 4 bytes (2026-12-11), so they are pinned rather than left to luck
+writeFileSync('./build/iray.hotloops.json', JSON.stringify(['cdda', 'asLp', 'obKLp', 'ogEnL', 'irq..irqTk', 'pmCl..rfEdgeL',
   ...(SLBR ? ['slA0..rfNext'] : []), ...(ISCASC ? ['isFTa..isDx', 'isFTd..isDn'] : [])]));
 writeFileSync('./build/iray.bufsizes.json', JSON.stringify(Object.fromEntries(
   [...asm.matchAll(/^([a-zA-Z][a-zA-Z0-9_]*)\s*=\s*\$([0-9a-fA-F]+)\s*(?:;.*)?$/gm)]
