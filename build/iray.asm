@@ -1,60 +1,60 @@
 
 ; ---- THE LEVEL IS NOT IN THIS IMAGE ----
-; Every per-level table is an EQUATE into the slot at $6500, in manifest order, mapT first
+; Every per-level table is an EQUATE into the slot at $6600, in manifest order, mapT first
 ; so it lands page-aligned at offset 0. The bytes arrive as their own disk file. Nothing below
 ; changes: every reference still names the label, which now resolves into the slot instead of
 ; into a run of !byte the image carries.
-mapT = $6500
-rowMulT = $6600
-bfsDCT = $6620
-lvlDimT = $6624
-cyStpT = $6628
-orbXCT = $662c
-orbYCT = $663d
-orbX0T = $664e
-orbY0T = $6658
-angLeashT = $6662
-angPerT = $666b
-lvlCorT = $666c
-hlFillT = $666d
-sockWallT = $6674
-wallDLoT = $6677
-wallDHiT = $667b
-wallCLoT = $667f
-wallCHiT = $6683
-orbTallT = $6687
-orbArtT = $6691
-orbColT2 = $669b
-orbIdolT = $66a5
-orbHid0T = $66af
-lvlNxtT = $66b9
-nOrbT = $66bd
-nHoleT = $66be
-nExitT = $66bf
-nOrbM1T = $66c0
-nSockT = $66c1
-nAllM1T = $66c2
-nAllT = $66c3
-nPedT = $66c4
-lvlStartT = $66c5
-lvlLxT = $66cb
-sockStgT = $66cc
-svNT = $66cf
-stNT = $66d0
-stWT = $66d1
-stWXT = $66d3
-stWYT = $66d5
-stWAXT = $66d7
-stWAYT = $66d9
-stFstT = $66db
-lvlArtT = $66dd
-lvlAnT = $66de
-bltIxT = $66df
-bgAIxT = $66e0
-lvlMeT = $66e1
-hzMskT = $66e2
-stmpT = $66e9
-zoneT = $6744
+mapT = $6600
+rowMulT = $6700
+bfsDCT = $6720
+lvlDimT = $6724
+cyStpT = $6728
+orbXCT = $672c
+orbYCT = $673d
+orbX0T = $674e
+orbY0T = $6758
+angLeashT = $6762
+angPerT = $676b
+lvlCorT = $676c
+hlFillT = $676d
+sockWallT = $6774
+wallDLoT = $6777
+wallDHiT = $677b
+wallCLoT = $677f
+wallCHiT = $6783
+orbTallT = $6787
+orbArtT = $6791
+orbColT2 = $679b
+orbIdolT = $67a5
+orbHid0T = $67af
+lvlNxtT = $67b9
+nOrbT = $67bd
+nHoleT = $67be
+nExitT = $67bf
+nOrbM1T = $67c0
+nSockT = $67c1
+nAllM1T = $67c2
+nAllT = $67c3
+nPedT = $67c4
+lvlStartT = $67c5
+lvlLxT = $67cb
+sockStgT = $67cc
+svNT = $67cf
+stNT = $67d0
+stWT = $67d1
+stWXT = $67d3
+stWYT = $67d5
+stWAXT = $67d7
+stWAYT = $67d9
+stFstT = $67db
+lvlArtT = $67dd
+lvlAnT = $67de
+bltIxT = $67df
+bgAIxT = $67e0
+lvlMeT = $67e1
+hzMskT = $67e2
+stmpT = $67e9
+zoneT = $6844
 
 charset = $c000        ; where the VIC reads them: under the I/O hole
 charsetB = $c800
@@ -82,7 +82,7 @@ baseHi  = $22
 paF     = $1a                  ; low byte of the 16-bit player angle; pa is the high
                                  ; $8060-$8073 are free: they held the sprite GRID walk and its
                                  ; debug capture, both gone with the six-sprite angel
-oqa     = $569f                  ; 9-bit angle being folded onto the quarter circle
+oqa     = $36f4                  ; 9-bit angle being folded onto the quarter circle
 dtv     = $57
 dtm     = $baff                  ; elapsed ticks scaled for movement, and for turning
 dtt     = $d6
@@ -309,8 +309,8 @@ pvTH    = $51                 ;   24-bit product it feeds
 pvPH    = $dc
 pvPB    = $909e
 pvSgn   = $db                 ; sign of the term, carried around the unsigned multiply
-pvPhi   = $36f4                 ; this frame's step in polar form (pivPrep -> pivOne): its direction,
-pvR2    = $36f5                 ;   a byte angle, and twice its length in 1/256 cells
+pvPhi   = $1bfe                 ; this frame's step in polar form (pivPrep -> pivOne): its direction,
+pvR2    = $1bff                 ;   a byte angle, and twice its length in 1/256 cells
 pvI2    = $94ff                 ; the hint index, saved across mul8 (which needs X)
 pvMode  = $b5ff                 ; 0 = predict in full, 1 = turned in place (the translation
                                 ;   term is identically zero), 2 = nothing moved at all.
@@ -318,9 +318,9 @@ pvMode  = $b5ff                 ; 0 = predict in full, 1 = turned in place (the 
                                 ; and (since removed) palette-key blocks below, separate build
                                 ; flags -- a PIVOT variable landing in that range collides
                                 ; only in the diagnostic builds, i.e. silently.
-colW    = $36f1                 ; the three ink colours, one register each: init loads
-colB    = $36f2                 ;   $d021/$d022/$d023 from these. (The 1/2/3 and Q/W keys that
-colS    = $36f3                 ;   cycled them were a development tool, removed 2026-10-10.)
+colW    = $1bfb                 ; the three ink colours, one register each: init loads
+colB    = $1bfc                 ;   $d021/$d022/$d023 from these. (The 1/2/3 and Q/W keys that
+colS    = $1bfd                 ;   cycled them were a development tool, removed 2026-10-10.)
 ; ---- orb scratch ----
 ; The absolute half was at $cbxx, which the bank-3 move turned into graphics-only space. It is
 ; now the LAST FREE PAGE of the array hole ($8500-$85ef) -- one page, every relative offset
@@ -402,11 +402,11 @@ dvD     = $55                  ; udiv: the divisor
 dmS     = $4d                  ; dieAim/dieFade: signs and the octant swap
 dmT     = $c2                  ; scratch
 ; dmU: named by nothing in this build, so given no RAM (compact.mjs)
-plLX    = $569d                  ; the last cell you stood on that was not a hole (fallChk; idolStay)
-plLY    = $569e
+plLX    = $36f2                  ; the last cell you stood on that was not a hole (fallChk; idolStay)
+plLY    = $36f3
 lkArm   = $f1                  ; lvKey: 4 while 'L' is up, 1 once it came down with no digit, 0 spent (LVSKIP)
 dieArr  = $f0                  ; this death's turn and glide, in 60ths: one of DIE_ARRS
-dieQ    = $569c                  ; ...and which (0 front, 1 side, 2 back), times 24: dsPlan's row
+dieQ    = $36f1                  ; ...and which (0 front, 1 side, 2 back), times 24: dsPlan's row
 ; dieCy: named by nothing in this build, so given no RAM (compact.mjs)                  ; ($8060-$8073 came free with the six-sprite angel; $8066-$8068 went to
                                  ;   lkArm, markC and mvBmp, 2026-11-13, which had been sitting on oqa/dvQ0/dvQ1)
 dieOff  = $e8                  ; the angel's column offset from centre, from the projection
@@ -473,7 +473,7 @@ ooCY    = $929d                  ; buffered $d01c. STALE: the held object was a 
 ; costs nothing in file bytes (the assembler pads holes either way) and buys 1,024 bytes of
 ; bank 3, which is the scarce resource: it is what lets a FOURTH level be resident, and it
 ; finally makes bank 3 graphics-only, which the build has been nagging about.
-runPFT  = $6300                 ; per run id, ONE byte: the wall's plane (bits 0-4), the axis it is
+runPFT  = $6367                 ; per run id, ONE byte: the wall's plane (bits 0-4), the axis it is
                                  ;   across (bit 6, 1 = y: an N/S face) and which side is visible
                                  ;   (bit 7: 1 = E/S). Derived by mkRuns at boot and after every
                                  ;   level change. It was TWO tables, runPlaneT and runFaceT, a byte
@@ -484,7 +484,7 @@ obKI    = $5c
 obKeyT  = $5feb                 ;   (NORB bytes, at most 8: the sprite budget bounds the cast)
 obLT    = $5ff5                 ; obOrder: the survivors, nearest first (NORB bytes), placed by compaction
 obLN    = $5fff                 ;   ...and how many
-arcMap  = $7500                  ; the fall's arc map (CELLCODES bytes, built by arcBld): placed by compaction
+arcMap  = $6200                  ; the fall's arc map (CELLCODES bytes, built by arcBld): placed by compaction
 bfsQ    = $6000                  ; the angel fill's queue: one byte per open cell, so up to 254.
                                  ;   Pure scratch, nothing swaps it. Exiled to bank 3 when level
                                  ;   3's 196 open cells outgrew its old spot (2026-09-18) and no
@@ -609,8 +609,8 @@ oixS    = $94ed
 oiyS    = $94ee
 ocl2    = $66                 ; the bounding box in COLUMNS, not cells
 ocmax   = $65
-obCL    = $97f0                 ; per sprite slot: the orb's cell range, for oSDeseam
-obCR    = $97f8
+obCL    = $61f0                 ; per sprite slot: the orb's cell range, for oSDeseam
+obCR    = $61f8
 obIX    = $b7f3
 obV     = $b8f3                 ; size variant per slot, so orbSeam can find the sprite's
 obOcc   = $b9f3                 ; per HOLE-LIKE slot: bit 7 = stamp it, else the fill colour
@@ -689,8 +689,8 @@ bndT    = $3691                 ; columns where a face or saturation state begin
                                 ;   what it needs to stop growing into the code headroom.
                                 ;   64 entries from $9180 end at $91bf: no page crossed, so
                                 ;   the indexed reads cost exactly what they did.
-remLoT  = $61f0                 ; per marched column: castRay's raw hit distance, 8.8 cells.
-remHiT  = $55fb                 ;   Parked so u can be derived later, only where it is needed.
+remLoT  = $62c7                 ; per marched column: castRay's raw hit distance, 8.8 cells.
+remHiT  = $55f2                 ;   Parked so u can be derived later, only where it is needed.
 
         * = $0801
                                 ; (no BASIC header: the boot loader jumps to entry, and compaction
@@ -4609,8 +4609,8 @@ musRel: ldx lvlMeT
 mrSt:   sta $ffff               ; SELF-MODIFIED: the level's release-mask operand
         rts
 musRLT: !byte 0,0,79,70,114,92,91,226,0,0,0    ; by level id: the release mask's address in its block (musBuild fills these)
-musRHT: !byte 0,0,107,107,112,107,108,107,0,0,0
-musAtT: !byte 0,0,104,104,110,104,105,104,0,0,0    ; by level id: its block's page, 0 = no block
+musRHT: !byte 0,0,108,108,113,108,109,108,0,0,0
+musAtT: !byte 0,0,105,105,111,105,106,105,0,0,0    ; by level id: its block's page, 0 = no block
 musOn:  !byte 0                 ; DATA, not an equate: it must start at 0, and a restart keeps it
 ; ---- dsGo: the death begins (dieGo) -- the song drops out; two voices a semitone apart converge ----
 dsGo:   lda #$00
@@ -8142,7 +8142,7 @@ anNo:   clc
 ; orbXCT/orbYCT switch to the new cell: culling, zones and the facing rule (occBy) then answer for the
 ; cell it is NEARER, and its projection offset (slOn) runs -0.5..0 from there instead of 0..+0.5.
 angSlDT: !byte 0,0,0,0,0,0,0,0,0,0   ; 0 = not lunging, else 1..4 = +x,-x,+y,-y; bit 7 once switched
-angSlFT = $75d7             ; how far, in 256ths of the cell. RAM in a build with sentries
+angSlFT = $1bf1             ; how far, in 256ths of the cell. RAM in a build with sentries
                                 ;   (2026-10-14, the arena one byte short): read only while angSlDT is
                                 ;   set, and every write of angSlDT (stSet, svStep, svRole) writes it too
 slFT:   !byte $0a,$14,$1f,$29,$33,$3d,$48,$52,$5c,$66,$71,$7b,$85,$8f,$9a,$a4,$ae,$b8,$c3,$cd,$d7,$e1,$ec,$f6   ; 60ths into the lunge -> 256ths of the way
@@ -8467,10 +8467,10 @@ svBdT = $fdfa
 
 svDLo:  !byte 0                 ; svTouch's scratch, and the projection's (svStep runs after it)
 svCnt:  !byte 0                 ; sprites the sentries took in the projection pass under way
-svSlT   = $75c7                 ; ...their slots (eight: every sentry shares the list). RAM: read only below svCnt
+svSlT   = $1be1                 ; ...their slots (eight: every sentry shares the list). RAM: read only below svCnt
 svBsT:  !byte 0,0,0,0,0,0,0,0   ; ...and their plain-ball pointers
 svLCnt: !byte 0                 ; the same, as of the last osFlush: what is ON SCREEN, and the
-svLSlT  = $75cf                 ;   only list svTick may touch -- see osFlush. RAM: read only below svLCnt
+svLSlT  = $1be9                 ;   only list svTick may touch -- see osFlush. RAM: read only below svLCnt
 svLBsT: !byte 0,0,0,0,0,0,0,0
 bgPK:   !byte 0                 ; the big angel's next part, and parts left to try
 bgPN:   !byte 0
@@ -11275,22 +11275,22 @@ anCur:  !byte $30                ; IAN0: level 1, the boot level, has the ordina
 ; interrupts masked, because a jmp whose two address bytes disagree for one instruction is a crash.
 ; They start out pointing wherever level 1, the boot level, needs: its module rides in IMG with its tables.
 lxVec:
-lxTick: jmp $67f7
-lxStep: jmp $67fa
-lxInit: jmp $67fd
-lxSock: jmp $6800
-lxWr:   jmp $6803
-lxLook: jmp $6806
-lxSfx:  jmp $6809
-lxBgY:  jmp $680c
-lxBgPt: jmp $680f
-lxBgFar:jmp $6812
-lxBgOcc:jmp $6815
-lxDot:  jmp $6818
-lxBgAim:jmp $681b
-lxBur:  jmp $681e
-lxHaz:  jmp $6821
-lxBye:  jmp $6824
+lxTick: jmp $68f7
+lxStep: jmp $68fa
+lxInit: jmp $68fd
+lxSock: jmp $6900
+lxWr:   jmp $6903
+lxLook: jmp $6906
+lxSfx:  jmp $6909
+lxBgY:  jmp $690c
+lxBgPt: jmp $690f
+lxBgFar:jmp $6912
+lxBgOcc:jmp $6915
+lxDot:  jmp $6918
+lxBgAim:jmp $691b
+lxBur:  jmp $691e
+lxHaz:  jmp $6921
+lxBye:  jmp $6924
 lxNone: rts
 lxOff:  jsr lxBye               ; the departing level undoes what it did to the SHARED art (the
                                 ;   charset, the orb ladder) while its code is still here to do it
@@ -11315,9 +11315,9 @@ lxOn:   lda lvlLxT
         ldy #45
 lxOnL:  tya
         clc
-        adc #<$67f7
+        adc #<$68f7
         sta lxVec+1,y
-        lda #>$67f7
+        lda #>$68f7
         adc #$00
         sta lxVec+2,y
         dey
@@ -12404,17 +12404,18 @@ obOrder:ldx nOrbT
         lda #$00
         sta obLN
 obKLp:  dex
-        lda #$ff                ; $ff = never: hidden, or not an angel while dying
-        ldy orbHidT,x
-        bne obKSt
-        ldy cnOkT,x             ; CULLED by entGate (zone or cone): orbOne would only reject it, so it
-        beq obKSt               ;   never enters the sort (A is still $ff) -- a pick scans every entity,
+        lda orbHidT,x           ; hidden: never in the list
+        bne obKNx               ; (an entity left out needs no key: obKeyT is read only for entities
+                                ;   IN the list, by the insertion below. Until 2026-12-11 every one
+                                ;   left out stored $ff there and tested for it: ~100 cy/frame on level 9)
+        lda cnOkT,x             ; CULLED by entGate (zone or cone): orbOne would only reject it, so it
+        beq obKNx               ;   never enters the sort -- a pick scans every entity,
                                 ;   and level 9's room 1 has 14, most out of sight (2026-10-14). orbNo's
                                 ;   one job, NOT SEEN, entGate now does as it culls -- see ogENo.
         ldy dieSt               ; dying: the ANGEL keeps its sprite and nothing else does.
         beq obKLiv              ;   Done here rather than by clearing omEn, because orbMove
         ldy orbTallT,x          ;   refills omEn later in the same frame -- which is exactly how
-        beq obKSt               ;   the carried-orb slot came back the last time this was tried.
+        beq obKNx               ;   the carried-orb slot came back the last time this was tried.
 obKLiv:
         lda orbXCT,x
         sec
@@ -12432,10 +12433,8 @@ obKx:
         adc #$01
 obKy:
         clc
-        adc obKT                ; |dx| + |dy| in cells: at most 30, so never $ff
-obKSt:  sta obKeyT,x
-        cmp #$ff
-        beq obKNx               ; never: not in the list
+        adc obKT                ; |dx| + |dy| in cells
+        sta obKeyT,x
         sta obKT                ; ---- insert entity X, key A, after every key <= it ----
         stx obKI
         ldy obLN
@@ -12475,7 +12474,7 @@ rayOffT: !byte 233,233,233,233,233,234,234,234,234,235,235,235,235,236,236,236,2
         ; Indexed by ORB VARIANT, because a seated orb steps exactly as a standing one and
         ; Out here in the tails of two pages the ray tables do
         ; not fill: the ORB_SMALL region they were in has no room for 44-entry tables.
-        * = $5010
+        * = $5007
 
 ; ---- fwBlk and fNT live up here, away from the fall's other tables ----
 ; They were at the foot of the $6c00 block with fKT/fLoT/fHiT, and level 7's tables push that run
@@ -12574,7 +12573,7 @@ ddxHiTQ: !byte 1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1
         !byte 1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1
         !byte 1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1
         !byte 1,1,1,1,1,1,1,1
-        * = $5055
+        * = $504c
 ; ---- the angel-path fill's own state ----
 ; UNCONDITIONAL, and deliberately outside the block below: this is engine state and has nothing to
 ; do with the level. (Tucked into a gated block once, it compiled on the default build and broke

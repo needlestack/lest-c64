@@ -26756,17 +26756,18 @@ obOrder:ldx nOrbT
         lda #$00
         sta obLN
 obKLp:  dex
-        lda #$ff                ; $ff = never: hidden, or not an angel while dying
-        ldy orbHidT,x
-        bne obKSt
-        ldy cnOkT,x             ; CULLED by entGate (zone or cone): orbOne would only reject it, so it
-        beq obKSt               ;   never enters the sort (A is still $ff) -- a pick scans every entity,
+        lda orbHidT,x           ; hidden: never in the list
+        bne obKNx               ; (an entity left out needs no key: obKeyT is read only for entities
+                                ;   IN the list, by the insertion below. Until 2026-12-11 every one
+                                ;   left out stored $ff there and tested for it: ~100 cy/frame on level 9)
+        lda cnOkT,x             ; CULLED by entGate (zone or cone): orbOne would only reject it, so it
+        beq obKNx               ;   never enters the sort -- a pick scans every entity,
                                 ;   and level 9's room 1 has 14, most out of sight (2026-10-14). orbNo's
                                 ;   one job, NOT SEEN, entGate now does as it culls -- see ogENo.
 ${DIE ? `        ldy dieSt               ; dying: the ANGEL keeps its sprite and nothing else does.
         beq obKLiv              ;   Done here rather than by clearing omEn, because orbMove
         ldy orbTallT,x          ;   refills omEn later in the same frame -- which is exactly how
-        beq obKSt               ;   the carried-orb slot came back the last time this was tried.
+        beq obKNx               ;   the carried-orb slot came back the last time this was tried.
 obKLiv:
 ` : ''}        lda orbXCT,x
         sec
@@ -26778,10 +26779,8 @@ ${absA('obKx')}
         sbc py+1
 ${absA('obKy')}
         clc
-        adc obKT                ; |dx| + |dy| in cells: at most 30, so never $ff
-obKSt:  sta obKeyT,x
-        cmp #$ff
-        beq obKNx               ; never: not in the list
+        adc obKT                ; |dx| + |dy| in cells
+        sta obKeyT,x
         sta obKT                ; ---- insert entity X, key A, after every key <= it ----
         stx obKI
         ldy obLN
