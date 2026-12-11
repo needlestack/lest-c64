@@ -23460,10 +23460,9 @@ hrpHit: tya
 ${LD('zoneT', ZN_BUILD.zoneT.join(','), ': !byte ')}   ; ZONES: every cell's zone, two to a byte
 ${LD('hzMskT', pad(ZN_BUILD.hmask, NHOLE).join(','), ': !byte ')}   ; ZONES: each hole-like's zones (its disc)
 zBitT:  !byte 1,2,4,8,16,32,64,128   ; ZONES: zone -> its bit in a mask
-ogPcV:  !byte 0                 ; GATEFAST: pcell/znP/stmpM are valid for the live level (objInit clears)
+ogPcV:  !byte 0                 ; GATEFAST: pcell/ogZ1-2/stmpM are valid for the live level (objInit clears)
 ${LD('stmpT', STMP_LIST.join(','), ': !byte ')}   ; STMP: [count, (cell, hole-like mask)...]
 stmpM:  !byte 0                 ; STMP: this frame's hole-likes that CAN be partly hidden from here${process.env.OSCNT ? '\nosCntV: !byte 0,0\nosCntS: !byte 0,0\nosCntP: !byte 0,0\nosCntD: !byte 0,0\nosCntE: !byte 0,0\nosCntB: !byte 0,0\nosCntR: !byte 0,0' : ''}
-znP:    !byte 0                 ; ZONES: mapT[player cell] -- the zones visible from it, this frame
         ; Which seats hold an orb: bit 7 set, low nibble the orb's colour. RUNTIME state, not a
         ; manifest table -- hlSCl clears NHOLE of them on every restart. (Placed beside the old
         ; holeSeeT, NHOLE-sized too, in the hand layout.)
@@ -27790,7 +27789,7 @@ ${[...Array(IDOL_N)].map((_, i) => `        sta pcP+${i}`).join('\n')}
 ` : ''}        lda py+1                ; ZONES: the player's cell, and the zones visible from anywhere in it --
 ${MULW}
 ${ADDX('px+1')}
-        ldx ogPcV               ; GATEFAST: the same cell as when znP and stmpM were worked out? Then
+        ldx ogPcV               ; GATEFAST: the same cell as when the mask and stmpM were worked out? Then
         beq ogPcN               ;   they still hold -- the cell changes about every ten frames walking,
         cmp pcell               ;   and the stamp-list scan alone was up to ~460 cycles on the hub.
         beq ogPcS               ;   objInit clears ogPcV on every level change and restart.
@@ -27799,7 +27798,8 @@ ogPcN:  ldx #$01
         sta pcell               ;   one mapT read a frame, for every entity's test below
         tax
         lda mapT,x
-        sta znP
+        sta ogZ1+1              ; ZONES' mask, patched into the loop's two "and #" (2026-12-11: it
+        sta ogZ2+1              ;   was znP, read by every entity every frame)
         lda #$00                ; STMP: which pedestals/sockets could a wall partly hide from this cell?
         sta stmpM               ;   (a short sorted list; most cells are not in it)
         ldx stmpT
@@ -27816,18 +27816,20 @@ ogStL:  lda stmpT,y
         beq ogStD
 ogStH:  lda stmpT+1,y
         sta stmpM
-ogStD:
+ogStD:  lda nOrbT               ; the level's entity counts, patched into the loop with the mask: they
+        sta ogNO+1              ;   change only with the level, and objInit clears ogPcV on every
+        sta ogNH+1              ;   level change and restart, so this runs before the loop sees a new
+        clc                     ;   level (2026-12-11: nOrbT was read every entity, and the end,
+        adc nHoleT              ;   nOrbT + nHoleT, summed into cnEnd every frame)
+        sta ogNE+1
 ogPcS:\nogNoH:
-        clc
-        lda nOrbT
-        adc nHoleT
-        sta cnEnd
         lda #$00
         sta cnAny
         tax                     ; GATEFAST: X IS the entity index for the whole loop -- the hole-like
                                 ;   test below works in Y, so nothing ever has to reload it (until
                                 ;   2026-12-11 it went through X and every iteration kept a copy in cnI)
-ogEnL:  cpx nOrbT
+ogEnL:
+ogNO:   cpx #$00                ; PATCHED: nOrbT (ogStD)
         bcs ogEHol
 
         lda orbHidT,x
@@ -27848,15 +27850,16 @@ ogEnL:  cpx nOrbT
 ogZe:   and #$07
         tay
         lda zBitT,y
-        and znP
-        beq ogENo               ; no part of its zone is visible from anywhere in this cell
-        bne ogETst              ; always
+ogZ1:   and #$00                ; PATCHED: mapT[player cell] (ogPcN)
+        bne ogETst              ; some part of its zone is visible from somewhere in this cell. (The
+        jmp ogENo               ;   test the other way round was a beq out of reach -- promoted to
+                                ;   bne + jmp -- and a bne always: two taken branches to pass.)
 ogEHol: txa                     ; GATEFAST: A must BE the entity index here -- the old loop head left it
         sec                     ; ---- a hole-like: its fixed zone mask (its whole disc) ----
-        sbc nOrbT
+ogNH:   sbc #$00                ; PATCHED: nOrbT (ogStD)
         tay                     ; the hole-like's own index, in Y: X stays the entity's
         lda hzMskT,y
-        and znP
+ogZ2:   and #$00                ; PATCHED: mapT[player cell] (ogPcN)
         beq ogENo
         lda hlSeat,y            ; a CONSUMED socket is not in the world any more (holeOne skips it too);
         bmi ogENo               ;   left in, it still set cnAny and kept the per-frame entity work alive.
@@ -27964,7 +27967,7 @@ ogENo:  lda #$00                ; (X is the entity on every path here)
         sta orbSeenT,x          ; ...and NOT SEEN: obOrder leaves a culled entity out of the sort, so
                                 ;   orbNo never runs for it -- and a stale 1 freezes an angel for ever
 ogENx:  inx
-        cpx cnEnd
+ogNE:   cpx #$00                ; PATCHED: nOrbT + nHoleT (ogStD)
         bcc ogEnL
         lda cnAny
         ora carry               ; ...and the two things that want a slot without being in the world
