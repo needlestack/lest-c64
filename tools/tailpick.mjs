@@ -15,7 +15,7 @@ for (let l = 1; l <= 10; l++) {
   for (const r of rs) {
     const cell = `${parseInt(r.px, 16) >> 8},${parseInt(r.py, 16) >> 8}`;
     if (cells.has(cell)) continue; cells.add(cell);
-    const pa = (r.ang[r.ft.indexOf(r.max)] - 15 + 256) & 255;
+    const pa = (r.ang[r.ft.indexOf(r.max)] - 45 + 256) & 255;   // 15 frames of 3
     console.log(`level=${l} mode=spinf bench=100 angfreeze=1 px=${r.px} py=${r.py} pa=${pa.toString(16).padStart(2, '0')}` +
       `${l === 9 ? ' svfreeze=1 noshock=1' : ''}\t${r.max}`);
     if (++n >= +NN) break;

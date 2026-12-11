@@ -47,8 +47,12 @@ console.log((await cmd(`prof flat ${TOP}`)).replace(/\(C:\$[0-9a-f]{4}\) $/, '')
 // COUNT=a,b,c: how many times each routine was entered in the frame (marchCol = rays cast,
 // pivOne = boundary hints predicted, pivPush = spans pushed, ...)
 for (const n of (process.env.COUNT ?? '').split(',').filter(Boolean)) {
-  const d = await cmd(`prof disass ${n}`);
+  const d = await cmd(`prof disass .${n}`);
   console.log(`${n.padEnd(10)} entered ${/Entered\s+([\d,]+)/.exec(d)?.[1] ?? '0'} times`);
 }
+// DIS=a,b: VICE's per-instruction listing of those routines over the frame (cycles and times each
+// instruction ran), for which branch went which way
+for (const n of (process.env.DIS ?? '').split(',').filter(Boolean))
+  console.log(`==== .${n}\n${(await cmd(`prof disass .${n}`)).replace(/\(C:\$[0-9a-f]{4}\) $/, '')}`);
 m.close();
 process.exit(0);
