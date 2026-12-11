@@ -21369,9 +21369,23 @@ svAdv:  lda svTT,x
         jsr slFwd               ; now it is NEARER the new cell (keeps X)
 svDty:
 svSNx:  ldx amIdx
-        jsr svTouch
+        lda orbXCT,x            ; ---- svTouch's NOT NEAR test, here in the loop (2026-12-11) ----
+        sec                     ; The ball is always inside the cell it is counted in (the halfway
+        sbc px+1                ;   switch sees to that) and a touch needs the player within SVHITR
+        clc                     ;   (< 1 cell) of it on each axis -- so a player whose cell is more
+        adc #$01                ;   than one away on either axis cannot be touching it. dx+1 in 0..2
+        cmp #$03                ;   is near; anything else, including a wrapped negative, is not.
+        bcs svSHx               ; Most sentries stop here, and X is still theirs: no jsr, no rts, and
+        lda orbYCT,x            ;   no reload of X (svTouch was all of it until 2026-12-11: ~120 cy
+        sec                     ;   a frame on level 9).
+        sbc py+1
+        clc
+        adc #$01
+        cmp #$03
+        bcs svSHx
+        jsr svTouch             ; near: the exact test, which takes X for its own
 svSHd:  ldx amIdx
-        dex
+svSHx:  dex
         bpl svSLp
         jmp svChg               ; every sentry tested: charge, or drain
 svLand: sbc #${hx(SVSLIDE)}            ; carry set by the cmp: what this frame overran by
@@ -21405,21 +21419,9 @@ svP1:   tya
 ; (the user, 2026-10-13): |dx| < R and |dy| < R, which is a box, and |dx| + |dy| < 1.41 R, which
 ; cuts its corners -- within a few percent of a circle, without a square table. R = ${SVHITR} cells
 ; (SVHITR): the ball's half width plus an angel-wide player.
-svTouch:lda orbXCT,x            ; ---- NOT NEAR, NO MATH (the user, 2026-10-14) ----
-        sec                     ; The ball is always inside the cell it is counted in (the halfway
-        sbc px+1                ;   switch sees to that) and a touch needs the player within SVHITR
-        clc                     ;   (< 1 cell) of it on each axis -- so a player whose cell is more
-        adc #$01                ;   than one away on either axis cannot be touching it. dx+1 in 0..2
-        cmp #$03                ;   is near; anything else, including a wrapped negative, is not.
-        bcs stcFar
-        lda orbYCT,x
-        sec
-        sbc py+1
-        clc
-        adc #$01
-        cmp #$03
-        bcs stcFar
-        lda #$80
+; NOT NEAR, NO MATH (the user, 2026-10-14): svStep's loop has already found the player's cell within
+; one of the sentry's on both axes (svSNx) -- only then is this called.
+svTouch:lda #$80
         sta svFX
         sta svFY                ; low bytes: the centre of its cell
         lda orbXCT,x
