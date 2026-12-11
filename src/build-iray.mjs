@@ -21340,7 +21340,7 @@ svStGo:` : ''} lda #$00
 svGo:   dex
 svSLp:  stx amIdx
         lda orbHidT,x
-        bne svSHd               ; a slot this stage leaves empty: no glide, and no hit
+        bne svSHx               ; a slot this stage leaves empty: no glide, and no hit
         lda angSlDT,x
         bne svMove
         ldy svPosT,x            ; ---- standing: set off on the next leg of its path ----
@@ -21348,15 +21348,16 @@ svSLp:  stx amIdx
         sta angSlDT,x
         lda svCarT,x            ; the 60ths the last cell overran by, so the glide does not hitch
         sta svTT,x
+        tay
         lda #$00
         sta svCarT,x
-        beq svAdv               ; always
+        tya
+        jmp svAdv               ; A = svTT,x, as the glide below leaves it
 svMove: lda svTT,x
         clc
         adc dtv
-        sta svTT,x
-svAdv:  lda svTT,x
-        cmp #${hx(SVSLIDE)}
+        sta svTT,x              ; (and A keeps it: no reload, 2026-12-11)
+svAdv:  cmp #${hx(SVSLIDE)}
         bcs svLand
         tay
         lda svFT,y
@@ -21366,10 +21367,9 @@ svAdv:  lda svTT,x
         bmi svDty               ; switched already
         ora #$80
         sta angSlDT,x
-        jsr slFwd               ; now it is NEARER the new cell (keeps X)
-svDty:
-svSNx:  ldx amIdx
-        lda orbXCT,x            ; ---- svTouch's NOT NEAR test, here in the loop (2026-12-11) ----
+        jsr slFwd               ; now it is NEARER the new cell (keeps X: asserted on slFwd's text)
+svDty:                          ; X is the sentry on every path in, so no ldx amIdx (2026-12-11)
+svSNx:  lda orbXCT,x            ; ---- svTouch's NOT NEAR test, here in the loop (2026-12-11) ----
         sec                     ; The ball is always inside the cell it is counted in (the halfway
         sbc px+1                ;   switch sees to that) and a touch needs the player within SVHITR
         clc                     ;   (< 1 cell) of it on each axis -- so a player whose cell is more
@@ -21396,7 +21396,6 @@ svL1:   sta svCarT,x
         lda angSlDT,x
         bmi svL2
         jsr slFwd               ; a slide that never reached halfway (one long frame): finish it
-        ldx amIdx
 svL2:   lda #$00
         sta angSlDT,x
         sta angSlFT,x
@@ -29847,6 +29846,11 @@ writeFileSync('./build/iray.bufsizes.json', JSON.stringify(Object.fromEntries(
 const LX_SRC = {};          // feature -> its marked text
 asm = asm.replace(/^;@@LX-BEGIN (\w+)\n([\s\S]*?)^;@@LX-END\n/gm, (_, nm, body) => {
   LX_SRC[nm] = (LX_SRC[nm] ?? '') + body; return `; (level code '${nm}' cut here: see LX_SRC)\n`; });
+// svStep calls slFwd and goes on with X, the sentry, never reloading it (2026-12-11): slFwd must not
+// write X. Checked on its emitted text, so a change to slFwd that does fails the build here.
+if (HAS_SILVER) { const m = /^slFwd:([\s\S]*?)^\s+rts\b/m.exec(asm);
+  if (!m || /^\s*(?:\w+:)?\s*(ldx|tax|inx|dex|tsx|lax)\b/im.test(m[1].replace(/;.*$/gm, '')))
+    throw new Error('slFwd writes X (or was not found): svStep keeps the sentry in X across it -- see svDty'); }
 // the zero page level code OWNS (its own equates): compaction must not promote engine buffers onto it
 writeFileSync('./build/iray.zpres.json', JSON.stringify([...new Set([...Object.values(LX_SRC).flatMap(t =>
   [...t.matchAll(/^[a-zA-Z][a-zA-Z0-9_]*\s*=\s*\$([0-9a-fA-F]{1,2})\b/gm)].map(m => parseInt(m[1], 16))),
