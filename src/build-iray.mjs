@@ -12936,6 +12936,8 @@ rfCbB:  lda #<cwB
         ldy #<cbB
 rfCbS:  sta rfCw1+1
         sta rfCw2+1
+        sta rfCw3+1
+        sta rfCw4+1
         sty rfCb1+1
         sty rfCb2+1
 ${SEAMS ? '        sty rfCb3+1\n' : ''}
@@ -13039,20 +13041,22 @@ pmFhi:  lda rsT,y               ; h0 >= h3: X = max, Y = min
 pmCl:   sta rbv
         ldx colc                ; the cell column again: every path to here used X
         cmp rsv
-        bcc rfRs                ; rb < rs: the runs are already disjoint
-        sta rsv                 ; a tall column can put rs below rb: rs = rb keeps them disjoint
-rfRs:   ; ---- ceiling run: rows 0 .. rb-1 (A = rbv) ----
+        bcs rfClp               ; rb >= rs: clamp, below -- 21% of columns on level 1's spin
+        ; ---- ceiling run: rows 0 .. rb-1 (A = rbv) ----
+        ; Two copies of the run-cache test, one per side of the clamp, so that a ceiling with no
+        ; chain to run goes straight on: here rb < rs, so to the edge band with A = rb already
+        ; (rfEdgeD), skipping rfEdge's reload and compare. Only the chain's return needs those.
 rfCw1:  cmp cwA,x               ; operand patched above
-        beq rfEdge              ; same length as this buffer already holds: leave it alone
+        beq rfEdgeD             ; same length as this buffer already holds: leave it alone
 ${EDGCHK ? '        ldy cwA,x               ; EDGCHK: the old run length, before it is lost\n        sty chOld\n' : ''}rfCw2:  sta cwA,x
         ; SHRANK -- and a shorter ceiling needs no writes at all. Rows 0..rb-1 are already
         ; blank, being a prefix of what this buffer holds, and the rows the ceiling gave up
         ; (rb..rb_old-1) are overwritten THIS frame by the edge loop, which runs rb..rs-1, or
-        ; by the solid chain under it. rfRs clamps rs >= rb, so between them those two always
+        ; by the solid chain under it. The clamp keeps rs >= rb, so between them those two always
         ; cover the gap -- which is what makes this safe rather than merely usually right.
-${PARTIAL ? '        bcc rfEdge\n' : ''}        cmp #$00
-        beq rfEdge
-${RAYCNT ? '        inc chnN\n' : ''}${EDGCHK ? `        clc                     ; rows this chain WRITES: the whole ceiling, 0..rb-1
+        ; With PARTIAL the grown ceiling is > the old one >= 0, so it is never 0 here: the zero
+        ; test (an empty ceiling has no chain to run) is only reachable without it.
+${PARTIAL ? '        bcc rfEdgeD\n' : '        cmp #$00\n        beq rfEdgeD\n'}rfCh:${RAYCNT ? '   inc chnN\n' : ''}${EDGCHK ? `        clc                     ; rows this chain WRITES: the whole ceiling, 0..rb-1
         adc chwN
         sta chwN
         lda rbv
@@ -13071,17 +13075,25 @@ ${RAYCNT ? '        inc chnN\n' : ''}${EDGCHK ? `        clc                    
         ldx colc
         lda #${hx(BLANK)}       ; A must be loaded last: the chain stores it as-is
 bkJmp:  jmp bkA12               ; -> descending chain -> jmp rfEdge
+        ; The other side of the clamp: rs = rb, so there is no edge band and a ceiling with no
+        ; chain to run goes straight to the solid run (rfSoJ). Its own copy of the cache test.
+rfClp:  sta rsv                 ; a tall column can put rs below rb: rs = rb keeps them disjoint
+rfCw3:  cmp cwA,x               ; operand patched above, with rfCw1's
+        beq rfSoJ
+${EDGCHK ? '        ldy cwA,x               ; EDGCHK: the old run length, before it is lost\n        sty chOld\n' : ''}rfCw4:  sta cwA,x
+${PARTIAL ? '        bcs rfCh                ; grew: the chain, which comes back to rfEdge; shrank: on\n' : '        cmp #$00\n        bne rfCh\n'}rfSoJ:  jmp rfSolid             ; nothing between the ceiling and the solid run
         ; ---- wall-top run: rows rb .. rs-1, one real cell each ----
         ; Test at the bottom, not the top: 23 of 40 columns have no edge row at all, and
         ; the old shape made every one of them load erow back out of memory to discover it.
+        ; Only the ceiling chain's return comes in here: the paths above know which way it goes.
 rfEdge: lda rbv
         cmp rsv
-        bcs rfSolid             ; nothing between the ceiling and the solid run
-${EDGCHK ? '        inc edcN                ; this column has a band\n' : ''}        sta erow
+        bcs rfSoJ
+rfEdgeD:${EDGCHK ? ' inc edcN                ; this column has a band\n       ' : ''} sta erow
 ${EDGECHAIN ? `        tay                     ; EDGECHAIN: row 0 keeps the generic chooser (see ecRow)
         beq rfEdgeL
-        ldx colc
-        lda cstepT,x            ; a step column: the generic chooser for all its rows
+        lda cstepT,x            ; a step column: the generic chooser for all its rows (X = colc: from
+                                ;   pmCl, and the ceiling chain is all sta abs,x)
         and #$03
         bne rfEdgeL
         lda col4T,x
