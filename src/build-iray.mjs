@@ -23438,7 +23438,6 @@ ${LD('zoneT', ZN_BUILD.zoneT.join(','), ': !byte ')}   ; ZONES: every cell's zon
 ${LD('hzMskT', pad(ZN_BUILD.hmask, NHOLE).join(','), ': !byte ')}   ; ZONES: each hole-like's zones (its disc)
 zBitT:  !byte 1,2,4,8,16,32,64,128   ; ZONES: zone -> its bit in a mask
 ogPcV:  !byte 0                 ; GATEFAST: pcell/znP/stmpM are valid for the live level (objInit clears)
-ogTol:  !byte 0                 ; GATEFAST: the inlined cone's tolerance for this distance
 ${LD('stmpT', STMP_LIST.join(','), ': !byte ')}   ; STMP: [count, (cell, hole-like mask)...]
 stmpM:  !byte 0                 ; STMP: this frame's hole-likes that CAN be partly hidden from here${process.env.OSCNT ? '\nosCntV: !byte 0,0\nosCntS: !byte 0,0\nosCntP: !byte 0,0\nosCntD: !byte 0,0\nosCntE: !byte 0,0\nosCntB: !byte 0,0\nosCntR: !byte 0,0' : ''}
 znP:    !byte 0                 ; ZONES: mapT[player cell] -- the zones visible from it, this frame
@@ -27857,9 +27856,11 @@ ${absA('ogYP')}
 ogCh:   cmp #$02                ; Chebyshev distance: adjacent or nearer is always in
         bcc ogPass
         tay
-        lda coneTolT,y          ; the tolerance for the TRUE distance, before any halving
-        sta ogTol
-        tya
+        lda coneTolT,y          ; the tolerance for the TRUE distance, before any halving --
+        sta ogTA+1              ;   PATCHED into the two immediates of the range test below
+        asl                     ;   (2026-12-11: they read it from ogTol, and parked the sum in cnB
+        sta ogTC+1              ;   to compare against 2 * tol: ~60 cy/frame on level 9). 2 * tol is
+        tya                     ;   8 bits, as the asl in the old test made it.
 ogHv:   cmp #$08                ; halve both deltas until the larger fits the 8x8 table
         bcc ogIx
         lsr cnB
@@ -27886,16 +27887,14 @@ ogQX:   bit oiy
 ogQY:   sec
         sbc pa
         clc
-        adc ogTol
-        sta cnB                 ; (bearing - heading + tol) & 255
-        lda ogTol
-        asl                     ; 2 * tol: inside the cone iff the value is below it
-        cmp cnB
+ogTA:   adc #$00                ; PATCHED: + tol -> (bearing - heading + tol) & 255
+ogTC:   cmp #$00                ; PATCHED: 2 * tol. Inside the cone iff the value is below it:
+                                ;   carry SET = outside
 ${process.env.GATECHK ? `        ; GATECHK=1 checks the CONE only. It said 0 disagreements in ~33,700 while the zone test for
         ; hole-likes was reading the wrong mask (A was no longer the entity index at ogEHol) -- the
         ; pixel compare caught that. Check the whole verdict, or compare screens, not just this.
-        beq gkOut               ; GATECHK: this verdict (1 = in) against the original cnTest's --
-        bcc gkOut               ;   taken from the compare FIRST: an lda would set Z itself
+        bcs gkOut               ; GATECHK: this verdict (1 = in) against the original cnTest's --
+                                ;   taken from the compare FIRST: an lda would set the flags itself
         lda #$01
         bne gkS0
 gkOut:  lda #$00
@@ -27921,8 +27920,7 @@ gkV:    !byte 0
 gkX:    !byte 0
 gkBad:  !byte 0,0
 gkN:    !byte 0,0
-` : `        beq ogENo
-        bcc ogENo
+` : `        bcs ogENo
 `}ogPass: lda #$ff
         sta cnOkT,x
         sta cnAny
