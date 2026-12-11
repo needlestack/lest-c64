@@ -27801,8 +27801,9 @@ ogPcS:\nogNoH:
         sta cnEnd
         lda #$00
         sta cnAny
-        sta cnI
-        tax                     ; GATEFAST: X IS the entity index for the whole loop
+        tax                     ; GATEFAST: X IS the entity index for the whole loop -- the hole-like
+                                ;   test below works in Y, so nothing ever has to reload it (until
+                                ;   2026-12-11 it went through X and every iteration kept a copy in cnI)
 ogEnL:  cpx nOrbT
         bcs ogEHol
 
@@ -27830,14 +27831,13 @@ ogZe:   and #$07
 ogEHol: txa                     ; GATEFAST: A must BE the entity index here -- the old loop head left it
         sec                     ; ---- a hole-like: its fixed zone mask (its whole disc) ----
         sbc nOrbT
-        tax
-        lda hzMskT,x
+        tay                     ; the hole-like's own index, in Y: X stays the entity's
+        lda hzMskT,y
         and znP
         beq ogENo
-        lda hlSeat,x            ; a CONSUMED socket is not in the world any more (holeOne skips it too);
+        lda hlSeat,y            ; a CONSUMED socket is not in the world any more (holeOne skips it too);
         bmi ogENo               ;   left in, it still set cnAny and kept the per-frame entity work alive.
                                 ;   AFTER the zone test, so only a disc that could be in view pays for it.
-        ldx cnI                 ; GATEFAST: back to the entity index for the cone
 ogETst:                         ; GATEFAST: cnTest INLINED, Y and A only -- X keeps the entity
         sec                     ; the cell delta, exactly as orbOne computes it (zero page now)
         lda orbXCT,x
@@ -27926,23 +27926,22 @@ gkN:    !byte 0,0
 `}ogPass: lda #$ff
         sta cnOkT,x
         sta cnAny
-${CULLCNT ? `        txa                     ; CULLCNT: how often THIS entity survived the gate, 16-bit.
-        asl                     ;   One number per object rather than one for the level: a rate of
-        tax                     ;   85% says nothing about WHICH object is never culled.
+${CULLCNT ? `        stx cnI                 ; CULLCNT: how often THIS entity survived the gate, 16-bit.
+        txa                     ;   One number per object rather than one for the level: a rate of
+        asl                     ;   85% says nothing about WHICH object is never culled.
+        tax
         inc culOkT,x
         bne ogEC1
         inc culOkT+1,x
-ogEC1:  ldx cnI                 ;   cnI is always X's twin in this loop -- and the ldx sets Z
+ogEC1:  ldx cnI                 ;   (cnI: CULLCNT's own copy of the entity index) -- and the ldx sets Z
         jmp ogENx               ;   from it, so the bne below would fall through for entity 0
 ` : `        bne ogENx               ; always: A is $ff
 `}
-ogENo:  ldx cnI
-        lda #$00
+ogENo:  lda #$00                ; (X is the entity on every path here)
         sta cnOkT,x
         sta orbSeenT,x          ; ...and NOT SEEN: obOrder leaves a culled entity out of the sort, so
                                 ;   orbNo never runs for it -- and a stale 1 freezes an angel for ever
 ogENx:  inx
-        stx cnI
         cpx cnEnd
         bcc ogEnL
         lda cnAny
