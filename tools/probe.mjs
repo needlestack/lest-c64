@@ -21,7 +21,8 @@ import { fileURLToPath } from 'url';   // a FILE path: .pathname is URL-encoded 
 import { execSync } from 'child_process';
 import { existsSync, readFileSync } from 'fs';
 import net from 'net';
-import { portHeld, launch, LAUNCH_FLAGS } from './vice.mjs';
+import { tmpdir } from 'os';
+import { portHeld, launch, LAUNCH_FLAGS, IS_WIN } from './vice.mjs';
 // It builds and reads the build's files (lest-c64.d64, build/iray.syms.json, src/build-iray.mjs) by name, so it
 // runs from the project root wherever it is started from. It takes no file paths of its own.
 process.chdir(fileURLToPath(new URL('..', import.meta.url)));
@@ -188,7 +189,7 @@ const PORT = 6600 + (process.pid % 300);
 // for a machine it can never see. Wait a beat first: a run that just finished may still be letting go.
 {
   let held = portHeld(PORT);
-  for (let i = 0; held && i < 10; i++) { execSync('sleep 0.5'); held = portHeld(PORT); }
+  for (let i = 0; held && i < 10; i++) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500); held = portHeld(PORT); }
   if (held) { console.error(`port ${PORT} is already bound (pid ${held}) -- kill that process first:  kill ${held}`); process.exit(2); }
 }
 // THE PAIR IS THE OPPOSITE OF WHAT IT WAS, AND IT HAD TO INVERT (2026-09-25). It used to be
@@ -203,7 +204,8 @@ const PORT = 6600 + (process.pid % 300);
 // that are at their defaults, so the file cannot be relied on to still say what it said.
 // Headless (no window) unless VICESHOW=1 (X64 and LAUNCH_FLAGS, tools/vice.mjs).
 // The cost is real time: a true 1541 puts the boot at ~25 emulated seconds, against ~2 before.
-const LOG = `/tmp/probe-vice-${process.pid}.log`;
+const TMP = IS_WIN ? tmpdir() : '/tmp';   // on Windows a bare /tmp means the CURRENT drive's tmp folder, which may not exist
+const LOG = `${TMP}/probe-vice-${process.pid}.log`;
 // --trap AND --watch KEEP WARP. A checkpoint is event-driven: it fires when the PC enters the
 // range or a store lands in it, however fast the machine is running, so warp costs nothing but
 // the risk that the event happens before the client connects -- which matters only for something
@@ -220,7 +222,7 @@ const LOG = `/tmp/probe-vice-${process.pid}.log`;
 // then dies on "bind() failed: Address already in use" no matter which port this picks, because
 // the address in the config wins. It also keeps every other resource this run needs off whatever
 // they last left set, which is the same trap the drive flags are in.
-const CFG = `/tmp/probe-vice-${process.pid}.vrc`;
+const CFG = `${TMP}/probe-vice-${process.pid}.vrc`;
 // launch() (tools/vice.mjs) puts the emulator in its own process group and kills exactly that group
 // on stop, Ctrl-C, a crash or an uncaught error. This used to kill every x64sc that appeared during
 // the run -- a concurrent run's, or a window the user opened meanwhile -- and leaked on Ctrl-C.

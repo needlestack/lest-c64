@@ -39,7 +39,7 @@
 // SAFETY: the bytes at every offset must still hold the json's defaults before anything is written,
 // which proves the json and the disk came from the same build. A stale json would otherwise patch
 // some other byte of the game and every run would measure something else, plausibly.
-import { fileURLToPath } from 'url';   // a FILE path: .pathname is URL-encoded (a space is %20)
+import { fileURLToPath, pathToFileURL } from 'url';   // a FILE path: .pathname is URL-encoded (a space is %20)
 import { readFileSync, writeFileSync, existsSync } from 'fs';
 import { execFileSync } from 'child_process';
 import { dirname, basename, join } from 'path';
@@ -174,7 +174,7 @@ export function patchRig(jsonPath, dst, params) {
 }
 
 // CLI: node tools/rig.mjs <rig.json> <out.d64> key=value ...
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (import.meta.url === pathToFileURL(process.argv[1]).href) {   // not `file://${argv[1]}`: on Windows that never matches
   const [json, dst, ...kv] = process.argv.slice(2);
   if (!json || !dst) { console.error(`usage: node tools/rig.mjs build/rig.json out.d64 [key=value ...] -- keys: ${[...KNOWN].join(' ')}`); process.exit(2); }
   const p = parseSet(kv.join(' '));
