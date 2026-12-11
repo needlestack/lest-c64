@@ -957,7 +957,7 @@ const SCALE = 256;
 // whole character instead of scrolling. Two fractional bits make every column distinct.
 //
 // (The byte-angle originals, and calcU's byte-angle |sin|/|cos| and sign tables, are gone: calcU
-// reads qcosT at the fine angle, and castRay's step signs come from rqH.)
+// reads qcosT at the fine angle, and castRay's step signs come from the fine angle's quarter.)
 // ON by default: the byte angle gave only 48 distinct ray directions across 160 columns, which
 // made every wall's far end jump a whole character instead of scrolling.
 
@@ -2871,10 +2871,13 @@ const qIdxBT = [...Array(CN)].map((_, v) => qIdxB(v + CLO));
 // shortcut, the low half and the quarter-square high half (exact since 2026-12-10). Generated
 // from here so a fix to one axis can never miss the other.
 // hiSt: what the result's high byte (in A) is stored with -- "sta <sd>H" unless the caller keeps it
-// in a register instead (castRay's X axis: tay).
-const sideMulAxis = (ax, hiSt) => { const A = ax === 'x' ? { dd: 'ddx', sd: 'sdx', l: 'cx', trig: '|cos|' }
+// in a register instead (castRay's X axis: tay). fr: where the fraction is (frc unless named). With
+// fr named, the caller has also already stored it into the S0/S1 operands (castRay's X axis does,
+// while it still has it in A), so the entry stores are left out.
+const sideMulAxis = (ax, hiSt, fr) => { const A = ax === 'x' ? { dd: 'ddx', sd: 'sdx', l: 'cx', trig: '|cos|' }
                                                  : { dd: 'ddy', sd: 'sdy', l: 'cy', trig: '|sin|' };
   A.hi = hiSt ?? `sta ${A.sd}H`;
+  const frc = fr ?? 'frc';
   return `        ; frc * (${A.dd}H:${A.dd}) >> 8 -> ${A.sd}H:${A.sd}, EXACT (2026-12-10). Quarter squares, f(n) = n*n/4:
         ; fr*m = f(fr+m) - f(|m-fr|). The sums are read as "lda f0LoT,y" / "lda f0HiT,y" with Y = m and the
         ; operand's LOW byte patched to fr (the ${A.l}S* stores below), so a sum past 255 runs on into
@@ -2884,13 +2887,13 @@ const sideMulAxis = (ax, hiSt) => { const A = ax === 'x' ? { dd: 'ddx', sd: 'sdx
         ; The low half now computes its borrow, so the result is exact: it used to skip the two low-byte
         ; loads and come out one high on 11% of the real deltas (at most 1/256 of a cell).
         ; Measured over every frc against the 512 real deltas: 83.75 cycles an axis, from 97.38.
-        sta ${A.l}S0+1
+${fr ? '' : `        sta ${A.l}S0+1
         sta ${A.l}S1+1
-        ; --- low half: fr * ${A.dd}L; only its high byte and its borrow survive the >>8 ---
+`}        ; --- low half: fr * ${A.dd}L; only its high byte and its borrow survive the >>8 ---
         ldy ${A.dd}
         tya
         sec
-        sbc frc
+        sbc ${frc}
         bcs ${A.l}ma
         sbc #$00                ; |${A.dd}L-fr| (carry clear: -1, then complement)
         eor #$ff
@@ -2909,13 +2912,13 @@ ${A.l}S1:   lda f0HiT,y
         ; --- high half: + fr * ${A.dd}H ---
         sta qhi
         lda ${A.dd}H             ; C = 1 still
-        sbc frc
+        sbc ${frc}
         bcs ${A.l}mb
         sbc #$00                ; |${A.dd}H-fr|
         eor #$ff
 ${A.l}mb:   tax
         ldy ${A.dd}H
-        lda frc
+        lda ${frc}
         sta ${A.l}S2+1
         sta ${A.l}S3+1
         lda qhi                 ; C = 1: the adc adds one more, taken back below
@@ -2934,7 +2937,7 @@ ${A.l}mc:   clc                     ; the low add carried: 1 more into the high 
         lda #$01
         bne ${A.l}S3            ; always
 ${A.l}m1:   clc
-        adc frc
+        adc ${frc}
         sta ${A.sd}
         lda #$00
         rol
@@ -9141,7 +9144,9 @@ const LVL_TABLES = [
   // THE LEVEL'S SHAPE. Padded to 32 rows: a level 8 wide can be 32 tall.
   ['rowMulT', pad([...Array(MAPH)].map((_, y) => y * MAPW), 32)],
   ['bfsDCT', [1, 255, MAPW, (256 - MAPW) & 255]],   // the four orthogonal steps as cell deltas
-  ['lvlDimT', [MAPW, MAPH, (256 - MAPW) & 255, Math.min(255, MAPW + MAPH), MAPH - 1]],
+  ['lvlDimT', [MAPW, MAPH, Math.min(255, MAPW + MAPH), MAPH - 1]],
+  // castRay's row step by the ray's quarter (cyStep: X -= this): +y in quarters 0 and 1, so -MAPW
+  ['cyStpT', [(256 - MAPW) & 255, (256 - MAPW) & 255, MAPW, MAPW]],
   // The merge-hazard SPLIT ids: (parent run, spare id) pairs, $ff-terminated, padded to the
   // larger level. mkRuns gives every run the map shows a plane and a face, but a spare id exists
   // only in the hazard lists, so its plane and face -- the parent's -- are copied from this after
@@ -10723,7 +10728,8 @@ hh1     = $33
 hcur    = $37
 ddxH    = $40
 ddyH    = $41
-sdxH    = $42
+frcX    = $42                   ; castRay: the X axis's fraction (frc is the Y axis's). Was sdxH, which
+                                ;   lives in Y through the march now
 sdyH    = $43
 remL    = $44
 remH    = $45
@@ -15171,21 +15177,21 @@ castRay:
         ; blocks with the page folded into the absolute address cost ~8 cycles, against ~40 to
         ; self-modify. Only 13.2 rays are cast a frame, so this is ~400 cycles total.
         lda rayOffQS,x          ; signed: sign-extend into the high byte by hand
+        clc                     ; (clc leaves N alone: one for both paths)
         bmi faNeg
-        clc
         adc paqL
-        sta rqL
+        tay                     ; the low byte stays in Y for the table loads below
         lda paqH
-        adc #$00
-        jmp faHi
-faNeg:  clc
-        adc paqL
-        sta rqL
+        bcc faHi                ; no carry: the high byte as it is
+        adc #$00                ; +1 (C = 1); paqH is 0..3, so this never carries
+        bcc faHi                ; always
+faNeg:  adc paqL
+        tay
         lda paqH
         adc #$ff                ; -1 in the high byte
 faHi:   and #$03
-        sta rqH                 ; which quarter of the circle the FINE angle is in
-        ldy rqL
+        tax                     ; X = which quarter of the circle the FINE angle is in: it indexes
+        sty rqL                 ;   the step tables at faDn
         ; ---- TWO PAGES OF TABLE SERVE ALL FOUR QUARTERS, AND THERE IS NO ddy AT ALL ----
         ; ddx = SCALE/|cos| and ddy = SCALE/|sin|, and both identities below are proved
         ; byte-for-byte at build time rather than argued from the trigonometry:
@@ -15230,46 +15236,33 @@ ${PROFSUB ? '        jsr pfT3              ; ray: angle + quarter-angle dispatch
         ; is 255 - frac (eor #$ff), one 256th short of 256 - frac, so the distance comes out
         ; short by ddx/256 -- 1/256 of a cell crossing, the same size as the low-half rounding
         ; below, and never the 256 -> 0 wrap that 256 - frac would hit at frac = 0.
-        ; Step signs come from the FINE angle's quarter (rqH): cos >= 0 in quarters 0 and 3,
+        ; Step signs come from the FINE angle's quarter (X): cos >= 0 in quarters 0 and 3,
         ; sin >= 0 in quarters 0 and 1. (The coarse angle once disagreed at axis boundaries.)
-        ; Y axis FIRST: the X axis's multiply ends with sdx's high byte in A, and it goes straight
-        ; to Y (tay), where the march keeps it. The Y axis's multiply uses Y, so it cannot come after.
-        lda rqH                 ; sin >= 0 in quarters 0 and 1
-        cmp #$02
-        bcc cypos
-        lda #$ff
+        ; Everything that depends on the quarter is a 4-byte table read through X, no branches:
+        ; the step signs, the DDA's patched X opcode (inx/dex, see cxInc) and row step (cyStep:
+        ; X -= -MAPW stepping +y, X -= MAPW stepping -y, so per level: cyStpT), and each axis's
+        ; fraction as an eor mask ($ff = 1 - frac, as 255 - frac).
+        lda stpYQT,x
         sta stpY
-        lda lvlDimT             ; stepping -y is X += -MAPW, i.e. X -= MAPW (see cyStep)
+        lda cyStpT,x
         sta cyStep+1
-        lda py                  ; -y: frac
-        jmp cyFr
-cypos:  lda #$01
-        sta stpY
-        lda lvlDimT+2           ; stepping +y is X += MAPW, i.e. X -= -MAPW (see cyStep)
-        sta cyStep+1
-        lda py
-        eor #$ff                ; +y: 1 - frac (as 255 - frac)
-cyFr:   sta frc
-${sideMulAxis('y')}
-        ; --- sideMul inlined; reads px / ddxH / ddx directly, as the Y axis above does ---
-        lda rqH
-        beq cxpos
-        cmp #$03
-        beq cxpos
-        lda #$ff
+        lda stpXQT,x
         sta stpX
-        lda #$ca                ; dex: the DDA's X step, patched rather than added -- see cxInc
-        sta cxInc
-        lda px                  ; -x: frac
-        jmp cxFr
-cxpos:  lda #$01
-        sta stpX
-        lda #$e8                ; inx
+        lda cxIncQT,x
         sta cxInc
         lda px
-        eor #$ff                ; +x: 1 - frac (as 255 - frac)
-cxFr:   sta frc
-${sideMulAxis('x', 'tay                     ; sdxH: in Y from here to the end of the march')}
+        eor frXQT,x
+        sta frcX                ; the X axis's fraction, and its multiply's operands, now: the
+        sta cxS0+1              ;   Y axis's multiply below needs A, X and Y
+        sta cxS1+1
+        lda py
+        eor frYQT,x
+        sta frc
+        ; Y axis FIRST: the X axis's multiply ends with sdx's high byte in A, and it goes straight
+        ; to Y (tay), where the march keeps it. The Y axis's multiply uses Y, so it cannot come after.
+${sideMulAxis('y')}
+        ; --- sideMul inlined; reads px / ddxH / ddx directly, as the Y axis above does ---
+${sideMulAxis('x', 'tay                     ; sdxH: in Y from here to the end of the march', 'frcX')}
 cySat:  lda rqL                 ; a delta saturates ONLY at rqL == 0 (asserted at build time), so
         bne cydone              ;   every other ray skips both checks below
         ; Two things the old loop did on EVERY step that are only needed once, on the step
@@ -24173,8 +24166,9 @@ bfsFin: lda bfsFor
 
         ; the four orthogonal steps, in one order everywhere: 0 = +x, 1 = -x, 2 = +y, 3 = -y
 ${LD('bfsDCT', LVLT('bfsDCT').join(','), ': !byte ')}      ; ...as a CELL delta (manifest: the live level's width)
-${LD('lvlDimT', LVLT('lvlDimT').join(','), ': !byte ')}   ; W, H, -W, W+H, H-1: the live level's shape, for every
+${LD('lvlDimT', LVLT('lvlDimT').join(','), ': !byte ')}   ; W, H, W+H, H-1: the live level's shape, for every
                                 ;   stride the code used to carry as an immediate
+${LD('cyStpT', LVLT('cyStpT').join(','), ': !byte ')}   ; -W, -W, W, W: castRay's row step by quarter
 pathDXT: !byte 1,255,0,0,1,255,1,255        ; ...and as the amTX/amTY pair anTry wants
 pathDYT: !byte 0,0,1,255,1,1,255,255         ;   (4..7 = SE SW NE NW)
         ; Per hole-like entity: the FILL ink. 0 is a pit, grey3 an empty socket, an orb's colour
@@ -26849,7 +26843,7 @@ mrHns:  lda mrWid
 mrHnn:  lda #$00
         sta mrWp
 mrHs:   lda mrY                 ; south face: the last row has none, and c+MAPW would leave mapT
-        cmp lvlDimT+4           ; MAPH - 1
+        cmp lvlDimT+3           ; MAPH - 1
         beq mrHsn
         tya
         clc
@@ -29042,6 +29036,13 @@ agPt:   lda #$00                ; fdA -> charset A's glyph for rim code X. X sur
 ; table landed on $c000 -- which is stackLT, the subdivision's own stack. It rendered fine until
 ; the recursion got deep enough to reach it, then corrupted every span from mid-screen right.
 rayOffQS: !byte ${rayOffQ.map(v => v & 255).join(',')}
+; castRay's per-quarter setup (X = the fine angle's quarter): cos >= 0 in quarters 0 and 3, sin >= 0
+; in 0 and 1. A fraction's mask is $ff where the step is + (1 - frac, as 255 - frac).
+stpXQT: !byte 1,$ff,$ff,1
+stpYQT: !byte 1,1,$ff,$ff
+cxIncQT: !byte $e8,$ca,$ca,$e8          ; inx / dex: the DDA's patched X step (cxInc)
+frXQT:  !byte $ff,0,0,$ff
+frYQT:  !byte $ff,$ff,0,0
 ${PIVOT && !DIE ? `; atanQT: atan(r/64) in quarter-units, r = 0..64 -- pivPrep's step direction (emitted with dieAim's
 ; code when DIE is on)
 atanQT: !byte ${atanQT.join(',')}
