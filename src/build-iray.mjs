@@ -13430,7 +13430,10 @@ ${chainSrc('slB', SCR_B, ROWSA, null)}
 ` : `        sta slJmp1+1            ; the low byte only: both buffers' chains share a page (see chainPg)
         ${SEAMS ? 'lda seamT,x             ; SOLID, or this column\'s seam variant' : `lda #${hx(SOLID)}`}
 slJmp1: jmp slA0                ; -> ascending chain -> jmp rfNext
-`}rfNext: ldx colc
+`}rfNext:                         ; X = colc on every way in (2026-12-11; it was "ldx colc" here,
+                                ;   3 cycles a column): the cache tests and rfSlDr index by it,
+                                ;   the chains only store with it, and seamDrw's one exit that
+                                ;   loses it (sdNext) reloads it itself
         dex
         bpl rfCol               ; down to column 0
         rts
@@ -27542,7 +27545,8 @@ ${SEAMHALF ? `        ; gap = 8*start + h - 100, the black space between the wal
         ldx colc                ; (X held h AND 7 on the half-row way here)
         jmp rfSlE               ; rfSlDr's own entry into the chain, from row sdRow: it loads
                                 ;   seamT,x too, so the line's code is what the chain stores
-sdNext: jmp rfNext
+sdNext: ldx colc                ; rfNext no longer reloads X (2026-12-11): this is the one way
+        jmp rfNext              ;   there that does not arrive with X = colc
 ${SEAMHALF ? `; sdQT: h & 7 -> gap = (h - 100) & 7 -> SEAMQ0 + 4*(v-1) - 1 (the -1 because SBX leaves the carry
 ; set for the adc), v = (MASK - (gap & MASK)) / 2 the variant that puts the line's top MASK - (gap & MASK)
 ; pixels down; 0 where that offset is 0, the plain line
@@ -30498,6 +30502,19 @@ try {
     const lst = r.listing.filter(e => e.len && /^\s*(?:rf\w+:\s*)?b(?:ne|eq|cs|cc)\s+(?:rfNext|rfSlSm)\b/i.test(e.src ?? ''));
     for (const e of lst) if (e.len !== 2) throw new Error(`"${e.src.trim()}" at ${hx16(e.at)} was promoted to a jmp: the chains moved it out of reach`);
     if (!lst.length) throw new Error('SLBR: found none of the branches to rfNext/rfSlSm in the listing');
+  }
+  // rfNext takes X = colc on trust (2026-12-11: it no longer reloads it). Every way in must be a
+  // branch from rfSolid's cache tests (X indexes cbA there), a chain's jmp (stores with X, never
+  // writes it), or a jmp right after "ldx colc" (seamDrw's sdNext). Anything new fails the build.
+  {
+    const L = r.listing.filter(e => e.len);
+    L.forEach((e, i) => {
+      if (!/^\s*(?:\w+:\s*)?(?:jmp|b(?:ne|eq|cs|cc|pl|mi|vs|vc))\s+rfNext\b/i.test(e.src ?? '')) return;
+      const prev = (L[i - 1]?.src ?? '').replace(/;.*/, '').trim();
+      const ok = /^\s*(?:\w+:\s*)?b/i.test(e.src) ? e.at >= r.labels.rfSolid && e.at < r.labels.rfNext
+        : /\bldx\s+colc$/i.test(prev) || /\bsta\s+\$?\w+,x$/i.test(prev);
+      if (!ok) throw new Error(`"${e.src.trim()}" at ${hx16(e.at)}: rfNext assumes X = colc, and this way in is not one known to keep it`);
+    });
   }
   // interpSpan's per-column bodies (ISCASC's two cascades and the 9th-bit handlers between them) are
   // laid out so every branch reaches; a promoted one would cost a cycle on every column that passes
