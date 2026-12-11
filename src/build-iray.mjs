@@ -18862,24 +18862,16 @@ cnOk:   clc
         lda orbYCT,x
         sbc py+1
         sta oiy
-${(`        ; ---- the cone's verdict, decided ONCE, in entGate ----
-        ; 8 cycles. entGate now runs the bearing test for every entity BEFORE omTrig, which is the
-        ; whole point: omTrig's ~800 cycles of frame trig used to run before anything asked whether
-        ; an entity would use them, and the gate could not answer because all it tested was whether
-        ; an un-hidden orb exists ANYWHERE on the level -- always yes, so it closed on zero frames
-        ; of a 4,630-frame run. The test is not new work here, it is the SAME work moved up.
-        lda ovProbe
-        bne cnYes               ; PROBING a hypothetical cell (angStep): the cached verdict is for
-                                ;   where the angel really IS, so it says nothing about where it is
-                                ;   thinking of going. Take the full path -- it runs at most once
-                                ;   per angel per two seconds, and a wrong "not visible" here is
-                                ;   exactly what would let one walk into the open.
-        ldx oidx
-        lda cnOkT,x
-        bne cnYes
-        jmp orbNo
-`) + `cnYes:
-`}${ENT1PROF ? "        jsr pfT3                ; ENT1PROF: the cell delta and the cone test, per entity\n" : ''}        jsr ${ANGSLIDE ? 'orbProjS' : HAS_IDOL ? 'orbProjC' : 'orbProj'}             ; -> ohgt, ocoff, oaS. Everything below needs the entity,
+        ; ---- the cone's verdict, decided ONCE, in entGate -- and read by the CALLERS ----
+        ; entGate runs the bearing test for every entity BEFORE omTrig, which is the whole point:
+        ; omTrig's ~800 cycles of frame trig used to run before anything asked whether an entity
+        ; would use them. Its verdict is cnOkT, and orbOne is only ever called for an entity whose
+        ; verdict is "in": obOrder and holeOne skip a culled one before the call. A PROBE (angStep,
+        ; ovProbe = 1) asks about a hypothetical cell, which the verdict says nothing about, and
+        ; takes the full path. So orbOne no longer reads cnOkT itself (2026-12-11: the re-test cost
+        ; 15 cycles a call, ~50 a frame on level 9) -- the build counts the calls (ORBONE_CALLERS).
+cnYes:
+${ENT1PROF ? "        jsr pfT3                ; ENT1PROF: the cell delta and the cone test, per entity\n" : ''}        jsr ${ANGSLIDE ? 'orbProjS' : HAS_IDOL ? 'orbProjC' : 'orbProj'}             ; -> ohgt, ocoff, oaS. Everything below needs the entity,
 ${ENT1PROF ? "        php                     ; ENT1PROF: orbProj itself. php/plp because pfTick does NOT\n        jsr pfT7                ;   preserve the carry, and the carry is orbProj's return value\n        plp\n" : ''}
 ${CULLCNT ? `        bcs culOk               ;   everything above needs only the cell it stands in
         inc culPrj
@@ -29855,6 +29847,11 @@ writeFileSync('./build/iray.bufsizes.json', JSON.stringify(Object.fromEntries(
 const LX_SRC = {};          // feature -> its marked text
 asm = asm.replace(/^;@@LX-BEGIN (\w+)\n([\s\S]*?)^;@@LX-END\n/gm, (_, nm, body) => {
   LX_SRC[nm] = (LX_SRC[nm] ?? '') + body; return `; (level code '${nm}' cut here: see LX_SRC)\n`; });
+// ORBONE_CALLERS: orbOne trusts its caller to have checked entGate's verdict (cnOkT,x non-zero, or a
+// probe with ovProbe set) -- obOrder, holeOne and angStep's probe all do. A new caller must too: the
+// count stops the build until someone has looked (2026-12-11).
+{ const n = [asm, ...Object.values(LX_SRC)].reduce((k, t) => k + (t.replace(/;.*$/gm, '').match(/\bjsr\s+orbOne\b/g) ?? []).length, 0), want = 3;
+  if (n !== want) throw new Error(`orbOne has ${n} call(s), not ${want}: check that the new one skips an entity entGate culled (cnOkT,x = 0) unless it is a probe, then update ORBONE_CALLERS`); }
 // svStep calls slFwd and goes on with X, the sentry, never reloading it (2026-12-11): slFwd must not
 // write X. Checked on its emitted text, so a change to slFwd that does fails the build here.
 if (HAS_SILVER) { const m = /^slFwd:([\s\S]*?)^\s+rts\b/m.exec(asm);
