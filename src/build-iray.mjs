@@ -2805,21 +2805,6 @@ if (process.env.GLYPHDUMP) {
   for (const [n, c] of [['BLANK(0) ', 0], ['SOLID(1) ', 1], ['readout  ', 221], ['seam 239 ', 239], ['occB 243 ', 243], ['occB 246 ', 246], ['occB 249 ', 249], ['occW 250 ', 250], ['occW 253 ', 253], ['occW 255 ', 255], ['ramp 100 ', 100]])
     console.error(`  ${n} ${g(c)}`);
 }
-// VSPLIT: in a step column, the cells BETWEEN the near wall's top and the far wall's top are the
-// pure vertical split at the boundary column -- solid on the near side, sky on the far -- and are
-// emitted as that without a selection. A CORRECTION as much as a saving: the step path was
-// stamping the TOP cell's glyph (the near top AND the edge, e.g. ..../..../##../###./...) down the
-// whole stack, so every cell under the top carried two rows of sky it should not have -- a notched
-// ladder down every close corner. Measured at X1EF Y1AC A13: column 14, colH 83 82 82 17, rows
-// 2..9 all one code; rows 3..9 should be the pure ###. split.
-// The six pure vertical splits, looked up in the charset rather than assumed: a code number is
-// an output of the k-medians fit and moves whenever the plan is refit.
-const vsplitFind = rowByte => { for (let c = 0; c < 256; c++) if ([...Array(8)].every((_, r) => fontA[c * 8 + r] === rowByte)) return c; return -1; };
-const wallRow = cols => cols.reduce((b, on, k) => b | ((on ? 1 : 0) << (6 - 2 * k)), 0);   // pair 01 = wall
-const VSPLIT_L = [1, 2, 3].map(p => vsplitFind(wallRow([0, 1, 2, 3].map(k => k < p))));    // #... ##.. ###.
-const VSPLIT_R = [1, 2, 3].map(p => vsplitFind(wallRow([0, 1, 2, 3].map(k => k >= p))));   // .### ..## ...#
-if ([...VSPLIT_L, ...VSPLIT_R].some(c => c < 0))
-  throw new Error(`VSPLIT: the charset lacks a pure vertical split glyph: L=${VSPLIT_L} R=${VSPLIT_R}`);
 for (let i = 0; i < fontA.length; i++)
   if (fontB[i] !== fontA[i ^ 7])
     throw new Error(`charset B is not fontA[i^7] at i=${i} (glyph ${i >> 3} row ${i & 7}): ` +
@@ -2830,9 +2815,9 @@ for (let i = 0; i < fontA.length; i++)
 // CELLMARK does, so the grid is continuous across wall, floor and stamp alike.
 //
 // AFTER EVERY CONSUMER, WHICH IS WHY IT IS DOWN HERE AND NOT BESIDE CELLMARK. Half the build
-// reads glyph CONTENT and a corner dot changes the answers: VSPLIT above hunts for a glyph whose
-// eight rows are all one byte and a dot breaks every candidate (its guard fires, which is how
-// this was caught), and occVrtT asks whether every row has wall ink -- a dot landing on row 0's
+// reads glyph CONTENT and a corner dot changes the answers: VSPLIT (gone 2026-12-11) hunted for a
+// glyph whose eight rows were all one byte and a dot broke every candidate (its guard fired, which
+// is how this was caught), and occVrtT asks whether every row has wall ink -- a dot landing on row 0's
 // only wall pixel flips that and changes which cells synthesise. A marker build that stamps
 // differently from the real one is worse than no marker at all.
 //
@@ -5814,7 +5799,6 @@ const NORB  = Math.max(1, lvlMax(l => l.nOrbs + (HAS_CORNER && LEVEL_CORNER[l.le
 Object.assign(RUNTIME_BUFS, {
   runPFT: NRUN,         // per run id: plane, axis and sense in one byte
   bfsQ: 254,            // one byte per open cell
-  vsOn: 1, vsRow: 1, vsCode: 1,
   bfsLast: 1, mulWY: 1, obKT: 1, obKI: 1,
   obKeyT: NORB,         // at most 8: the sprite budget bounds the cast
   obLT: NORB, obLN: 1,  // obOrder's sorted list of the entities that survive culling, and its length
@@ -10763,9 +10747,6 @@ fpsv    = $53
 dpx     = $54                   ; fps scratch (was the pixel plotter's x/y)
 dpy     = $55
 ` : ''}tmp2    = $58
-vsOn    = $70e8                 ; VSPLIT: this column is a step column with a stack in progress
-vsRow   = $70e9                 ;   the row the FAR wall's top lands in (rbT of the far height)
-vsCode  = $70ea                 ;   the pure-split glyph for this column's kpos and side
 kpos    = $6c                   ; step path: boundary position, and qB held across the
 qbv     = $6b                   ;   middle-column read that needs A and X
 spanL   = $60
@@ -12939,12 +12920,7 @@ m8b:    lda f0HiT,y
 ; Each chain slot also writes the mirrored row, so both halves are painted in one pass;
 ; charset B (raster-split at the horizon) makes the same char code render upside down.
 renderSym:
-${EDGECHAIN ? ecPatch() + '\n' : ''}        lda #$ff                ; VSPLIT: vsOn names the COLUMN whose stack is in progress, so it
-        sta vsOn                ;   is reset once a frame here rather than at every column head --
-                                ;   39 clears a frame for a stack that starts ~2 times. $ff is no
-                                ;   column, and without this a stale number from last frame could
-                                ;   match the same column this frame.
-        lda baseHi
+${EDGECHAIN ? ecPatch() + '\n' : ''}        lda baseHi
         cmp #${hx(SCR_A >> 8)}
         beq rfBufA
         lda #14                 ; upper half of the entry tables = buffer B chains
@@ -12966,11 +12942,9 @@ rfBufS: tax                     ; the buffer's offset into the chain entry table
         txa
         adc #<edgLoT
         sta edP1+1
-        sta edP2+1
         lda #>edgLoT
         adc #$00
         sta edP1+2
-        sta edP2+2
         ; ---- which buffer's run cache? ----
         ; The chains repaint rows this buffer already holds whenever the run lengths have not
         ; changed since it was last drawn, two frames ago. Each buffer needs its OWN cache --
@@ -13144,32 +13118,14 @@ ${EDGECHAIN ? `        tay                     ; EDGECHAIN: every row, 0..12, ha
         lda cstepT,x            ; a step column: the generic chooser for all its rows (X = colc: from
                                 ;   pmCl, and the ceiling chain is all sta abs,x)
         and #$03
-        bne rfEdgS              ; a step column: VSPLIT's stack is decided here, once, then rfEdgeL
+        bne rfEdgeL             ; a step column: the generic chooser, every row
         lda col4T,x
         tax                     ; X = 4*column, which every row of the chain samples from
         lda ecJLoT,y
         sta ecJ+1               ; the low byte only: the jmp table is on one page (see ecJT0)
         clc                     ; the chain's rows add with the carry clear and never set it
 ecJ:    jmp ecJT0               ;   (rfCw1's beq can bring it in set) -> jmp ecR<row>
-` : `        lda cstepT,x            ; EDGECHAIN=0: every column comes to rfEdgeL, a step column by
-        and #$03                ;   way of VSPLIT's decision below
-        beq rfEdgeL
-`}        ; ---- VSPLIT, decided once a column (A = the step position, X = colc) ----
-        ; Only worth preparing if the column's edge band is at least three rows -- top cell, one or
-        ; more split cells, far-top cell. A band of one or two rows has no middle, and vsPrep on
-        ; every step cell cost the benchmark more than the stacks saved. rsv and rbv are the
-        ; column's, so this is a column's question: it was asked on every step cell, and after the
-        ; stack's last row (vsEnd) the next cell asked it again and re-ran vsPrep to the same answer.
-rfEdgS: sta kpos                ; (vsPrep reads it)
-        lda rsv
-        sec
-        sbc rbv
-        cmp #$03
-        bcc rfEdgeL
-        lda col4T,x
-        tax                     ; X = 4*column, for vsPrep
-        jsr vsPrep              ; side, far-top row and split code for this column
-        ; ---- the generic chooser: step columns, the fall's tail (and every row, with EDGECHAIN=0) ----
+` : ''}        ; ---- the generic chooser: step columns, the fall's tail (and every row, with EDGECHAIN=0) ----
         ; A sample is "ldy colH,x / lda W,y" into one of the wide tables (ecMS/ecM8, see
         ; ECOFF), whose row offset kTab is patched into the LOW byte of the operand here, once a
         ; cell: the tables are page-aligned and kTab + h <= 407 stays inside them, so the raw
@@ -13208,8 +13164,7 @@ eS2:    adc ecM8,y
         ; flat plateau up to that column, but the near wall is still receding across it, so
         ; corners grew a horizontal cap. Sampling the height at the LAST column before the
         ; boundary as well lets the plateau slope: 1.57 -> 0.65 wrong logical columns a frame.
-        ; (VSPLIT's stack is decided once a column, at rfEdgS.) The carry is clear here: m + 1
-        ; <= 17 left the adc above without one.
+        ; The carry is clear here: m + 1 <= 17 left the adc above without one.
         ; Each side's clamp index goes straight into its quantiser, as the edge chain's go
         ; straight into the bucket: ldy leaves A, tay hands it on, nothing is parked.
 vsNo:   ldy colH,x
@@ -13388,24 +13343,11 @@ rfEdgeI:inc erow                ; EVERY edge row's code ended "inc erow / jmp rf
                                 ;   cycles, 3 bytes a copy smaller (2026-11-24, room for THE PIPELINE)
 rfEdgeT:lda erow                ; bottom of the edge run
         cmp rsv
-        bcc vsChk
-        jmp rfSolid
-vsChk:  ldx vsOn                ; ---- VSPLIT: inside THIS column's stack? ----
-        cpx colc                ;   (X, not A: A is erow and the compare below needs it)
-        bne rfEdgeL             ; no: the ordinary selection
-        cmp vsRow               ; A = erow: before the far top's row, the pure split
-        bcs vsEnd
-        tay
-edP2:   ldx edgLoT,y            ; operand + the buffer's offset (rfBufS)
-        stx edJmp2+1
-        ldx colc
-        lda vsCode
-edJmp2: jmp edA0                ; -> edA<row> -> inc erow -> jmp rfEdgeT
-vsEnd:  lda #$ff                ; the far top's row and below: back to real selection
-        sta vsOn
+        bcs rfETs
         jmp rfEdgeL
+rfETs:  jmp rfSolid
 ${SLBR ? `; buffer A's solid chain: entered by slBr's computed branch (below rfSlDr), so it must sit
-; within a branch's reach of it -- here, after vsEnd's jmp, where nothing falls into it
+; within a branch's reach of it -- here, after rfEdgeT's jmp, where nothing falls into it
 ${chainSrc('slA', SCR_A, ROWSA, 'rfNext')}
 ` : ''}rfSolX: ldx colc                ; rfSolid indexes the seam and run caches by X = COLUMN. The edge
                                 ;   chain's twelve rows each ended "ldx colc / jmp rfSolid": one
@@ -15944,8 +15886,6 @@ dirYT:  !byte 0,1,1,1,0,255,255,255
 ${embedIn('rowLoT', rowLo, [['mul40LoT', mul40.map(v => v & 255), FALL]])}
 ${embedIn('rowHiT', rowHi, [['mul40HiT', mul40.map(v => v >> 8), FALL]])}
 kTabT:  !byte ${kTab.join(',')}
-vsplitL: !byte 0,${VSPLIT_L.join(',')}   ; VSPLIT: solid LEFT of boundary column 1,2,3: #... ##.. ###.
-vsplitR: !byte 0,${VSPLIT_R.join(',')}   ;   solid RIGHT: .### ..## ...#
 ${SEAMPW ? `; ---- sMaxT (in the MAIN block since 2026-09-16: the $9d00 stream hit rayOffQS with the two-level
 ; build; this is 128 bytes of build constant with no alignment need, and the main block had 235 free): the largest s that still leaves a placeable panel, per dp ----
 ; s*s <= dp*(4K/n - dp) has ONE unknown at run time once dp is known, so the whole test collapses
@@ -28496,31 +28436,6 @@ ofyOk:  sta ofy
         sbc tmp2
         sta krH
         rts
-; ---- vsPrep: a step column's near side, the row its far top lands in, the split code ----
-; Called once, on the top step cell of the column (kpos is set). Rows after that one and strictly
-; before vsRow are the pure split; vsRow itself, the far top, gets a real selection. The taller
-; end is the near wall. Out of line because the main block is within 20 bytes of its ceiling.
-vsPrep:                         ; X = 4*column (rfEdgS's)
-        lda colH,x              ; left height...
-        cmp colH+3,x            ; ...against right
-        bcc vsRgt
-        lda colH+3,x            ; left is near: the far top is the right height
-        tay
-        lda rbT,y
-        sta vsRow
-        ldy kpos
-        lda vsplitL,y
-        sta vsCode
-        jmp vsSet
-vsRgt:  tay                     ; right is near: A = left height = the far one
-        lda rbT,y
-        sta vsRow
-        ldy kpos
-        lda vsplitR,y
-        sta vsCode
-vsSet:  lda colc                ; the stack belongs to this column (see renderSym's entry)
-        sta vsOn
-        rts
 seamOne:
         lda #$00                ; k as 8.8
         sta skL
@@ -29046,7 +28961,7 @@ ${FALLTAIL ? `
 ; row 25 IS cell row -1 -- and rfEdgeL already takes a cell row in erow and a column in colc and
 ; picks the right ramp or step glyph for it. Five more kTab entries give it the K for rows -1..-5,
 ; five more chain entries give rfStore somewhere to put the answer, and it walks the columns.
-; The step path and VSPLIT come along for free because it IS the chooser, and so do the tables:
+; The step path comes along for free because it IS the chooser, and so do the tables:
 ; the tail's kTab entries (48 down to 0) index the same wide tables, with the raw height.
 ; (Until 2026-12-11 the chooser capped every height, and this routine patched the cap to 200 and
 ; back -- which sent every h >= 200 to 100, a blank cell, on the rows where it should be solid.)
@@ -29054,8 +28969,6 @@ ${FALLTAIL ? `
 ; erow 13..19 at offset 15 lands on edgLoT's entries 28..34, clear of buffer A's 0..13 and B's 14..27.
 ; rsv 18 keeps rfEdgeT looping, and edT4 returns instead of chaining, which ends the column.
 fallTail:
-        lda #$ff                ; no VSPLIT stack: vsOn names a column, and renderSym's
-        sta vsOn                ;   last one could match a tail column
         lda #<edgLoT+15         ; erow 13..19 + 15 -> edgLoT's entries 28..34 (renderSym puts its
         sta edP1+1              ;   own offset back at its next entry, in rfBufS)
         lda #>edgLoT+15
