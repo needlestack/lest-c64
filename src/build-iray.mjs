@@ -11347,7 +11347,7 @@ ofy     = $8565
 kxc     = $8566
 kxs     = $8567
 kyc     = $8568
-kys     = $8569
+kys     = $8569                  ; (no longer stored: omTrig uses it from A. The byte stays reserved)
 kfL     = $856a
 kfH     = $856b
 krL     = $856c
@@ -23236,11 +23236,6 @@ oAddS:  clc
         adc o3
         sta o2
         rts
-kSgn:   bmi kSgN
-        lda #$00
-        rts
-kSgN:   lda #$ff
-        rts
 
 ; oTmC / oTmS: Y * |cos| (or |sin|) as a 16-bit product in orL/orH, negated if A is negative.
 ; Y is a cell difference's magnitude and |cos|/|sin| are this FRAME's, so the products are a short
@@ -28428,40 +28423,42 @@ ofyOk:  sta ofy
         lda ofy
         ldx osin
         ldy osinS
-        jsr oFrac
-        sta kys
+        jsr oFrac               ; A = kys, used straight from here (it is never stored)
         ; forward picks up kxc + kys, right picks up kyc - kxs. Both are sums of SIGNED
-        ; bytes and both need a real 16-bit add: sign-extend each operand into its own high
-        ; byte and let adc/sbc carry between them. Sign-extending and then discarding the
+        ; bytes and both need a real 16-bit add: the high byte is the two sign extensions and
+        ; the low bytes' carry. Sign-extending and then discarding the
         ; carry -- which is what this did -- is wrong by 256 whenever the low bytes carry,
         ; and since these terms come from the player's sub-cell position the error moves as
         ; you walk. It reads as the orbs drifting off the map.
+        ; The high byte is gathered in X, -1 for each negative operand and the carry or borrow
+        ; on top (2026-12-11: it was each sign through a jsr kSgn into tmp/tmp2, then a second
+        ; adc/sbc -- ~65 cycles a frame more).
+        ldx #$00                ; ---- kf = kxc + kys ----
+        cmp #$80                ; (oFrac's last op does not set the flags from A)
+        bcc kfS1
+        dex                     ; kys < 0
+kfS1:   clc
+        adc kxc
+        bcc kfS2
+        inx                     ; the low bytes carried
+kfS2:   sta kfL
         lda kxc
-        jsr kSgn
-        sta tmp
-        lda kys
-        jsr kSgn
-        sta tmp2
-        clc
-        lda kxc
-        adc kys
-        sta kfL
-        lda tmp
-        adc tmp2
-        sta kfH
+        bpl kfS3
+        dex                     ; kxc < 0
+kfS3:   stx kfH
+        ldx #$00                ; ---- kr = kyc - kxs ----
         lda kyc
-        jsr kSgn
-        sta tmp
-        lda kxs
-        jsr kSgn
-        sta tmp2
-        sec
-        lda kyc
+        bpl krS1
+        dex                     ; kyc < 0
+krS1:   sec
         sbc kxs
-        sta krL
-        lda tmp
-        sbc tmp2
-        sta krH
+        bcs krS2
+        dex                     ; the low bytes borrowed
+krS2:   sta krL
+        lda kxs
+        bpl krS3
+        inx                     ; kxs < 0: taking it away adds one to the high byte
+krS3:   stx krH
         rts
 ; ---- vsPrep: a step column's near side, the row its far top lands in, the split code ----
 ; Called once, on the top step cell of the column (kpos is set). Rows after that one and strictly
