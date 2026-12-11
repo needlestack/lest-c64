@@ -3261,29 +3261,32 @@ const ecM16 = ecMT.map(v => v << 4);
 const ecM8  = [...Array(ECW)].map((_, j) => Math.max(0, Math.min(8, j - ECOFF)));
 const ecRow = r => {
   const a = 0xe000 + 40 * r, m = 0xe000 + 40 * (24 - r);
+  // ldy leaves A and the flags alone, so each pair of lookups combines straight from the table
+  // (ora/sbc abs,y), no scratch. The carry is clear on entry: every row after the first comes in
+  // by "bcc ecR", and the dispatch clears it before "jmp (jv)".
+  // m = w1 + w2 >= thr is tested as thr - w1 - w2 - 1 < 0: the clear carry makes the first sbc
+  // take the extra 1, and if that borrows the second takes one more, which only deepens a result
+  // already negative. thr <= 16 and w <= 8 keep it in -18..15: no signed overflow, so N is the
+  // answer and V is clear (thr's range is checked here).
+  if (r === 1 && Math.max(...[...Array(256)].map((_, i) => rampThrN(i))) > 100)
+    throw new Error('ecRow: a ramp threshold over 100 could overflow the chain\'s signed thr - w1 - w2 - 1');
   return `ecR${r}:  ldy colH,x              ; row ${r}: X = 4*column for the whole chain
         lda ecM16+${8 * r + 56},y
-        sta hh0
         ldy colH+3,x
-        lda ecMT+${8 * r + 56},y
-        ora hh0
+        ora ecMT+${8 * r + 56},y
         tay
         lda rampThrT,y
         beq ecH${r}
-        sta cmv
         sty bidx
         ldy colH+1,x
-        lda ecM8+${8 * r + 56},y
-        sta cmtmp
+        sbc ecM8+${8 * r + 56},y  ; thr - w1 - 1 (carry clear: see above)
         ldy colH+2,x
-        lda ecM8+${8 * r + 56},y
-        clc
-        adc cmtmp
+        sbc ecM8+${8 * r + 56},y  ; - w2: negative <=> m >= thr
+        bmi ecY${r}
         ldy bidx
-        cmp cmv
-        bcs ecH${r}
         lda rampTlo,y
-        bcc ecS${r}              ; always: the bcs above fell through
+        bvc ecS${r}              ; always: V is clear after the sbc, and ldy/lda keep it
+ecY${r}:  ldy bidx
 ecH${r}:  lda rampThi,y
 ecS${r}:  ldy colc
 ecA${r}:  sta ${hx16(a)},y
@@ -13102,7 +13105,8 @@ ${EDGECHAIN ? `        tay                     ; EDGECHAIN: row 0 keeps the gene
         sta jv
         lda ecHiT-1,y
         sta jv+1
-        jmp (jv)
+        clc                     ; the chain's rows add with the carry clear and never set it
+        jmp (jv)                ;   (rfCw1's beq can bring it in set)
 ` : ''}
 rfEdgeL:
 ${RAYCNT ? '        inc edgN\n' : ''}${NOEDGE ? `        lda #${hx(SOLID)}
@@ -13378,7 +13382,85 @@ edJmp1: jmp edA0                ; -> edA<row>/edB<row> -> inc erow -> jmp rfEdge
 ${EDGECHAIN ? `        ; ---- EDGECHAIN: rows 1..12, one routine each (see ecRow) ----
 ${[...Array(12)].map((_, i) => ecRow(i + 1)).join('')}ecLoT:  !byte ${[...Array(12)].map((_, i) => `<ecR${i + 1}`).join(',')}
 ecHiT:  !byte ${[...Array(12)].map((_, i) => `>ecR${i + 1}`).join(',')}
-` : ''}rfEdgeI:inc erow                ; EVERY edge row's code ended "inc erow / jmp rfEdgeT", 26 copies:
+` : ''}        ; ---- and a DEAD BAND on that choice, or a concave corner dithers ----
+        ; The two candidates are adjacent columns, so at a CONCAVE corner -- where the faces meet
+        ; at the same depth -- their heights are near-tied and the comparison flips as they cross.
+        ; Measured walking forward past one: colH 50/51 -> 51/51 -> 51/52 put the mark at column
+        ; 96, 95, 96, a visible left-right jump, while the corner itself never moved (bndT read
+        ; 80,96,155 at all three). A convex corner is a near wall against a far one, never close,
+        ; which is why only concave ones did it.
+        ; So spanR only wins when it is taller by SEAMTIE or more. Inside the band the two are
+        ; equally near and "nearer" carries no information, so a fixed side is the honest answer --
+        ; and it is deterministic per frame, not hysteresis: no memory of what was chosen before.
+subCvM: ldx spanL
+        ldy spanR
+        lda colH,y
+        sec
+        sbc colH,x              ; h_R - h_L
+        bcc subCq               ; spanL is taller: it is the nearer wall
+        cmp #${hx(SEAMTIE)}
+        bcc subCq               ; too close to call: take a fixed side rather than dither
+        ldx spanR               ; spanR is taller by a margin, so it is the nearer wall
+subCq:  stx skH                 ; our column
+        lda colH,x
+        sta skL                 ; ...and our depth: bigger colH is nearer
+${SEAMCUTC ? `        cmp #${hx(SEAMCUTC)}
+        bcc subCx               ; SEAMPIXC: a height cutoff for corners, off unless asked for.
+                                ; Corners never reach seamSpan -- subCv places them during
+                                ; subdivision -- so the panel path's cutoff cannot see them, and
+                                ; tying them to it made distant corners disappear.
+` : ''}
+        txa
+        lsr
+        lsr
+        sta saH                 ; our cell
+        sec
+        sbc #$01
+        bcs subCs
+        lda #$00                ; clamped at cell 0; over-reaching to the right is harmless,
+subCs:  sta saL                 ;   the distance test throws it out
+        lda #$03
+        sta sbH
+subCl:  ldy saL
+        cpy #${hx(NCELL)}
+        bcs subCk               ; past the last cell
+        lda seamT,y
+        cmp #${hx(SOLID)}
+        beq subCk               ; nothing claimed here
+        sec
+        sbc #${hx(SEAM0)}
+        sta sbL
+        tya
+        asl
+        asl
+        clc
+        adc sbL
+        sta sbL                 ; the column the sitting line is on
+        sec
+        sbc skH
+        bcs subCp
+        eor #$ff                ; |theirs - ours|
+        adc #$01
+subCp:  cmp #$04
+        bcs subCk               ; a cell apart or more: both lines can stand
+        ldy sbL
+        lda colH,y
+        cmp skL
+        bcs subCx               ; theirs is nearer, or level: ours is the one that goes
+        ldy saL
+        lda #${hx(SOLID)}
+        sta seamT,y             ; ours is nearer, so theirs makes way
+subCk:  inc saL
+        dec sbH
+        bne subCl
+        ldx saH                 ; nothing nearer stood in the way: place ours
+        lda skH
+        and #$03
+        clc
+        adc #${hx(SEAM0)}
+        sta seamT,x
+subCx:  rts
+rfEdgeI:inc erow                ; EVERY edge row's code ended "inc erow / jmp rfEdgeT", 26 copies:
                                 ;   one shared here, entered by jmp -- the same instructions and
                                 ;   cycles, 3 bytes a copy smaller (2026-11-24, room for THE PIPELINE)
 rfEdgeT:lda erow                ; bottom of the edge run
@@ -28795,85 +28877,6 @@ ssDk:   inc ssScan
         sta sHyC,x
         inc sHyN
 ssOne:  rts
-
-        ; ---- and a DEAD BAND on that choice, or a concave corner dithers ----
-        ; The two candidates are adjacent columns, so at a CONCAVE corner -- where the faces meet
-        ; at the same depth -- their heights are near-tied and the comparison flips as they cross.
-        ; Measured walking forward past one: colH 50/51 -> 51/51 -> 51/52 put the mark at column
-        ; 96, 95, 96, a visible left-right jump, while the corner itself never moved (bndT read
-        ; 80,96,155 at all three). A convex corner is a near wall against a far one, never close,
-        ; which is why only concave ones did it.
-        ; So spanR only wins when it is taller by SEAMTIE or more. Inside the band the two are
-        ; equally near and "nearer" carries no information, so a fixed side is the honest answer --
-        ; and it is deterministic per frame, not hysteresis: no memory of what was chosen before.
-subCvM: ldx spanL
-        ldy spanR
-        lda colH,y
-        sec
-        sbc colH,x              ; h_R - h_L
-        bcc subCq               ; spanL is taller: it is the nearer wall
-        cmp #${hx(SEAMTIE)}
-        bcc subCq               ; too close to call: take a fixed side rather than dither
-        ldx spanR               ; spanR is taller by a margin, so it is the nearer wall
-subCq:  stx skH                 ; our column
-        lda colH,x
-        sta skL                 ; ...and our depth: bigger colH is nearer
-${SEAMCUTC ? `        cmp #${hx(SEAMCUTC)}
-        bcc subCx               ; SEAMPIXC: a height cutoff for corners, off unless asked for.
-                                ; Corners never reach seamSpan -- subCv places them during
-                                ; subdivision -- so the panel path's cutoff cannot see them, and
-                                ; tying them to it made distant corners disappear.
-` : ''}
-        txa
-        lsr
-        lsr
-        sta saH                 ; our cell
-        sec
-        sbc #$01
-        bcs subCs
-        lda #$00                ; clamped at cell 0; over-reaching to the right is harmless,
-subCs:  sta saL                 ;   the distance test throws it out
-        lda #$03
-        sta sbH
-subCl:  ldy saL
-        cpy #${hx(NCELL)}
-        bcs subCk               ; past the last cell
-        lda seamT,y
-        cmp #${hx(SOLID)}
-        beq subCk               ; nothing claimed here
-        sec
-        sbc #${hx(SEAM0)}
-        sta sbL
-        tya
-        asl
-        asl
-        clc
-        adc sbL
-        sta sbL                 ; the column the sitting line is on
-        sec
-        sbc skH
-        bcs subCp
-        eor #$ff                ; |theirs - ours|
-        adc #$01
-subCp:  cmp #$04
-        bcs subCk               ; a cell apart or more: both lines can stand
-        ldy sbL
-        lda colH,y
-        cmp skL
-        bcs subCx               ; theirs is nearer, or level: ours is the one that goes
-        ldy saL
-        lda #${hx(SOLID)}
-        sta seamT,y             ; ours is nearer, so theirs makes way
-subCk:  inc saL
-        dec sbH
-        bne subCl
-        ldx saH                 ; nothing nearer stood in the way: place ours
-        lda skH
-        and #$03
-        clc
-        adc #${hx(SEAM0)}
-        sta seamT,x
-subCx:  rts
 
 ; Both pointers first, then one load of sdCode for both stores (it was a jsr to itself for the
 ; mirror, reloading colc and sdCode: ~22 cycles a call more). The page is ORed in: rowHiT is 0..3
