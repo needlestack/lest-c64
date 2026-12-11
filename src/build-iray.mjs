@@ -20995,7 +20995,7 @@ slFT:   !byte ${[...Array(ANGSLIDE)].map((_, i) => hx(Math.round((i + 1) * 256 /
 slDXT:  !byte 0,1,$ff,0,0,1,$ff,1,$ff
 slDYT:  !byte 0,0,0,1,$ff,1,1,$ff,$ff
 amDir:  !byte 0                 ; angPick: anPath's direction index
-slOA:   !byte 0                 ; slOn: the signed offset along the axis being added
+csS:    !byte 0                 ; osinS eor ocosS, this frame's (omTrig): oFracN's X between cos and sin
 slDir:  !byte 0
 slNgT:  !byte 0,0,1,0,1         ; west and north run the offset backwards (the sentries' stcS reads it too)
 slO:    !byte 0
@@ -21168,25 +21168,21 @@ snNoX:  ldx slDYT,y             ; (A = the offset on both paths in)
         bcc snY
         eor #$ff
         adc #$00                ; C set from the cpx: + 1
-snY:    sta slOA                ; along y: forward += o*sin, right += o*cos
-        ldx osin
-        ldy osinS
+snY:    ldy osin                ; along y: forward += o*sin, right += o*cos
+        ldx osinS
         jsr oFrac
-        jsr kfAdd
-        lda slOA
-        ldx ocos
-        ldy ocosS
-        jsr oFrac
+        jsr kfAdd               ; (kfAdd calls no multiply: oFracN's operand is still o)
+        ldy ocos
+        ldx csS
+        jsr oFracN
         jmp krAdd
-snX:    sta slOA                ; along x: forward += o*cos, right -= o*sin
-        ldx ocos
-        ldy ocosS
+snX:    ldy ocos                ; along x: forward += o*cos, right -= o*sin
+        ldx ocosS
         jsr oFrac
         jsr kfAdd
-        lda slOA
-        ldx osin
-        ldy osinS
-        jsr oFrac
+        ldy osin
+        ldx csS
+        jsr oFracN
         eor #$ff
         clc
         adc #$01
@@ -23297,29 +23293,45 @@ msLoT:  !fill ${MULN}, 0             ; i * |sin|
 msHiT:  !fill ${MULN}, 0
 omCs:   !byte $ff,$ff           ; the |cos|,|sin| the tables were built for
 
-; oFrac: (signed A * unsigned X) >> 8, negated if Y is $ff. A is 0.5 minus the player's
-; fractional position, so the result is the shared fractional term of one product -- and it
-; always fits a signed byte, since |A| <= 128 and X <= 255.
-oFrac:  sta tmp
-        cmp #$00                ; STA does not set flags -- without this the branch tested
-        bpl ofP                 ; whatever the caller's ldy left, so a negative offset was
-                                ; multiplied as its unsigned byte and never negated
-        tya
+; oFrac: (signed A * unsigned Y) >> 8, negated if X is $ff. A is 0.5 minus the player's
+; fractional position (or a glide's offset), so the result is the shared fractional term of one
+; product -- and it always fits a signed byte, since |A| <= 128 and Y <= 255.
+; THE OFFSET IS mul8's SHARED OPERAND (2026-12-11): |A| goes in X, which mul8 patches into its
+; operands, so oFracN can multiply the SAME offset by a second trig through mul8_samex, 12 cycles
+; less, with no offset to reload. Every caller multiplies one offset by cos and by sin, in pairs.
+; (Until 2026-12-11 the trig was mul8's X and the offset its Y: each call paid for both.)
+; Nothing between an oFrac and its oFracN may call mul8 -- kfAdd does not, and nothing in the IRQ
+; multiplies.
+oFrac:  cmp #$80                ; (the caller's ldx/ldy set the flags, not A)
+        bcc ofP
+        eor #$ff                ; a negative offset: its magnitude...
+        adc #$00                ;   (C set by the cmp: + 1; -128 -> 128)
+        sta tmp
+        txa                     ; ...and the sign we were handed flipped
         eor #$ff
-        tay                     ; A was negative: flip the sign we were handed
+        tax
         lda tmp
-        eor #$ff
-        clc
-        adc #$01
-ofP:    sty tmp2
-        tay
-        jsr mul8                ; X * |A|: A = the high byte
-        ldy tmp2
+ofP:    stx tmp2                ; the product's sign
+        tax                     ; |A|: mul8's shared operand, and oFracN's
+        jsr mul8                ; X * Y: A = the high byte
+        bit tmp2
         bpl ofD
         eor #$ff                ; negate
         clc
         adc #$01
 ofD:    rts
+; oFracN: the offset of the last oFrac by a new trig, unsigned in Y. X = how the sign changes from
+; the last trig to this one ($ff: it flips -- csS between cos and sin).
+oFracN: txa
+        eor tmp2
+        sta tmp2                ; the product's sign
+        jsr mul8_samex          ; Y * the offset mul8 still holds
+        bit tmp2
+        bpl ofD
+        eor #$ff
+        clc
+        adc #$01
+        rts
 
 ; |a| with the sign kept aside, so every product below can be done unsigned and negated once.
 oabs:   lda #$00
@@ -28378,7 +28390,10 @@ oss:    lda #$00
         bpl ocs
         lda #$ff
         sta ocosS
-ocs:    ; ---- the half of every product that all orbs share ----
+ocs:    lda osinS               ; the sign change from cos to sin (and back): oFracN's X, for the
+        eor ocosS               ;   second product of a pair (here and in slOn's snX/snY)
+        sta csS
+        ; ---- the half of every product that all orbs share ----
         ; dx = (orbCell - playerCell) + (0.5 - playerFraction). The right-hand term is the same
         ; for every orb, so (that * cos) and (that * sin) are frame constants. Folding them into
         ; one addend per axis pair leaves the per-orb work as four 8x8 multiplies.
@@ -28402,24 +28417,22 @@ ofxOk:  sta ofx
         lda #$7f
 ofyOk:  sta ofy
         lda ofx
-        ldx ocos
-        ldy ocosS
+        ldy ocos
+        ldx ocosS
         jsr oFrac
         sta kxc
-        lda ofx
-        ldx osin
-        ldy osinS
-        jsr oFrac
+        ldy osin                ; the same offset, ofx, by sin
+        ldx csS
+        jsr oFracN
         sta kxs
         lda ofy
-        ldx ocos
-        ldy ocosS
+        ldy ocos
+        ldx ocosS
         jsr oFrac
         sta kyc
-        lda ofy
-        ldx osin
-        ldy osinS
-        jsr oFrac               ; A = kys, used straight from here (it is never stored)
+        ldy osin                ; ofy by sin
+        ldx csS
+        jsr oFracN              ; A = kys, used straight from here (it is never stored)
         ; forward picks up kxc + kys, right picks up kyc - kxs. Both are sums of SIGNED
         ; bytes and both need a real 16-bit add: the high byte is the two sign extensions and
         ; the low bytes' carry. Sign-extending and then discarding the
