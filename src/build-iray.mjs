@@ -3119,9 +3119,12 @@ ${ispanSto}` + (last || SHYCOL ? '' : `
 const ISCASC = SHYCOL && process.env.ISCASC !== '0';
 const stoK = k => `        !byte $9c,<colH+${k},>colH+${k}   ; = "sty colH+${k},x" (SHY, undocumented -- see STY_COLH_X)`;
 const iscLoop = (d, step, tail) => {
-  const fast = k => `        adc dyv
+  // The fast cascade's dyv and dxv are IMMEDIATES, patched once a span (isLim): 2 cycles a
+  // column less than the zero-page reads, for ~38 cycles a span. The slow cascade and the 9th-bit
+  // handlers still read dyv/dxv (rare: patching them too would cost more than they run).
+  const fast = k => `isY${d}${k}:  adc #$00                ; PATCHED to dyv (isLim)
         bcs ish${d}${k}            ; err+dyv crossed 256: handled below, out of line
-        cmp dxv
+isX${d}${k}:  cmp #$00                ; PATCHED to dxv (isLim)
         bcs iss${d}${k}            ; a step: to the slow cascade
 isw${d}${k}:
 ${stoK(k)}`;
@@ -14900,11 +14903,31 @@ isLim:  tax
         bne isLimD
         stx isCFa+1
         stx isCSa+1
+        lda dyv                 ; the fast cascade's adc/cmp immediates (see iscLoop)
+        sta isYa1+1
+        sta isYa2+1
+        sta isYa3+1
+        sta isYa4+1
+        lda dxv
+        sta isXa1+1
+        sta isXa2+1
+        sta isXa3+1
+        sta isXa4+1
         lda errv
         ldx spanL
         jmp isCFa               ; --- ascending ---
 isLimD: stx isCFd+1
         stx isCSd+1
+        lda dyv                 ; the fast cascade's adc/cmp immediates (see iscLoop)
+        sta isYd1+1
+        sta isYd2+1
+        sta isYd3+1
+        sta isYd4+1
+        lda dxv
+        sta isXd1+1
+        sta isXd2+1
+        sta isXd3+1
+        sta isXd4+1
         lda errv
         ldx spanL
         jmp isCFd               ; --- descending ---
