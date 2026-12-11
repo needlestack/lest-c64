@@ -1999,6 +1999,9 @@ const PLAN = (() => {
 const planData = PLAN ? JSON.parse(readFileSync(process.env.CHARPLAN ?? './data/charset-plan.json', 'utf8')) : null;
 if (PLAN === 2 && !planData.paired) throw new Error('charset-plan.json has no paired plan: rerun with PAIRED=1');
 if (PLAN === 3 && !planData.fine) throw new Error('charset-plan.json has no fine plan: rerun charsetgen');
+// renderSym's generic cell chooser (rfEdgeL) is written for PLAN=3's tables alone since 2026-12-11.
+// PLAN=0 and PLAN=2 had already stopped building by then (a null table read, and no paired plan).
+if (PLAN !== 3) throw new Error(`PLAN=${PLAN}: the cell chooser is PLAN=3 only (see rfEdgeL)`);
 // Bottom-anchored fills, so row i (0 = top) is lit when i >= 8 - level. Both halves of a pair
 // use the same rule, which is why nesting is just componentwise <=.
 const pairBytes = (hi, lo) => [...Array(8)].map((_, i) =>
@@ -3226,36 +3229,27 @@ if (PLAN === 3) {
     `and would always pick the hi half there`);
 }
 
-// The height cap the cell chooser applies (see hCap's note at the fall tail). An IMMEDIATE at every
-// site: `cmp hCap` was 4 cycles on 2-4 samples of every edge cell, `cmp #` is 2. With the fall's
-// tail compiled in, each site is labelled and the two places that change the cap patch them all
-// (hCapPatch) -- a few dozen cycles a tail frame, against two on every sample of every frame.
-const HCAP_SITES = [];
-const capCmp = () => {
-  if (!FALLTAIL) return 'cmp #101';
-  const l = `hcp${HCAP_SITES.length}`; HCAP_SITES.push(l);
-  return `${l}: cmp #101`;
-};
-const hCapPatch = () => HCAP_SITES.map(l => `        sta ${l}+1`).join('\n');
 // ---- THE CLAMP TABLES, UNSIGNED (2026-10-05) ----
 // A cell row's fill is f(h + K), K = 8R - 92 for screen rows 0..12 and -100..-132 for the fall
 // tail's rows. These used to be 256-byte tables indexed by (h + K) as a SIGNED byte, which is
 // why h had to be capped at 100. Now one offset covers everything: W[j] = f(j - 148), 408
-// entries, so the generic chooser indexes with h' + kTab (kTab = K + 148 >= 0, the sum never
-// wraps) and the edge chain indexes W + 8R + 56 with the RAW height in Y. Three tables, shared
-// by both -- the old clampT / clmp16 / clamp8T are gone.
+// entries, read at W + kTab[R] (kTab = K + 148 >= 0) with the RAW height in Y: the edge chain
+// compiles the offset into each row's operands, the generic chooser patches it into the low
+// byte of its own (the tables are page-aligned). Three tables, shared by both -- the old
+// clampT / clmp16 / clamp8T are gone, and since 2026-12-11 so is the cap: h + kTab <= 407.
 //   ecMT  = the clamp index 0..15 (level + 3; >= 11 is a full column)
 //   ecM16 = the same, pre-shifted into the high nibble (rampT is indexed wL*16 + wR)
-//   ecM8  = the LEVEL 0..8, which calcM's offline thresholds were computed on
-// ---- EDGECHAIN (default; EDGECHAIN=0 for the generic chooser only): edge cells of rows 1..12 as one routine PER ROW ----
+//   ecM8  = the LEVEL 0..8, which the offline thresholds were computed on
+// ---- EDGECHAIN (default; EDGECHAIN=0 for the generic chooser only): edge cells of rows 0..12 as one routine PER ROW ----
 // Measured in VICE's per-instruction profile: about half of an edge cell's ~210 cycles depend only
 // on WHICH ROW it is -- the row offset kr, the cap and `clc / adc kr / tay` on every height
 // sample, the dispatch to that row's store, the loop between rows -- yet were redone per cell.
 // Here each row is its own code with the row baked in: a sample is `ldy colH,x / lda T+8r,y`
 // (the wide tables below absorb the offset, indexed by the RAW height, so no cap), the stores
 // are direct (`sta row,y / sta mirror,y`), and the next row falls straight through. A column
-// dispatches once, at its first edge row. Step columns (cstepT is per COLUMN), and row 0, keep
-// the generic chooser: for row 0 the cap is not a no-op (CHI = 12 > 8 at K = -92).
+// dispatches once, at its first edge row. Step columns (cstepT is per COLUMN) keep the generic
+// chooser. Row 0 joined the chain when the cap went (2026-12-11): it was the one row where the cap
+// was not a no-op (CHI = 12 > 8 at K = -92), which flattened a wall's top edge at the screen's.
 // The stores name buffer A's addresses; ecPatch rewrites their high bytes for the buffer being
 // drawn, once a frame (~110 cycles), instead of a second copy of every row.
 const EDGECHAIN = process.env.EDGECHAIN !== '0' && PLAN === 3;
@@ -3265,16 +3259,20 @@ const ecF = v => Math.max(CLO, Math.min(CHI, v)) - CLO;
 const ecMT  = [...Array(ECW)].map((_, j) => ecF(j - ECOFF));
 const ecM16 = ecMT.map(v => v << 4);
 const ecM8  = [...Array(ECW)].map((_, j) => Math.max(0, Math.min(8, j - ECOFF)));
+// ecMT climbs 0..15 one step an entry from j = ECOFF + CLO, so ecM16 there is v << 4 for v = 0..15:
+// a x16 table for a clamp index, in place of four asl (4 cycles less, same or fewer bytes).
+const X16 = ECOFF + CLO;
+if (ecM16.slice(X16, X16 + 16).some((v, i) => v !== i << 4)) throw new Error('ecM16 + X16 is not a x16 table');
 const ecRow = r => {
   const a = 0xe000 + 40 * r, m = 0xe000 + 40 * (24 - r);
   // ldy leaves A and the flags alone, so each pair of lookups combines straight from the table
   // (ora/sbc abs,y), no scratch. The carry is clear on entry: every row after the first comes in
-  // by "bcc ecR", and the dispatch clears it before "jmp (jv)".
+  // by "bcc ecR", and the dispatch clears it before its jmp.
   // m = w1 + w2 >= thr is tested as thr - w1 - w2 - 1 < 0: the clear carry makes the first sbc
   // take the extra 1, and if that borrows the second takes one more, which only deepens a result
   // already negative. thr <= 16 and w <= 8 keep it in -18..15: no signed overflow, so N is the
   // answer and V is clear (thr's range is checked here).
-  if (r === 1 && Math.max(...[...Array(256)].map((_, i) => rampThrN(i))) > 100)
+  if (r === 0 && Math.max(...[...Array(256)].map((_, i) => rampThrN(i))) > 100)
     throw new Error('ecRow: a ramp threshold over 100 could overflow the chain\'s signed thr - w1 - w2 - 1');
   return `ecR${r}:  ldy colH,x              ; row ${r}: X = 4*column for the whole chain
         lda ecM16+${8 * r + 56},y
@@ -3303,15 +3301,15 @@ ${r < 12 ? `ecB${r}:  sta ${hx16(m)},y\n` : ''}${r < 12 ? `        lda #${r + 1}
 `;
 };
 const EC_SITES = [];
-for (let r = 1; r <= 12; r++) { EC_SITES.push([`ecA${r}`, (40 * r) >> 8]); if (r < 12) EC_SITES.push([`ecB${r}`, (40 * (24 - r)) >> 8]); }
+for (let r = 0; r <= 12; r++) { EC_SITES.push([`ecA${r}`, (40 * r) >> 8]); if (r < 12) EC_SITES.push([`ecB${r}`, (40 * (24 - r)) >> 8]); }
 // the store operands' high bytes for the buffer about to be drawn: baseHi + page offset (0..3)
 const ecPatch = () => [0, 1, 2, 3].map(k => (k === 0 ? '        ldx baseHi\n' : '        inx\n') +
   EC_SITES.filter(([, p]) => p === k).map(([l]) => `        stx ${l}+2`).join('\n')).join('\n');
-// kTab[R] = K + 148 (see the unsigned clamp tables): the generic chooser's index is h' + kTab[R],
-// h' capped, into ecMT/ecM16/ecM8. Screen rows 8R + 56 (h' <= 100: at most 252), tail 48 - 8i.
+// kTab[R] = K + 148 (see the unsigned clamp tables): the generic chooser's index is h + kTab[R]
+// into ecMT/ecM16/ecM8. Screen rows 8R + 56 (h + kTab <= 407), tail 48 - 8i.
 const kTab = [...Array(13)].map((_, R) => 8 * R - 92 + ECOFF)
   .concat(FALLTAIL ? [...Array(FTROWS)].map((_, i) => 8 * (-1 - i) - 92 + ECOFF) : []);
-if (kTab.some(k => k < 0 || k > 255)) throw new Error('kTab out of 0..255');
+if (kTab.some(k => k < 0 || k + 255 >= ECW)) throw new Error('kTab: h + kTab must index inside the wide tables for every h');
 // per cell-row: cell is fully solid when min height >= t1, fully blank when max < tb.
 // fill = h + 8R - 92, so solid at fill>=8 and blank at fill<=0.
 const t1Tab = [], tbTab = [];
@@ -10762,8 +10760,7 @@ joyv    = $67
 joyEor  = $68
 ; The overlay's private scratch block (pdBase/pdTmp/... at $6b-$70) is gone with the
 ; pixel plotter: the readout now pokes whole char codes, so it holds no renderer state.
-${READOUT ? 'ppPtr   = $71                   ; 2 bytes ($71/$72): readout row pointer (readout builds only)\n' : ''}kr      = $73                   ; per-row 8*cr-92: turns a height into a cell fill
-d018vm  = $74                   ; live video-matrix nibble; the raster IRQ ORs charset bits
+${READOUT ? 'ppPtr   = $71                   ; 2 bytes ($71/$72): readout row pointer (readout builds only)\n' : ''}d018vm  = $74                   ; live video-matrix nibble; the raster IRQ ORs charset bits
 ecode   = $1b
                                 ;   stub's address is looked up
 colc    = $75                   ; cell column, parked while the chains own X
@@ -10771,7 +10768,7 @@ rbv     = $76                   ; first cell row that is not fully ceiling
 rsv     = $77                   ; first cell row that is fully wall
 erow    = $78                   ; current row inside the edge run
 jv      = $79                   ; 2 bytes: EDGECHAIN's row vector (the run chains compile their page into the jmp)
-${DUMPH ? 'ep2     = $7b                   ; 2 bytes: mirrored-row store pointer (DUMPH only)\n' : ''}bufOff  = $7d                   ; 0 or 14: selects the chain set for the buffer being drawn
+${DUMPH ? 'ep2     = $7b                   ; 2 bytes: mirrored-row store pointer (DUMPH only)\n' : ''}
 nbnd    = $14                   ; delimiters the search pinned this frame
 bcur    = $18                   ; subIns/subEmt: the delimiter being sorted, and its swap
 bswp    = $19
@@ -10892,8 +10889,8 @@ rqH     = $80fc                 ; rqH (0..3) picks which quarter of the 1024-ent
                                 ; the last, so $cbf9 was never the live one. Removed rather
                                 ; than left as a trap for the next reader.
 cqtmp   = $80f2                 ; the colour this cell needs, while both its rows are queued
-cmtmp   = $86                   ; PLAN=3: calcM scratch, and the m it returns. m = w1 + w2 is
-cmv     = $b0                   ; the ninth index bit -- the two columns the bucket throws away
+cmv     = $b0                   ; the generic chooser's m + 1, m = w1 + w2: the two columns the
+                                ;   bucket throws away, which the threshold turns into a ninth bit
 ${PLAN === 2 ? `cqN     = $80f3                 ; entries in the colour queue
 cqp     = $3e                   ; 2 bytes: colour RAM pointer, flush only
 cqLo    = $8100                 ; colour queue: address low, high, and the value to write.
@@ -12930,7 +12927,27 @@ ${EDGECHAIN ? ecPatch() + '\n' : ''}        lda #$ff                ; VSPLIT: vs
         lda #14                 ; upper half of the entry tables = buffer B chains
         bne rfBufS              ; always
 rfBufA: lda #$00
-rfBufS: sta bufOff
+rfBufS: tax                     ; the buffer's offset into the chain entry tables, compiled into
+        clc                     ;   their readers' operands once a frame rather than added on every
+        adc #<blkLoT            ;   chain entry (~30 a frame). All 16 bits: the tables sit wherever
+        sta bkP+1               ;   compaction puts them, and may cross a page.
+        lda #>blkLoT
+        adc #$00                ; (and leaves the carry clear: the high byte never wraps)
+        sta bkP+2
+        txa
+        adc #<sldLoT
+        sta slP+1
+        lda #>sldLoT
+        adc #$00
+        sta slP+2
+        txa
+        adc #<edgLoT
+        sta edP1+1
+        sta edP2+1
+        lda #>edgLoT
+        adc #$00
+        sta edP1+2
+        sta edP2+2
         ; ---- which buffer's run cache? ----
         ; The chains repaint rows this buffer already holds whenever the run lengths have not
         ; changed since it was last drawn, two frames ago. Each buffer needs its OWN cache --
@@ -13079,12 +13096,10 @@ ${PARTIAL ? '        bcc rfEdgeD\n' : '        cmp #$00\n        beq rfEdgeD\n'}
         sta chdN
         lda rbv                 ; the chain entry wants A = rb again
 ` : ''}
-        clc
-        adc bufOff
         tay
-        lda blkLoT,y
+bkP:    lda blkLoT,y            ; operand + the buffer's offset (rfBufS)
         sta bkJmp+1             ; the low byte only: both buffers' chains share a page (see chainPg)
-        ldx colc
+                                ; (X = colc still: both ways here come from a sta cwA,x)
         lda #${hx(BLANK)}       ; A must be loaded last: the chain stores it as-is
 bkJmp:  jmp bkA12               ; -> descending chain -> jmp rfEdge
         ; The other side of the clamp: rs = rb, so there is no edge band and a ceiling with no
@@ -13102,110 +13117,67 @@ rfEdge: lda rbv
         cmp rsv
         bcs rfSoJ
 rfEdgeD:${EDGCHK ? ' inc edcN                ; this column has a band\n       ' : ''} sta erow
-${EDGECHAIN ? `        tay                     ; EDGECHAIN: row 0 keeps the generic chooser (see ecRow)
-        beq rfEdgeL
+${EDGECHAIN ? `        tay                     ; EDGECHAIN: every row, 0..12, has its own code (see ecRow)
         lda cstepT,x            ; a step column: the generic chooser for all its rows (X = colc: from
                                 ;   pmCl, and the ceiling chain is all sta abs,x)
         and #$03
         bne rfEdgeL
         lda col4T,x
         tax                     ; X = 4*column, which every row of the chain samples from
-        lda ecLoT-1,y
-        sta jv
-        lda ecHiT-1,y
-        sta jv+1
+        lda ecJLoT,y
+        sta ecJ+1               ; the low byte only: the jmp table is on one page (see ecJT0)
         clc                     ; the chain's rows add with the carry clear and never set it
-        jmp (jv)                ;   (rfCw1's beq can bring it in set)
+ecJ:    jmp ecJT0               ;   (rfCw1's beq can bring it in set) -> jmp ecR<row>
 ` : ''}
+        ; ---- the generic chooser: step columns, the fall's tail (and every row, with EDGECHAIN=0) ----
+        ; A sample is "ldy colH,x / lda W,y" into one of the wide tables (ecMT/ecM16/ecM8, see
+        ; ECOFF), whose row offset kTab is patched into the LOW byte of the operand here, once a
+        ; cell: the tables are page-aligned and kTab + h <= 407 stays inside them, so the raw
+        ; height indexes them directly. No cap and no "clc / adc kr" per sample, as in the chain.
+        ; (The cap at 100 was there to keep h + K inside a signed byte, which the wide tables
+        ; stopped needing on 2026-10-05; on rows 1..12 it was a no-op, as the chain shows.)
 rfEdgeL:
 ${RAYCNT ? '        inc edgN\n' : ''}${NOEDGE ? `        lda #${hx(SOLID)}
         sta ecode
         jmp rfStore
 ` : ''}        ldy erow
         lda kTabT,y
-        sta kr
-        ldx colc
-        lda col4T,x
-        tax                     ; X = 4*column -> logical column of this cell
-        lda colH,x              ; cap here, not over all 160 columns: (h + K) has to fit a
-        ${capCmp()}                ; signed byte, and colH is deliberately left uncapped so the
-        bcc rfCp0               ; interpolator's merged spans stay linear
-        lda #100
-rfCp0:  clc
-        adc kr
-        tay
-        lda ecM16,y
-        sta hh0                 ; left level, already shifted into the high nibble
-        lda colH+3,x
-        ${capCmp()}
-        bcc rfCp3
-        lda #100
-rfCp3:  clc
-        adc kr
-        tay
-        lda ecMT,y
-        sta hh1                 ; right level (0..12)
-        ldy colc                ; through Y, NOT X: X still holds 4*col from the h0/h3 loads
-        lda cstepT,y            ; above, and the ramp path's inlined calcM below needs it. The
+        sta eS1+1
+        sta eS2+1
+        sta eS0+1
+        sta eS3+1
+        sta eSM+1
+        ldy colc
+        ldx col4T,y             ; X = 4*column for every sample
+        ; m = w1 + w2, the two columns the bucket index does not carry, is needed on both paths
+        ; (unless the slot's threshold is 0), so it is formed once, up front, as m + 1: then
+        ; "thr < m + 1" is "m >= thr" -- the hi half -- and thr = 0 lands there on its own.
+        ldy colH+1,x
+eS1:    lda ecM8,y              ; the LEVEL 0..8, which the offline thresholds were computed on
+        ldy colH+2,x
+        sec
+eS2:    adc ecM8,y
+        sta cmv                 ; m + 1
+        ldy colH,x
+eS0:    lda ecMT,y              ; left clamp index (0..15)
+        sta hh0
+        ldy colH+3,x
+eS3:    lda ecMT,y              ; right
+        sta hh1
+        ldy colc
+        lda cstepT,y
         and #$03                ; mask subBnd's cell mark; only the POSITION selects a step
-        bne rfStep              ; step path clobbers X anyway and rebuilds 4*col for itself.
-        lda hh0                 ; single face: ramp, index = wL*16 + wR
-        ora hh1                 ; hh0 is already <<4, straight from clmp16
+        bne rfStep
+        ldy hh0                 ; single face: ramp, index = wL*16 + wR
+        lda ecM16+${X16},y        ; (the x16 table: see X16)
+        ora hh1
         tay
-${PLAN === 2 ? `        sty bidx                ; the pair's threshold is indexed the same way as its code
-        lda #$00
-        sta thsel
-        lda rampT,y
-        jmp rfStore             ; (the ramp is the common case; see rfStore below)` : PLAN === 3 ? `        ; The ninth bit of the index. The byte in Y is two of the cell's four columns; m is the
-        ; other two, and the per-bucket threshold turns it into one bit. Carry from the compare
-        ; picks the table, so no wide arithmetic is needed -- the tables are page-aligned and the
-        ; index stays a byte in Y.
-        ; ---- and 44% of slots do not have a ninth bit at all ----
-        ; m is clamp8T + clamp8T, two levels of 0..8, so it can never be negative and "m >= 0"
-        ; is a tautology. A threshold of ZERO therefore means "always the hi half, whatever m
-        ; is" -- which makes it the exact encoding for "the plan never allocated this slot a
-        ; second codeword". Reading the threshold FIRST and bailing on zero skips calcM
-        ; entirely: 83 cycles an edge cell, on 435 of 985 slots, for a 7-cycle test and no
-        ; change to a single pixel. The build normalises every lo == hi slot to zero (see
-        ; rampThrN) so the test catches all of them, not just the 314 that were already zero.
-        sty bidx
-        lda rampThrT,y
-        beq rmpHi
-        sta cmv                 ; cmv held m across the kpos dispatch; the threshold needs it
-                                ; more, and m no longer has to survive anything
-        ; ---- calcM, inlined on the ramp path only ----
-        ; X still holds 4*col, which is why the cstepT test above went through Y. As a
-        ; subroutine this rebuilt it from colc on EVERY edge cell -- ldx colc / lda col4T,x /
-        ; tax, plus the jsr/rts: 21 cycles, on the ~45 of 48 edge cells a frame that are ramps.
-        ; The three step sites still call calcM; they clobber X and only 2.7 cells a frame
-        ; reach them, so a second inlined copy there would be 40 bytes for nothing.
-        lda colH+1,x
-        ${capCmp()}                ; same cap as the endpoints: (h + K) must fit a signed byte
-        bcc rmpM1
-        lda #100
-rmpM1:  clc
-        adc kr
-        tay
-        lda ecM8,y           ; the LEVEL 0..8, not clampT's 0..15 clamp index
-        sta cmtmp
-        lda colH+2,x
-        ${capCmp()}
-        bcc rmpM2
-        lda #100
-rmpM2:  clc
-        adc kr
-        tay
-        lda ecM8,y
-        clc
-        adc cmtmp               ; A = m
-        ldy bidx
+        lda rampThrT,y          ; the slot's threshold for its ninth index bit (0: none)
         cmp cmv
-        bcs rmpHi
+        lda rampThi,y           ; (lda leaves the carry)
+        bcc rfStore             ; thr < m + 1: the hi half
         lda rampTlo,y
         jmp rfStore
-rmpHi:  lda rampThi,y
-        jmp rfStore` : `        lda rampT,y
-        jmp rfStore             ; (the ramp is the common case; see rfStore below)`}
         ; A face boundary inside the cell -- a genuinely vertical step, whose position the
         ; renderer reads straight out of cstepT rather than inferring. The old scheme drew a
         ; flat plateau up to that column, but the near wall is still receding across it, so
@@ -13220,97 +13192,58 @@ rfStep: sta kpos                ; boundary position, 1..3
         sbc rbv
         cmp #$03
         bcc vsNo
-        jsr vsPrep              ; side, far-top row and split code for this column
-vsNo:
-        lda hh0                 ; hh0 arrives pre-shifted for the ramp path; undo that here
-        lsr
-        lsr
-        lsr
-        lsr
-        tax
-        lda qIdxAT,x
+        jsr vsPrep              ; side, far-top row and split code for this column (keeps X)
+vsNo:   ldy hh0
+        lda qIdxAT,y
         asl
         asl
-        asl
-        sta tmp                 ; qA*8, the row of qmT
-        ldx hh1
-        lda qIdxBT,x
+        asl                     ; qA*8, the row of qmT (< 256: so the carry is clear)
+        sta tmp
+        ldy hh1
+        lda qIdxBT,y
         sta qbv
-        ldx colc                ; recompute 4*column: cheaper than storing it on every edge
-        lda col4T,x             ;   cell when only the 2.7 step cells a frame need it
-        clc
+        txa                     ; 4*column
         ldy kpos                ; qmColT = 0,1,1,2 -- never w[0], which qA already covers
         adc qmColT,y
         tax
-        lda colH,x
-        ${capCmp()}                ; same cap as the endpoints: (h + K) must fit a signed byte
-        bcc rfMc
-        lda #100
-rfMc:   clc
-        adc kr
+        ldy colH,x
+eSM:    lda ecMT,y
         tay
-        lda ecMT,y
-        tax
-        lda qIdxMT,x
+        lda qIdxMT,y
         ora tmp                 ; qA*8 + qM
         tay
         lda qmT,y               ; -> qA*(LM*LB) + qM*LB, folded so there is no multiply here
-        clc
-        adc qbv
-        tay
-${PLAN === 2 ? `        sty bidx
-        lda kpos                ; 1..3, and thsel 0 is the ramp -- so kpos IS the selector
-        sta thsel
-` : ''}${PLAN === 3 ? `        sty bidx                ; calcM is NOT called yet -- see the ramp path: the threshold
-                                ; decides whether it is needed at all, and the threshold to read
-                                ; depends on kpos, so the dispatch has to come first now. Y holds
-                                ; the slot index throughout; nothing below disturbs it.
-` : ''}        lda kpos
+        adc qbv                 ; (the carry is still clear: 4*column + 2 < 256)
+        tay                     ; the slot
+        lda kpos
         cmp #$02
         beq rfSt2
         bcs rfSt3
-${PLAN === 3 ? `        lda stepThrT1,y
-        beq st1h                ; threshold 0: no second codeword for this slot, skip calcM
-        sta cmv
-        jsr calcM
-        ldy bidx
+        lda stepThrT1,y         ; each: the threshold against m + 1, as on the ramp path
         cmp cmv
-        bcs st1h
+        lda stepT1hi,y
+        bcc rfStore
         lda stepT1lo,y
         jmp rfStore
-st1h:   lda stepT1hi,y
-        jmp rfStore
 rfSt2:  lda stepThrT2,y
-        beq st2h
-        sta cmv
-        jsr calcM
-        ldy bidx
         cmp cmv
-        bcs st2h
+        lda stepT2hi,y
+        bcc rfStore
         lda stepT2lo,y
         jmp rfStore
-st2h:   lda stepT2hi,y
-        jmp rfStore
 rfSt3:  lda stepThrT3,y
-        beq st3h
-        sta cmv
-        jsr calcM
-        ldy bidx
         cmp cmv
-        bcs st3h
+        lda stepT3hi,y
+        bcc rfStore
         lda stepT3lo,y
-        jmp rfStore
-st3h:   lda stepT3hi,y` : `        lda stepT1,y
-        jmp rfStore
-rfSt2:  lda stepT2,y
-        jmp rfStore
-rfSt3:  lda stepT3,y`}
         ; Store it at this row and its mirror. This used to hand-build two 16-bit pointers
         ; -- rowLoT/rowHiT + colc with the carry, twice -- and store through them: 85 cycles
         ; to write two bytes. The stub has both addresses baked in and takes the column from
         ; X, exactly like the run chains, so the addressing mode does the arithmetic instead.
-rfStore:sta ecode
-${EDGCHK ? `        ldy erow                ; EDGCHK: would this write change the cell? Compare against what
+        ; The code stays in A throughout: only X and Y do the addressing.
+rfStore:
+${EDGCHK ? `        sta ecode
+        ldy erow                ; EDGCHK: would this write change the cell? Compare against what
         lda ehgLoT,y            ;   the same cell held last frame. Row base is patched in rather
         sta ehgA+1              ;   than indexed, because erow*64+colc is 0..831 and will not fit
         sta ehgB+1              ;   an index register.
@@ -13325,72 +13258,14 @@ ehgA:   cmp $ffff,x
 ehgM:   lda ecode
 ehgB:   sta $ffff,x
         lda ecode
-` : ''}
-${PLAN === 2 ? `        ; ---- which half of the pair does this cell show? ----
-        ; The bucket is two of the four columns, because a 4D index is what costs -- not the
-        ; data, which colH has all along. So one add and one table compare recover most of what
-        ; the bucket threw away: m = w1 + w2 against a threshold chosen per bucket offline.
-        ; Measured at 99% of what a perfect oracle bit would be worth.
+` : ''}        ldy erow
+edP1:   ldx edgLoT,y            ; operand + the buffer's offset (rfBufS; the fall's tail sets its own)
+        stx edJmp1+1            ; the low byte only: every edge stub is on edA0's page (see chainPg)
         ldx colc
-        lda col4T,x
-        tax
-        lda colH+1,x
-        ${capCmp()}                ; same cap as the endpoints: (h + K) must fit a signed byte
-        bcc rcM1
-        lda #100
-rcM1:   clc
-        adc kr
-        tay
-        lda ecM8,y           ; LEVEL 0..8, matching the offline thresholds -- not clampT
-        sta cqtmp               ; free scratch: the colour is not chosen until below
-        lda colH+2,x
-        ${capCmp()}
-        bcc rcM2
-        lda #100
-rcM2:   clc
-        adc kr
-        tay
-        lda ecM8,y
-        clc
-        adc cqtmp               ; A = m, and the compares below only need the carry
-        ldy bidx
-        ldx thsel
-        beq rcRamp
-        dex
-        beq rcS1
-        dex
-        beq rcS2
-        cmp stepThrT3,y
-        jmp rcSet
-rcS1:   cmp stepThrT1,y
-        jmp rcSet
-rcS2:   cmp stepThrT2,y
-        jmp rcSet
-rcRamp: cmp rampThrT,y
-rcSet:  lda #$08                ; carry set: m >= thr -> the FULLER half -> 11 reads black
-        bcs rcHave
-        lda #$09                ; sparser half -> 11 reads white, so those rows drop out
-rcHave: sta cqtmp
-        ldy erow                ; queue this row and its mirror; renderSym writes both
-        jsr cqPush
-        lda #24
-        sec
-        sbc erow
-        tay
-        jsr cqPush
-` : ''}lda erow
-        clc
-        adc bufOff
-        tay
-        lda edgLoT,y
-        sta edJmp1+1            ; the low byte only: every edge stub is on edA0's page (see chainPg)
-        ldx colc
-        lda ecode
 edJmp1: jmp edA0                ; -> edA<row>/edB<row> -> inc erow -> jmp rfEdgeL
         ; ---- solid run: rows rs .. 12 ----
-${EDGECHAIN ? `        ; ---- EDGECHAIN: rows 1..12, one routine each (see ecRow) ----
-${[...Array(12)].map((_, i) => ecRow(i + 1)).join('')}ecLoT:  !byte ${[...Array(12)].map((_, i) => `<ecR${i + 1}`).join(',')}
-ecHiT:  !byte ${[...Array(12)].map((_, i) => `>ecR${i + 1}`).join(',')}
+${EDGECHAIN ? `        ; ---- EDGECHAIN: rows 0..12, one routine each (see ecRow) ----
+${[...Array(13)].map((_, r) => ecRow(r)).join('')}ecJLoT: !byte ${[...Array(13)].map((_, r) => `<ecJT${r}`).join(',')}
 ` : ''}        ; ---- and a DEAD BAND on that choice, or a concave corner dithers ----
         ; The two candidates are adjacent columns, so at a CONCAVE corner -- where the faces meet
         ; at the same depth -- their heights are near-tied and the comparison flips as they cross.
@@ -13481,14 +13356,11 @@ vsChk:  ldx vsOn                ; ---- VSPLIT: inside THIS column's stack? ----
         bne rfEdgeL             ; no: the ordinary selection
         cmp vsRow               ; A = erow: before the far top's row, the pure split
         bcs vsEnd
-        clc
-        adc bufOff
         tay
-        lda edgLoT,y
-        sta edJmp2+1
+edP2:   ldx edgLoT,y            ; operand + the buffer's offset (rfBufS)
+        stx edJmp2+1
         ldx colc
         lda vsCode
-        sta ecode
 edJmp2: jmp edA0                ; -> edA<row> -> inc erow -> jmp rfEdgeT
 vsEnd:  lda #$ff                ; the far top's row and below: back to real selection
         sta vsOn
@@ -13536,12 +13408,11 @@ ${EDGCHK ? `        lda #$0d                ; rows this chain WRITES: rs..12
         adc chdN
         sta chdN
         lda rsv
-` : ''}rfSlE:  clc                     ; seamDrw joins here, with A = the run's first row
-        adc bufOff
-        tay
-        lda sldLoT,y
+` : ''}rfSlE:  tay                     ; seamDrw joins here, with A = the run's first row (and, like every
+                                ;   way in, X = colc: the chain stores and seamT,x below need it)
+slP:    lda sldLoT,y            ; operand + the buffer's offset (rfBufS)
 ${SLBR ? `        sta slBr+1              ; a computed BRANCH: sldLoT holds each entry's offset from slBr+2.
-        ldx colc                ;   The same cycles as a jmp, but no page to own: chain A is just
+                                ;   The same cycles as a jmp, but no page to own: chain A is just
         ${SEAMS ? 'lda seamT,x             ; SOLID, or this column\'s seam variant' : `lda #${hx(SOLID)}`}
 slBr:   bne slB0                ; (never 0 -- asserted -- so always taken) ahead of rfSolX, and
 ${chainSrc('slB', SCR_B, ROWSA, null)}
@@ -13549,7 +13420,6 @@ ${chainSrc('slB', SCR_B, ROWSA, null)}
                                 ; path (rfSlSm) sits after rfNext so the cache's beq/bcs rfNext and
                                 ; rfSolid's bne rfSlSm all stay branches (asserted: see SLBR)
 ` : `        sta slJmp1+1            ; the low byte only: both buffers' chains share a page (see chainPg)
-        ldx colc
         ${SEAMS ? 'lda seamT,x             ; SOLID, or this column\'s seam variant' : `lda #${hx(SOLID)}`}
 slJmp1: jmp slA0                ; -> ascending chain -> jmp rfNext
 `}rfNext: ldx colc
@@ -13578,35 +13448,7 @@ rfCb3:  sta cbA,x               ; and the column redraws. It must be STORED WITH
         jmp seamDrw             ; seam columns draw their run out at SEAM_BLK, which is the whole
                                 ; cost here: the block below ORB_SMALL has no room for the rest
 ` : ''}
-${PLAN === 3 ? `
-; calcM: A = w1 + w2, the two columns the bucket index does not carry. Same cap and clamp the
-; endpoints get -- (h + K) must fit a signed byte, and clampT is the only thing that turns a
-; height into a level. A subroutine rather than inlined twice: 12 cycles of jsr/rts against
-; ~40 bytes duplicated, on a path that already costs ~50.
-calcM:  ldx colc
-        lda col4T,x
-        tax
-        lda colH+1,x
-        ${capCmp()}
-        bcc cm1
-        lda #100
-cm1:    clc
-        adc kr
-        tay
-        lda ecM8,y           ; the LEVEL 0..8, not clampT's 0..15 clamp index
-        sta cmtmp
-        lda colH+2,x
-        ${capCmp()}
-        bcc cm2
-        lda #100
-cm2:    clc
-        adc kr
-        tay
-        lda ecM8,y
-        clc
-        adc cmtmp
-        rts
-` : ''}${PLAN === 2 ? `
+${PLAN === 2 ? `
 ; cqPush: queue colour RAM cell (Y = char row, colc = column) = cqtmp. The cap is a real bound,
 ; not a guess -- the build asserts the worst sampled frame against it, exactly as the old colour
 ; queue did, because an overflow here is a wrong-coloured cell rather than a crash and would go
@@ -15415,22 +15257,16 @@ hzLd:   lda $ff00,y             ; PATCHED high byte; low byte 0, so abs,y never 
         rts
 hzFar:  cpx #16
         bcs hz3
-        lsr                     ; remH 8-15: >>6
-        lsr
-        lsr
-        lsr
-        lsr
-        lsr
+        asl                     ; remH 8-15: >>6, as the top two bits rotated round to the bottom
+        rol                     ;   (bit 7 -> carry -> bit 0, then bit 6 behind it)
+        rol
+        and #$03
         ora hzBaseT,x
         tay
         jmp hzPg
-hz3:    lsr                     ; remH 16-23: >>7
-        lsr
-        lsr
-        lsr
-        lsr
-        lsr
-        lsr
+hz3:    asl                     ; remH 16-23: >>7, the top bit rotated round
+        rol
+        and #$01
         ora hzBaseT,x
         tay
         jmp hzPg
@@ -22794,10 +22630,8 @@ abLp:   jsr arcPx
         sta apBase              ; 8*row
         lda apPrev
         jsr arcLvl
-        asl
-        asl
-        asl
-        asl               ; hi<<4 | lo: packing two 4-bit LEVELS, not a cell
+        tax                     ; (X is free: arcPx reloads it, and Y is the edge index)
+        lda ecM16+${X16},x        ; hi<<4 | lo: packing two 4-bit LEVELS, not a cell (x16: see X16)
         sta apIdx
         lda apCur
         jsr arcLvl
@@ -23735,7 +23569,10 @@ qmT:    !byte ${qmT.join(',')}
 ${PLAN === 3 ? '' : `rampT:  ${chunk(rampT).trim()}`}
 ${chainSrc('bkA', SCR_A, ROWSD, 'rfEdge')}
 ${chainSrc('bkB', SCR_B, ROWSD, 'rfEdge')}
-${SLBR ? '' : `${chainSrc('slA', SCR_A, ROWSA, 'rfNext')}
+${EDGECHAIN ? `; EDGECHAIN's row dispatch: a jmp per row, here in the ceiling chains' page (156 bytes of it), so
+; rfEdgeD patches one byte of a jmp (ecJ) instead of both of a vector for jmp (): 5 cycles a column
+${[...Array(13)].map((_, r) => `ecJT${r}:${r < 10 ? ' ' : ''} jmp ecR${r}`).join('\n')}
+` : ''}${SLBR ? '' : `${chainSrc('slA', SCR_A, ROWSA, 'rfNext')}
 ${chainSrc('slB', SCR_B, ROWSA, 'rfNext')}`}
 ${edgeSrc('edA', SCR_A)}
 ${edgeSrc('edB', SCR_B)}
@@ -27673,6 +27510,7 @@ ${SEAMHALF ? `        ; gap = 8*start + h - 100, the black space between the wal
         cmp #13
         bcs sdNext              ; the half row WAS the whole line
 ` : ''}sdFull: lda sdRow
+        ldx colc                ; (X held h AND 7 on the half-row way here)
         jmp rfSlE               ; rfSlDr's own entry into the chain, from row sdRow: it loads
                                 ;   seamT,x too, so the line's code is what the chain stores
 sdNext: jmp rfNext
@@ -28623,10 +28461,7 @@ ofyOk:  sta ofy
 ; Called once, on the top step cell of the column (kpos is set). Rows after that one and strictly
 ; before vsRow are the pure split; vsRow itself, the far top, gets a real selection. The taller
 ; end is the near wall. Out of line because the main block is within 20 bytes of its ceiling.
-vsPrep:
-        ldx colc
-        lda col4T,x
-        tax
+vsPrep:                         ; X = 4*column (the chooser's), and it is left so
         lda colH,x              ; left height...
         cmp colH+3,x            ; ...against right
         bcc vsRgt
@@ -29172,23 +29007,20 @@ ${FALLTAIL ? `
 ; row 25 IS cell row -1 -- and rfEdgeL already takes a cell row in erow and a column in colc and
 ; picks the right ramp or step glyph for it. Five more kTab entries give it the K for rows -1..-5,
 ; five more chain entries give rfStore somewhere to put the answer, and it walks the columns.
-; The step path, VSPLIT and calcM all come along for free because it IS the chooser.
+; The step path and VSPLIT come along for free because it IS the chooser, and so do the tables:
+; the tail's kTab entries (48 down to 0) index the same wide tables, with the raw height.
+; (Until 2026-12-11 the chooser capped every height, and this routine patched the cap to 200 and
+; back -- which sent every h >= 200 to 100, a blank cell, on the rows where it should be solid.)
 ;
-; No height cap here, unlike the on-screen path: that cap exists because K is +4 at the horizon,
-; where an uncapped h would wrap the index. Up here K is -100 to -132, so h - 100 is what the
-; tables want, and they already handle both ends -- clampT saturates at 15 (solid) going up and
-; is 0 (blank) through the wrapped negatives.
-;
-; bufOff 15 + erow 13..17 lands on chain entries 28..32, clear of buffer A's 0..13 and B's 14..27.
+; erow 13..19 at offset 15 lands on edgLoT's entries 28..34, clear of buffer A's 0..13 and B's 14..27.
 ; rsv 18 keeps rfEdgeT looping, and edT4 returns instead of chaining, which ends the column.
 fallTail:
-        lda #200                ; tail rows: K is -100..-148, so 200 is already fully solid -- the
-${hCapPatch()}
-                                ;   cap only keeps h' + kTab (<= 200 + 48) inside a byte
-        lda #$ff                ; ...and no VSPLIT stack: vsOn names a column, and renderSym's
+        lda #$ff                ; no VSPLIT stack: vsOn names a column, and renderSym's
         sta vsOn                ;   last one could match a tail column
-        lda #15                 ; erow 13..17 + 15 -> chain entries 28..32
-        sta bufOff
+        lda #<edgLoT+15         ; erow 13..19 + 15 -> edgLoT's entries 28..34 (renderSym puts its
+        sta edP1+1              ;   own offset back at its next entry, in rfBufS)
+        lda #>edgLoT+15
+        sta edP1+2
         ldx #39
 ftCol:  stx colc
         lda col4T,x
@@ -29228,21 +29060,8 @@ ftNext: ldy ftR
         ldx colc
         dex
         bpl ftCol
-        lda #101                ; and back, before anything renders the screen again
-${hCapPatch()}
-        lda #$00                ; ...and bufOff, which rfStore turns into a chain index. Left at
-        sta bufOff              ;   15 it points the NEXT store at entries 28..34 -- the tail's
-                                ;   own stubs, which write into fallTailB. The background render
-                                ;   of the destination room runs DURING the drop, so this is not
-                                ;   hypothetical.
         rts
         ; ---- the tail's data and store stubs ----
-; hCap (now the IMMEDIATE operand of every capCmp site): the height cap the cell chooser applies. 101 for the screen,
-                                ;   where K is +4 at the horizon and an uncapped h would wrap the
-                                ;   index; $ff for the tail rows, where K is -100 to -132 and the
-                                ;   cap is the whole problem -- it flattens every wall with h>100
-                                ;   to exactly 100, so all the edge cells pick the SAME glyph and
-                                ;   the boundary comes out as a staircase of whole cells.
 ftMin:  !byte 0
 ftMax:  !byte 0
 ftR:    !byte 0
@@ -30622,6 +30441,9 @@ try {
     for (const n of ents.split(',').filter(n => n !== '0'))
       if ((r.labels[n] >> 8) !== (r.labels[pg] >> 8)) throw new Error(
         `chain entry ${n} at ${hx16(r.labels[n])} is not on ${pg}'s page (${hx16(r.labels[pg] & 0xff00)}): its jmp's high byte is compiled in`);
+  // EDGECHAIN: ecJ patches only the low byte of its jmp, so all of ecJT0..12 must share a page
+  if (EDGECHAIN && (r.labels.ecJT0 >> 8) !== (r.labels.ecJT12 >> 8)) throw new Error(
+    `ecJT0..12 at ${hx16(r.labels.ecJT0)} cross a page: ecJ's jmp has its high byte compiled in`);
   // SLBR: every solid entry within slBr's reach, and the branch always taken -- whatever A holds there
   // (SOLID, a seam line's code or a face/curtain mark: what seamT can hold) must not be 0
   if (SLBR) {
