@@ -15376,13 +15376,16 @@ smC:    clc                     ; the low add carried: 1 more into the high byte
 ; double buffering, so the handler ORs the charset bits onto the live value in d018vm
 ; rather than writing a constant.
 ; The CPU stacks only PC and P, so the registers are this routine's job now. The KERNAL used
-; to push A/X/Y before jmp ($0314), which is why the tail below pulls three bytes -- that tail
-; was always here, and without these four pushes it would return with the stack out of step.
+; to push A/X/Y before jmp ($0314), and this pushed all three the same way until 2026-12-11. Now
+; only A goes on the stack; X and Y are stored into the ldx/ldy immediates the tail restores them
+; from (irqd), 8 cycles an interrupt less (~40-60 a frame: 5-8 interrupts). Safe because nothing
+; in the handler re-enables interrupts, so it never runs inside itself. The entry stays 13 CYCLES,
+; as the four pushes were (3 + 4 + 4 + 2): every split's store is timed from here (see the nops
+; at irqCm2), and the build checks the count.
 irq:    pha
-        txa
-        pha
-        tya
-        pha
+        stx irqX+1
+        sty irqY+1
+        nop                     ; TIMING: pads the entry to the pushes' 13 cycles
         lda $d019
         and #$01
         beq irqd                ; not a raster IRQ
@@ -15485,10 +15488,8 @@ palRas: !byte 0
 palF:   !byte 0                 ; 1 = a PAL C64: written by the boot body from $02a6, read by the IRQ
 irqd:   lda #$ff
         sta $d019
-        pla
-        tay
-        pla
-        tax
+irqY:   ldy #$00                ; PATCHED: the interrupted code's Y (irq)
+irqX:   ldx #$00                ; PATCHED: ...and X
         pla
         rti
 
@@ -29692,6 +29693,25 @@ for (const [A, a] of [['X', 'x'], ['Y', 'y']]) {
   const body = hit.slice(0, hit.search(/^\s+jmp cidx\b|^cidx:/m));
   if (new RegExp(`\\bdd${a}H?\\b`).test(body))
     throw new Error(`castRay: cwall${A} uses dd${a} -- the hit distance is sd${a} as-is (see cstep${A})`);
+}
+// ---- the raster IRQ's entry: 13 cycles, and the handler never runs inside itself (see irq) ----
+// X and Y are saved into the tail's ldx/ldy immediates, so a second entry before the tail would
+// overwrite them: no cli between irq and irqd. And every split is timed from the entry, which the
+// three pushes made 13 cycles: whatever saves the registers must take exactly that.
+{
+  const body = asm.slice(asm.search(/^irq:/m), asm.search(/^irqd:/m));
+  if (/^\s*(?:\w+:)?\s*cli\b/im.test(body)) throw new Error('irq: a cli between irq and irqd -- the handler would run inside itself and lose X/Y');
+  const entry = body.slice(0, body.search(/\blda \$d019\b/));
+  const CY = { pha: 3, nop: 2, txa: 2, tya: 2, 'stx abs': 4, 'sty abs': 4, 'sta abs': 4 };
+  let cy = 0;
+  for (const l of entry.split('\n')) {
+    const c = l.replace(/;.*/, '').replace(/^\w+:/, '').trim();
+    if (!c) continue;
+    const k = /^(st[axy]) /.test(c) ? `${c.slice(0, 3)} abs` : c;
+    if (!(k in CY)) throw new Error(`irq: "${c}" in the entry -- the 13-cycle check does not know it`);
+    cy += CY[k];
+  }
+  if (cy !== 13) throw new Error(`irq: the entry takes ${cy} cycles, not 13 -- every raster split is timed from it`);
 }
 // ---- SHY's precondition (see STY_COLH_X) ----
 // SHY abs,X stores Y AND (high byte + 1), so it is a plain "sty abs,x" only on page $fe, and only

@@ -585,10 +585,10 @@ hlv     = $ec                  ; which hole is live (hlvOf, its x32 line-of-sigh
 ohF     = $909b                  ; the rung's flag byte: bit 0 hmag, bit 1 two sprites, bit 2 vmag
 pcell   = $909c                  ; the cell the player stands in, for the hole's LOS gate
 odb     = $ada7                  ; DBGORB scratch: six bytes shown as hex on screen row 3
-obX     = $36bd
-obY     = $36c5
-obP     = $36cd
-obC     = $36d5                  ; per-sprite state, flushed to the VIC in the border
+obX     = $36c0
+obY     = $36c8
+obP     = $36d0
+obC     = $36d8                  ; per-sprite state, flushed to the VIC in the border
 ofx     = $b5fb
 ofy     = $b5fc
 kxc     = $b5fd
@@ -679,7 +679,7 @@ ohL     = $65                 ; the span being tested: its left column, and the 
 ohBX    = $4f
 ocolN   = $86                 ; centre column went left of 0: ocol holds the magnitude
 
-bndT    = $367d                 ; columns where a face or saturation state begins ($40 max)
+bndT    = $3680                 ; columns where a face or saturation state begins ($40 max)
                                 ; MOVED OFF $7f00 (2026-09-26). It is 64 bytes and it was
                                 ;   holding a page down on its own -- the best ratio in the
                                 ;   build -- while the 192 above it sat free. Emptying it
@@ -4476,13 +4476,16 @@ smC:    clc                     ; the low add carried: 1 more into the high byte
 ; double buffering, so the handler ORs the charset bits onto the live value in d018vm
 ; rather than writing a constant.
 ; The CPU stacks only PC and P, so the registers are this routine's job now. The KERNAL used
-; to push A/X/Y before jmp ($0314), which is why the tail below pulls three bytes -- that tail
-; was always here, and without these four pushes it would return with the stack out of step.
+; to push A/X/Y before jmp ($0314), and this pushed all three the same way until 2026-12-11. Now
+; only A goes on the stack; X and Y are stored into the ldx/ldy immediates the tail restores them
+; from (irqd), 8 cycles an interrupt less (~40-60 a frame: 5-8 interrupts). Safe because nothing
+; in the handler re-enables interrupts, so it never runs inside itself. The entry stays 13 CYCLES,
+; as the four pushes were (3 + 4 + 4 + 2): every split's store is timed from here (see the nops
+; at irqCm2), and the build checks the count.
 irq:    pha
-        txa
-        pha
-        tya
-        pha
+        stx irqX+1
+        sty irqY+1
+        nop                     ; TIMING: pads the entry to the pushes' 13 cycles
         lda $d019
         and #$01
         beq irqd                ; not a raster IRQ
@@ -4587,10 +4590,8 @@ palRas: !byte 0
 palF:   !byte 0                 ; 1 = a PAL C64: written by the boot body from $02a6, read by the IRQ
 irqd:   lda #$ff
         sta $d019
-        pla
-        tay
-        pla
-        tax
+irqY:   ldy #$00                ; PATCHED: the interrupted code's Y (irq)
+irqX:   ldx #$00                ; PATCHED: ...and X
         pla
         rti
 
