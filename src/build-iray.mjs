@@ -21119,7 +21119,14 @@ ${HAS_CORNER ? `opsH:   cpx lvlCorT             ; ...except the CORNER exit: a n
 ` : ''}opsS:   jsr slOn
         jsr ${HAS_IDOL ? 'orbProjC' : 'orbProj'}
         php                     ; the carry is orbProj's answer
-        jsr slOff
+        lda slF                 ; slOff, inline (2026-12-11; its only caller): the saved terms back
+        sta kfL
+        lda slFH
+        sta kfH
+        lda slR
+        sta krL
+        lda slRH
+        sta krH
         plp
         rts
 ; slOn: the offset o from orbXCT/orbYCT is angSlFT as a SIGNED byte -- +f before the halfway
@@ -21212,15 +21219,6 @@ krA1:   clc
         sta krL
         txa
         adc krH
-        sta krH
-        rts
-slOff:  lda slF                 ; the saved terms back
-        sta kfL
-        lda slFH
-        sta kfH
-        lda slR
-        sta krL
-        lda slRH
         sta krH
         rts
 ` : ''}
