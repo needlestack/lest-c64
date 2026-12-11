@@ -2870,8 +2870,11 @@ const qIdxBT = [...Array(CN)].map((_, v) => qIdxB(v + CLO));
 // The X and Y copies were textual twins (2,601 characters each, identical under x<->y): the ddH == 1
 // shortcut, the low half and the quarter-square high half (exact since 2026-12-10). Generated
 // from here so a fix to one axis can never miss the other.
-const sideMulAxis = ax => { const A = ax === 'x' ? { dd: 'ddx', sd: 'sdx', l: 'cx', trig: '|cos|' }
+// hiSt: what the result's high byte (in A) is stored with -- "sta <sd>H" unless the caller keeps it
+// in a register instead (castRay's X axis: tay).
+const sideMulAxis = (ax, hiSt) => { const A = ax === 'x' ? { dd: 'ddx', sd: 'sdx', l: 'cx', trig: '|cos|' }
                                                  : { dd: 'ddy', sd: 'sdy', l: 'cy', trig: '|sin|' };
+  A.hi = hiSt ?? `sta ${A.sd}H`;
   return `        ; frc * (${A.dd}H:${A.dd}) >> 8 -> ${A.sd}H:${A.sd}, EXACT (2026-12-10). Quarter squares, f(n) = n*n/4:
         ; fr*m = f(fr+m) - f(|m-fr|). The sums are read as "lda f0LoT,y" / "lda f0HiT,y" with Y = m and the
         ; operand's LOW byte patched to fr (the ${A.l}S* stores below), so a sum past 255 runs on into
@@ -2923,7 +2926,7 @@ ${A.l}S2:   adc f0LoT,y
         lda #$00
 ${A.l}S3:   adc f0HiT,y             ; + the low subtract's carry (1 = no borrow)
         sbc f0HiT,x             ; C = 0 here: - 1
-        sta ${A.sd}H
+        ${A.hi}
         jmp ${A.l}mD
 ${A.l}mc:   clc                     ; the low add carried: 1 more into the high byte
         sbc f0LoT,x
@@ -2935,7 +2938,7 @@ ${A.l}m1:   clc
         sta ${A.sd}
         lda #$00
         rol
-        sta ${A.sd}H
+        ${A.hi}
 ${A.l}mD:
 `; };
 // ---- joyMask: which keyboard-matrix lines the JOYSTICK is holding down ----
@@ -3075,11 +3078,11 @@ const COLH_AT = SHYCOL ? 0xfe00 : 0x0700, COLH_N = 160;
 const STY_COLH_X = `        !byte $9c,<colH,>colH   ; = "sty colH,x" (SHY, undocumented -- see STY_COLH_X)`;
 // ---- X_MINUS_IMM: "X -= #imm", which the 6502 does not have either ----
 // The documented way to add to X is txa / clc / adc / tax, 9 cycles. The 6510's undocumented
-// SBX #imm (opcode $cb) computes X = (A AND X) - imm in 2, so with A = $ff it is exactly
-// "X -= imm" (flags as CMP). castRay's Y step uses it: lda #$ff / sbx = 4 cycles, with the
-// immediate patched once per ray to minus the row stride. The build CHECKS the precondition
-// ("SBX's precondition", next to SHY's): every $cb must be preceded by lda #$ff. Like SHY it
-// runs on every real C64 and in VICE, not on a 65816.
+// SBX #imm (opcode $cb) computes X = (A AND X) - imm in 2, so with A = $ff -- or A = X, a byte
+// shorter as txa -- it is exactly "X -= imm" (flags as CMP). castRay's Y step uses it: txa / sbx
+// = 4 cycles, with the immediate patched once per ray to minus the row stride. The build CHECKS
+// the precondition ("SBX's precondition", next to SHY's): every $cb must be preceded by lda #$ff
+// or txa. Like SHY it runs on every real C64 and in VICE, not on a 65816.
 const X_MINUS_IMM = label => `${label}: !byte $cb,$00          ; = "X -= #imm" (SBX, undocumented -- see X_MINUS_IMM); PATCHED imm`;
 const ispanSto = SHYCOL ? STY_COLH_X
                         : `        sta errv
@@ -14926,14 +14929,13 @@ ${RAYCNT ? '        inc rayN\n' : ''}${PIVLAB ? '        inc plRay\n        bne 
         ldx col
         lda pp
         sta colH,x
-        lda side
-        sta sideT,x             ; side kept separate (avoids id/side bit collision)
         lda cell                ; castRay already maintains the cell id
         sta idT,x               ; X is still col -- nothing since the store above touches it
         ; --- faceIdT = connected-wall-run id: "same wall" means same contiguous run,
         ;     not merely same plane -> the merge cannot span a hallway gap ---
         tay                     ; Y = cell id (index into run tables)
-        lda side
+        lda side                ; (stored second, so this one load also sets the flags for the bne)
+        sta sideT,x             ; side kept separate (avoids id/side bit collision)
         bne friS1
         lda stpX                ; side0: +x ray hits WEST face, -x hits EAST face
         bmi friE
@@ -15230,27 +15232,8 @@ ${PROFSUB ? '        jsr pfT3              ; ray: angle + quarter-angle dispatch
         ; below, and never the 256 -> 0 wrap that 256 - frac would hit at frac = 0.
         ; Step signs come from the FINE angle's quarter (rqH): cos >= 0 in quarters 0 and 3,
         ; sin >= 0 in quarters 0 and 1. (The coarse angle once disagreed at axis boundaries.)
-        lda rqH
-        beq cxpos
-        cmp #$03
-        beq cxpos
-        lda #$ff
-        sta stpX
-        lda #$ca                ; dex: the DDA's X step, patched rather than added -- see cxInc
-        sta cxInc
-        lda px                  ; -x: frac
-        jmp cxFr
-cxpos:  lda #$01
-        sta stpX
-        lda #$e8                ; inx
-        sta cxInc
-        lda px
-        eor #$ff                ; +x: 1 - frac (as 255 - frac)
-cxFr:   sta frc
-${sideMulAxis('x')}
-cydo:
-        ; --- sideMul inlined; reads py / ddyH / ddy directly, see the X axis above ---
-        ; ---- direction first, as on the X axis ----
+        ; Y axis FIRST: the X axis's multiply ends with sdx's high byte in A, and it goes straight
+        ; to Y (tay), where the march keeps it. The Y axis's multiply uses Y, so it cannot come after.
         lda rqH                 ; sin >= 0 in quarters 0 and 1
         cmp #$02
         bcc cypos
@@ -15268,6 +15251,25 @@ cypos:  lda #$01
         eor #$ff                ; +y: 1 - frac (as 255 - frac)
 cyFr:   sta frc
 ${sideMulAxis('y')}
+        ; --- sideMul inlined; reads px / ddxH / ddx directly, as the Y axis above does ---
+        lda rqH
+        beq cxpos
+        cmp #$03
+        beq cxpos
+        lda #$ff
+        sta stpX
+        lda #$ca                ; dex: the DDA's X step, patched rather than added -- see cxInc
+        sta cxInc
+        lda px                  ; -x: frac
+        jmp cxFr
+cxpos:  lda #$01
+        sta stpX
+        lda #$e8                ; inx
+        sta cxInc
+        lda px
+        eor #$ff                ; +x: 1 - frac (as 255 - frac)
+cxFr:   sta frc
+${sideMulAxis('x', 'tay                     ; sdxH: in Y from here to the end of the march')}
 cySat:  lda rqL                 ; a delta saturates ONLY at rqL == 0 (asserted at build time), so
         bne cydone              ;   every other ray skips both checks below
         ; Two things the old loop did on EVERY step that are only needed once, on the step
@@ -15297,7 +15299,7 @@ cySat:  lda rqL                 ; a delta saturates ONLY at rqL == 0 (asserted a
         cmp #$ff
         bne cySx
         sta sdx
-        sta sdxH
+        tay                     ; sdxH (in Y: see cxFr)
 cySx:   lda ddyH
         and ddy
         cmp #$ff
@@ -15312,8 +15314,11 @@ cydone:${PROFSUB ? '\n        jsr pfT10              ; ray: initial side distanc
         ldx cell0               ; the march starts in the player's cell (computed once a frame in
                                 ;   mloop) and lives in X; both exits (cwallX/cwallY) store it
                                 ;   to cell, so cell itself is never written here first
-cdda:   lda sdxH
-        cmp sdyH
+                                ; Y = sdx's high byte for the whole march (from cxFr's tay): the
+                                ;   compare below is one cpy, and the X step adds through tya/tay
+                                ;   (cwallX: sty remH). sdxH rather than sdyH so the compare still
+                                ;   hands the X side its carry clear; the Y side's SBX sets its own
+cdda:   cpy sdyH                ; C = sdxH >= sdyH
         bcc cstepX
         bne cstepY
         lda sdx
@@ -15329,7 +15334,7 @@ cdda:   lda sdxH
         ; THE CELL IS TESTED BEFORE THE ADD. sdy is the distance to the gridline being
         ; crossed, so on a hit it already IS the hit distance -- the old order added ddy and
         ; then subtracted it straight back at cwallY. Only the steps that do not hit pay the add.
-cstepY: lda #$ff                ; one row along: X -= the patched step (A = $ff, see X_MINUS_IMM)
+cstepY: txa                     ; one row along: X -= the patched step (A = X, see X_MINUS_IMM)
 ${X_MINUS_IMM('cyStep')}
         lda mapT,x
         beq cwallY                 ; mapT: walls are $00, open cells their zone mask
@@ -15344,11 +15349,11 @@ ${X_MINUS_IMM('cyStep')}
         lda #$ff                ; this axis is effectively never crossed again
         sta sdy
         sta sdyH
-        jmp cdda
+        bne cdda                ; always: A = $ff
         ; Both 'bcc cstepX' above arrive with carry CLEAR -- that is what the branch tested --
         ; so the add below does not need a clc. Only the exact-tie 'beq' arrives with it set,
         ; and that pays for its own here rather than taxing every step. (The Y side keeps its
-        ; clc: 'bne cstepY' is reached when sdxH > sdyH, i.e. carry SET.)
+        ; clc: its SBX sets the carry from the subtract.)
 cstepXc: clc
 cstepX:
         ; stpX is ALWAYS +-1 and is decided once per ray, so this is inx/dex -- 2 cycles
@@ -15361,21 +15366,20 @@ cxInc:  inx                     ; PATCHED to $e8 inx / $ca dex, once per ray
         lda sdx
         adc ddx
         sta sdx
-        lda sdxH
+        tya
         adc ddxH
-        sta sdxH
+        tay
         bcc cdda                ; no overflow: the next step
         lda #$ff
         sta sdx
-        sta sdxH
-        jmp cdda
+        tay
+        bne cdda                ; always: A = Y = $ff
 cwallX: stx cell                ; marchCol reads the cell back for the run-id lookup
         lda #$00
         sta side
         lda sdx                 ; the hit distance: the add for this step never happened
         sta remL
-        lda sdxH
-        sta remH
+        sty remH                ; sdxH, which the march kept in Y
         jmp cidx
 cwallY: stx cell
         lda #$01
@@ -29852,7 +29856,7 @@ for (const m of asm.matchAll(/!byte \$9c,([^\n;]*)/g)) {
       `must be on page $fe with all ${COLH_N} columns inside it -- otherwise the stored heights are masked`);
 }
 if (SHYCOL && !/!byte \$9c,</.test(asm)) throw new Error('SHYCOL is on but no SHY was emitted');
-// ---- SBX's precondition (see X_MINUS_IMM): X = (A AND X) - imm is "X -= imm" only with A = $ff ----
+// ---- SBX's precondition (see X_MINUS_IMM): X = (A AND X) - imm is "X -= imm" only with A = $ff or A = X ----
 // The one other form allowed is "lda #m / sbx #0", which is X &= m (seamDrw's sdQT index).
 {
   const ls = asm.split('\n'), code = l => l.replace(/;.*/, '').replace(/^[a-zA-Z]\w*:/, '').trim();
@@ -29860,8 +29864,8 @@ if (SHYCOL && !/!byte \$9c,</.test(asm)) throw new Error('SHYCOL is on but no SH
     if (!/^!byte \$cb\b/.test(code(l))) return;
     let j = i - 1; while (j >= 0 && !code(ls[j])) j--;
     const prev = code(ls[j] ?? '');
-    if (!/^lda #\$ff$/i.test(prev) && !(/^!byte \$cb,\$00$/i.test(code(l)) && /^lda #/i.test(prev)))
-      throw new Error(`SBX at line ${i + 1} is not preceded by "lda #$ff" (X -= imm) or "lda #m" with imm 0 ` +
+    if (!/^(lda #\$ff|txa)$/i.test(prev) && !(/^!byte \$cb,\$00$/i.test(code(l)) && /^lda #/i.test(prev)))
+      throw new Error(`SBX at line ${i + 1} is not preceded by "lda #$ff" or "txa" (X -= imm), or "lda #m" with imm 0 ` +
         `(X &= m): X = (A AND X) - imm (found: "${prev}")`);
   });
 }
