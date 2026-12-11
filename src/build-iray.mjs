@@ -21324,7 +21324,13 @@ svStGo:` : ''} lda #$00
         ldx svNT                ; this level's sentries, entities 0..svN-1
         bne svGo
         rts                     ; none: nothing glides, nothing charges
-svGo:   dex
+svGo:   ldy px+1                ; the player's cell - 1 on each axis, patched into the near test
+        dey                     ;   below once a frame (2026-12-11: it subtracted the cell and added
+        sty svNX+1              ;   1 for every sentry, ~60 cycles a frame)
+        ldy py+1
+        dey
+        sty svNY+1
+        dex
 svSLp:  stx amIdx
         lda orbHidT,x
         bne svSHx               ; a slot this stage leaves empty: no glide, and no hit
@@ -21358,16 +21364,15 @@ svAdv:  cmp #${hx(SVSLIDE)}
 svDty:                          ; X is the sentry on every path in, so no ldx amIdx (2026-12-11)
 svSNx:  lda orbXCT,x            ; ---- svTouch's NOT NEAR test, here in the loop (2026-12-11) ----
         sec                     ; The ball is always inside the cell it is counted in (the halfway
-        sbc px+1                ;   switch sees to that) and a touch needs the player within SVHITR
-        clc                     ;   (< 1 cell) of it on each axis -- so a player whose cell is more
-        adc #$01                ;   than one away on either axis cannot be touching it. dx+1 in 0..2
-        cmp #$03                ;   is near; anything else, including a wrapped negative, is not.
+svNX:   sbc #$00                ;   switch sees to that) and a touch needs the player within SVHITR
+                                ;   (< 1 cell) of it on each axis -- so a player whose cell is more
+                                ;   than one away on either axis cannot be touching it. PATCHED: the
+                                ;   player's cell - 1, so A = dx+1, and 0..2 is near; anything else,
+        cmp #$03                ;   including a wrapped negative, is not.
         bcs svSHx               ; Most sentries stop here, and X is still theirs: no jsr, no rts, and
         lda orbYCT,x            ;   no reload of X (svTouch was all of it until 2026-12-11: ~120 cy
         sec                     ;   a frame on level 9).
-        sbc py+1
-        clc
-        adc #$01
+svNY:   sbc #$00                ; PATCHED: py+1 - 1
         cmp #$03
         bcs svSHx
         jsr svTouch             ; near: the exact test, which takes X for its own
