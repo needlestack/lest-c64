@@ -11095,7 +11095,6 @@ rgtL    = $8506
 rgtH    = $8507
 ogL     = $8508
 ogH     = $8509
-oe      = $850a
 o3      = $850b
 ocoff   = $850c
 ovar    = $850d
@@ -18655,41 +18654,38 @@ ofvOk:
 `}        ; iv = 1048576 / forward, via the existing 65536/n table. Normalise G = forward*2 down
         ; to 8 bits (n in 128..255, e shifts) and iv = recip[n] << (5-e). Dropping the low bits
         ; of forward costs under 0.4% -- less than half a column at the screen edge.
+        ; IN REGISTERS (2026-12-11): G's high byte in A and 5 - e in Y, counted down as the shifts
+        ; are made, then iv's high byte in A through its shift. They were ogH, oe and ivH in memory,
+        ; each loaded and stored on every step: ~10 cycles a shift, ~70 cy/frame spinning on level 9.
+        ldy #$05                ; Y = 5 - e
         lda fwdL
         asl
         sta ogL
         lda fwdH
-        rol
-        sta ogH
-        lda #$00
-        sta oe
-onLp:   lda ogH
+        rol                     ; A = G's high byte (and Z from it)
         beq onDn
-        lsr ogH
+onLp:   lsr
         ror ogL
-        inc oe
-        jmp onLp
+        dey
+        tax                     ; (only for Z: X is the index just below)
+        bne onLp
 onDn:   ldx ogL
         lda recipLoT,x
         sta ivL
-        lda recipHiT,x
-        sta ivH
-        lda #$05
-        sec
-        sbc oe
-        beq ivDn
-        bmi ivRt
-        tax
+        lda recipHiT,x          ; A = iv's high byte until ivDn
+        cpy #$00
+        beq ivSt
+        bmi ivRl                ; e > 5: shift the other way instead
 ivLp:   asl ivL
-        rol ivH
-        dex
+        rol
+        dey
         bne ivLp
-        jmp ivDn
-ivRt:   tax                     ; e > 5: shift the other way instead
-ivRl:   lsr ivH
+        beq ivSt                ; always
+ivRl:   lsr
         ror ivL
-        inx
+        iny
         bne ivRl
+ivSt:   sta ivH
 ivDn:   ; h = 22528/forward = iv * 11/512, the same 88/d the walls use. iv * 11 = iv + 2iv + 8iv,
         ; by shifts and adds -- a constant multiplier needs no mul8, and this was two of them an
         ; entity (2026-10-14). The 24-bit result o2:o1:o0 is the same exact product they gave.
