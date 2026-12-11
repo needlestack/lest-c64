@@ -1,0 +1,30 @@
+level=1 mode=spinf bench=100 angfreeze=1 px=02b3 py=08b3 pa=bc	78955
+level=1 mode=spinf bench=100 angfreeze=1 px=0580 py=014d pa=32	78247
+level=1 mode=spinf bench=100 angfreeze=1 px=0580 py=09b3 pa=a9	78154
+level=2 mode=spinf bench=100 angfreeze=1 px=014d py=014d pa=00	78056
+level=2 mode=spinf bench=100 angfreeze=1 px=014d py=09b3 pa=db	75249
+level=2 mode=spinf bench=100 angfreeze=1 px=014d py=0280 pa=05	70612
+level=3 mode=spinf bench=100 angfreeze=1 px=0180 py=014d pa=1b	77708
+level=3 mode=spinf bench=100 angfreeze=1 px=0380 py=014d pa=28	71307
+level=3 mode=spinf bench=100 angfreeze=1 px=014d py=0380 pa=f4	70940
+level=4 mode=spinf bench=100 angfreeze=1 px=044d py=0a80 pa=b9	100363
+level=4 mode=spinf bench=100 angfreeze=1 px=044d py=0280 pa=20	99440
+level=4 mode=spinf bench=100 angfreeze=1 px=0280 py=044d pa=ff	91496
+level=5 mode=spinf bench=100 angfreeze=1 px=014d py=0780 pa=ec	65219
+level=5 mode=spinf bench=100 angfreeze=1 px=014d py=0680 pa=eb	61780
+level=5 mode=spinf bench=100 angfreeze=1 px=014d py=08b3 pa=ea	61608
+level=6 mode=spinf bench=100 angfreeze=1 px=0b4d py=0280 pa=37	76792
+level=6 mode=spinf bench=100 angfreeze=1 px=0b4d py=0880 pa=a3	73385
+level=6 mode=spinf bench=100 angfreeze=1 px=0b80 py=014d pa=35	73257
+level=7 mode=spinf bench=100 angfreeze=1 px=01b3 py=0880 pa=b9	67298
+level=7 mode=spinf bench=100 angfreeze=1 px=084d py=054d pa=01	67070
+level=7 mode=spinf bench=100 angfreeze=1 px=084d py=0680 pa=f0	66475
+level=8 mode=spinf bench=100 angfreeze=1 px=10b3 py=014d pa=59	75921
+level=8 mode=spinf bench=100 angfreeze=1 px=1080 py=09b3 pa=81	74798
+level=8 mode=spinf bench=100 angfreeze=1 px=0f80 py=09b3 pa=64	71478
+level=9 mode=spinf bench=100 angfreeze=1 px=0280 py=08b3 pa=b1 svfreeze=1 noshock=1	81773
+level=9 mode=spinf bench=100 angfreeze=1 px=05b3 py=0380 pa=3f svfreeze=1 noshock=1	79771
+level=9 mode=spinf bench=100 angfreeze=1 px=02b3 py=01b3 pa=26 svfreeze=1 noshock=1	79119
+level=10 mode=spinf bench=100 angfreeze=1 px=0880 py=0db3 pa=a1	76680
+level=10 mode=spinf bench=100 angfreeze=1 px=0380 py=0ab3 pa=e1	76112
+level=10 mode=spinf bench=100 angfreeze=1 px=0380 py=054d pa=ef	74722

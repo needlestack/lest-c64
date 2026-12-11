@@ -59,7 +59,17 @@ const sw = async () => +/Stopwatch:\s*(\d+)/.exec(await cmd('sw'))[1];
 // to rgGo, frame 0 of play on the rig's level, with no limit on the stops on the way (the boot
 // can take a varying number: see vprof's)
 await cmd(`break ${GO.toString(16)}`);
-for (;;) { const o = await cmd('x'); if (pcOf(o) === GO) break; }
+await cmd(`break ${END.toString(16)}`);
+for (;;) {
+  const pc = pcOf(await cmd('x'));
+  if (pc === GO) break;
+  // the bench counts every rendered frame, the rig's boot level and fall included, so a short one
+  // parks at benchEnd before play on the level begins -- and rgGo never comes
+  // (only if the game is really parked there: during the boot other code -- the loader -- runs at
+  // that address before the image is in, and stops there too)
+  if (pc === END && (await mon.mem(END, 3)).join() === [0x4c, END & 255, END >> 8].join()) {
+    console.error(`bench=${params.bench} ran out before play began on the level: give a longer bench (100 is enough)`); mon.close(); process.exit(1); }
+}
 await cmd('delete');
 for (const a of [MNEXT, SUB, AFTER, END, SHOWN]) await cmd(`break ${a.toString(16)}`);
 const ev = [];                                            // [pc, stopwatch]
