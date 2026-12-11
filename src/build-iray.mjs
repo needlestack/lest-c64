@@ -10810,7 +10810,6 @@ sbH     = $9e                   ; NOT $90/$93, which the KERNAL uses for STATUS 
 sPlo    = $91                   ;   game banks the ROM out, but a level LOAD banks it back in and
 sPhi    = $92                   ;   those two are the only places the seam solver overlapped its
 sSlo    = $9f                   ;   workspace. Everything else LOAD needs ($ac-$c4) was already free.
-sShi    = $94
 ssK     = $95                   ; current boundary coordinate, and how many are left
 ssN     = $96
 ssW     = $97                   ; span width in columns
@@ -28578,20 +28577,19 @@ ssFit:  ldy spanL               ; P = a * h_L, Q = b * h_R, both 8x8 -> 16
         adc sPlo
         sta sSlo
         txa
-        adc sPhi
-        sta sShi
-        bcc ssNrm
-        ror sShi                ; a 17-bit sum: fold the carry back in, P follows below
+        adc sPhi                ; the sum's high byte lives in A from here (2026-12-11: it was sShi,
+                                ;   stored, reloaded and shifted in memory, 6 cycles a step more)
+        bcc ssNrT               ;   (Z is A's: the adc's)
+        ror                     ; a 17-bit sum: fold the carry back in, P follows below -- A is now
+        ror sSlo                ;   $80 or more, so the loop below always takes a step
+        lsr sPhi
+        ror sPlo
+ssNrm:  lsr                     ; scale P and sum until the sum is a byte: recip is indexed by it
         ror sSlo
         lsr sPhi
         ror sPlo
-ssNrm:  lda sShi                ; scale P and sum until the sum is a byte: recip is indexed by it
-        beq ssDiv
-        lsr sShi
-        ror sSlo
-        lsr sPhi
-        ror sPlo
-        jmp ssNrm
+        tay                     ; Z for A again (the rors set it for memory); Y is dead: ssDiv loads it
+ssNrT:  bne ssNrm
 ssDiv:  ldx sSlo
         beq ssOne               ; degenerate (zero-length wall): leave it alone
         ldy recipLoT,x
