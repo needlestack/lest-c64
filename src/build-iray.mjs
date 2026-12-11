@@ -11870,6 +11870,8 @@ rayAll:
 ` : ''}
 ${PROFILE && !PROFILE1 ? '        jsr pfT0              ; input\n' : ''}
 ${NORAY ? '        jmp subDn' : ''}
+        lda #$ff                ; castRay's per-quarter setup: nothing cached for this cast (cqQ)
+        sta cqQ
         ; ---- adaptive subdivision: march only at connected-wall-run boundaries ----
         ; cstepT is filled by the subdivision itself now (see subFace), so it has to start
         ; the frame empty. 40 bytes; the scan it replaces in prepCells cost 1920 cycles.
@@ -15118,6 +15120,14 @@ ${PROFSUB ? '        jsr pfT3              ; ray: angle + quarter-angle dispatch
         ; the step signs, the DDA's patched X opcode (inx/dex, see cxInc) and row step (cyStep:
         ; X -= -MAPW stepping +y, X -= MAPW stepping -y, so per level: cyStpT), and each axis's
         ; fraction as an eor mask ($ff = 1 - frac, as 255 - frac).
+        ; CACHED (2026-12-11): all of it is a function of the quarter, px and py's fractions and the
+        ; level's cyStpT, and none of it is written by anything but this block. Within one cast
+        ; (rayAll, or wsBeh's samples) the pose and the level are fixed, so a ray in the same
+        ; quarter as the last leaves it all as it is: ~60 cycles a ray, and a frame's rays are
+        ; nearly all in one or two quarters. Both casts start with cqQ = $ff, no quarter.
+        cpx cqQ
+        beq cqHit
+        stx cqQ
         lda stpYQT,x
         sta stpY
         lda cyStpT,x
@@ -15134,9 +15144,12 @@ ${PROFSUB ? '        jsr pfT3              ; ray: angle + quarter-angle dispatch
         lda py
         eor frYQT,x
         sta frc
+        sta cyS0+1              ; the Y axis's multiply operands too, inside the cache (so
+        sta cyS1+1              ;   sideMulAxis is told frc and does not store them itself)
+cqHit:
         ; Y axis FIRST: the X axis's multiply ends with sdx's high byte in A, and it goes straight
         ; to Y (tay), where the march keeps it. The Y axis's multiply uses Y, so it cannot come after.
-${sideMulAxis('y')}
+${sideMulAxis('y', undefined, 'frc')}
         ; --- sideMul inlined; reads px / ddxH / ddx directly, as the Y axis above does ---
 ${sideMulAxis('x', 'tay                     ; sdxH: in Y from here to the end of the march', 'frcX')}
 cySat:  lda rqL                 ; a delta saturates ONLY at rqL == 0 (asserted at build time), so
@@ -27270,7 +27283,9 @@ wsPut:  sta colH,x
 ; wall behind; they go back to wall at the end. Between samples wsLp takes the nearest, which is exact
 ; along a flat wall and a few columns out at a corner -- and only until the last frame, when the
 ; map really opens and the cast takes over with the same answer.
-wsBeh:  lda col
+wsBeh:  lda #$ff                ; castRay's per-quarter setup: a cast of its own (cqQ). The same
+        sta cqQ                 ;   pose and level as the frame's, but it may run before rayAll
+        lda col
         pha
         ldx #${hx(NDOOM - 1)}
 wbO:    ldy dcT,x               ; (a duplicate slot just opens the same cell twice)
@@ -28908,6 +28923,7 @@ rayOffQS: !byte ${rayOffQ.map(v => v & 255).join(',')}
 stpXQT: !byte 1,$ff,$ff,1
 stpYQT: !byte 1,1,$ff,$ff
 cxIncQT: !byte $e8,$ca,$ca,$e8          ; inx / dex: the DDA's patched X step (cxInc)
+cqQ:    !byte $ff               ; castRay: the quarter its setup was last done for ($ff: none, see faDn)
 frXQT:  !byte $ff,0,0,$ff
 frYQT:  !byte $ff,$ff,0,0
 ${PIVOT && !DIE ? `; atanQT: atan(r/64) in quarter-units, r = 0..64 -- pivPrep's step direction (emitted with dieAim's
@@ -29693,6 +29709,25 @@ for (const [A, a] of [['X', 'x'], ['Y', 'y']]) {
   const body = hit.slice(0, hit.search(/^\s+jmp cidx\b|^cidx:/m));
   if (new RegExp(`\\bdd${a}H?\\b`).test(body))
     throw new Error(`castRay: cwall${A} uses dd${a} -- the hit distance is sd${a} as-is (see cstep${A})`);
+}
+// ---- castRay's per-quarter cache (cqQ, see faDn): only its own block writes what it caches ----
+// A ray in the quarter of the last one skips the block, trusting that nothing since has written its
+// outputs. Every store to them must be inside faDn..cqHit, and castRay's only callers must be the two
+// casts that reset cqQ first (marchCol, from rayAll's subdivision, and wsBeh).
+{
+  const ls = asm.split('\n'), code = l => l.replace(/;.*/, '').trim();
+  const a = ls.findIndex(l => /^faDn:/.test(l)), b = ls.findIndex(l => /^cqHit:/.test(l));
+  if (a < 0 || b < a) throw new Error('castRay: faDn..cqHit not found -- the per-quarter cache check cannot run');
+  const OUT = /^(?:\w+:)?\s*(?:st[axy]|inc|dec|asl|lsr|rol|ror)\s+(stpX|stpY|frcX|frc|cyStep\+1|cxInc|c[xy]S[01]\+1|cqQ)\s*$/i;
+  ls.forEach((l, i) => {
+    const m = OUT.exec(code(l));
+    if (m && !(i > a && i < b) && !/^\s*sta cqQ$/i.test(code(l).replace(/^\w+:/, '')))
+      throw new Error(`castRay's per-quarter cache: "${code(l)}" writes ${m[1]} outside faDn..cqHit -- a cached ray would not see it`);
+  });
+  const callers = ls.map((l, i) => /^\s*(?:\w+:)?\s*(?:jsr|jmp)\s+castRay\b/i.test(code(l)) ? i : -1).filter(i => i >= 0)
+    .map(i => { let j = i; while (j > 0 && !/^[a-zA-Z]\w*:/.test(ls[j])) j--; return /^(\w+):/.exec(ls[j])[1]; });
+  for (const c of callers) if (!['marchCol', 'wbIn'].includes(c))
+    throw new Error(`castRay called from ${c}: only rayAll's marchCol and wsBeh reset its per-quarter cache (cqQ) first`);
 }
 // ---- the raster IRQ's entry: 13 cycles, and the handler never runs inside itself (see irq) ----
 // X and Y are saved into the tail's ldx/ldy immediates, so a second entry before the tail would
