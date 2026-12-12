@@ -12005,8 +12005,8 @@ swLp:   ldx sp
         beq swLp                ; at or behind the sweep (overtaken by a march): nothing to look for
         bcc swLp
         sta pvP                 ; the prediction being followed (see subMid)
-        clc                     ; ---- its bracket, p and p+1, marched as a pair ----
-        adc #$01                ; p+1 first, so that p ends up on top: the sweep compares the face
+        adc #$00                ; ---- its bracket, p and p+1, marched as a pair ---- (+1: past the
+                                ;   bcc, p > spanL left C set.) p+1 first, so that p ends up on top: the sweep compares the face
         cmp spanR               ;   with p, then p with p+1. (Taking p alone and the next
         bcs swH1                ;   prediction before p+1 turned every bracket into a bisection.)
         sta col                 ; p+1 is short of spanR (else it is spanR, marched already)
@@ -12016,9 +12016,7 @@ ${MARCHCNT ? `${PROFILE ? '        lda pfDone\n        bne mcP3\n' : ''}        
 mcP3:
 ` : ''}${PROFILE && !PROFILE1 ? '        jsr pfT2\n' : ''}${PROFSUB ? '        jsr pfT14\n' : ''}        jsr castRay
 ${PROFSUB ? '        jsr pfT12              ; ray: hit + height + the stores\n' : ''}        ldx sp
-        lda pvP
-        clc
-        adc #$01
+        tya                     ; castRay hands back Y = col: p+1 (a build check holds it)
         sta stackLT,x
         inc sp
 swH1:   lda pvP
@@ -12029,12 +12027,12 @@ ${MARCHCNT ? `${PROFILE ? '        lda pfDone\n        bne mcP1\n' : ''}        
 mcP1:
 ` : ''}${PROFILE && !PROFILE1 ? '        jsr pfT2\n' : ''}${PROFSUB ? '        jsr pfT14\n' : ''}        jsr castRay
 ${PROFSUB ? '        jsr pfT12              ; ray: hit + height + the stores\n' : ''}        ldx sp
-        lda pvP
+        tya                     ; Y = col = p, from castRay
         sta stackLT,x           ; the nearest marched column to the right now
         inc sp
-        tax                     ; did the bracket catch its boundary? Then there is nothing next
-        lda faceIdT,x           ;   door to look at: the prediction is done with. (p+1 is marched:
-        cmp faceIdT+1,x         ;   just now, or it is spanR.) If it missed, subMid follows it.
+        lda faceIdT,y           ; did the bracket catch its boundary? Then there is nothing next
+        cmp faceIdT+1,y         ;   door to look at: the prediction is done with. (p+1 is marched:
+                                ;   just now, or it is spanR.) If it missed, subMid follows it.
         beq swLp
         lda #$fe
         sta pvP
@@ -12252,11 +12250,10 @@ ${MARCHCNT ? `${PROFILE ? '        lda pfDone\n        bne mcM1\n' : ''}        
         bne mcM1
         inc mcMid+1
 mcM1:
-` : ''}smMr:   lda col
-        sta pvLast              ; (the column, kept across the march)
+` : ''}smMr:
 ${PROFILE && !PROFILE1 ? '        jsr pfT2\n' : ''}        jsr castRay
 ${PROFSUB ? '        jsr pfT12              ; ray: hit + height + the stores\n' : ''}        ldx sp
-        lda pvLast
+        tya                     ; Y = col, from castRay
         sta stackLT,x           ; the nearest marched column to the right now
         inc sp
         jmp swLp
@@ -29716,6 +29713,24 @@ for (const [A, a] of [['X', 'x'], ['Y', 'y']]) {
     const ok = m[1] === 'castRay' ? inside(i, 'subLp', 'subDn') || inside(i, 'pivPrep', 'pvC63') : inside(i, 'wbCast', 'isRt');
     if (!ok) throw new Error(`${m[1]} called at line ${i + 1}: only rayAll's sweep and wsBeh's wbCast reset its per-quarter cache (cqQ) first`);
   });
+}
+// ---- castRay returns Y = col: the sweep pushes the marched column with a tya, no reload ----
+// Both hits (cwallX, cwallY) load Y = col straight away, and from there to castRay's exits in
+// cidx..sideMul (the height lookup's rts, and any far-wall exit beside it) nothing else may write Y.
+// A Y change on any path to an exit would push the wrong column onto the sweep's stack -- so it fails
+// the build instead.
+{
+  const ls = asm.split('\n'), code = l => l.replace(/;.*/, '').replace(/^\w+:/, '').trim();
+  const at = n => ls.findIndex(l => new RegExp(`^${n}:`).test(l));
+  const x = at('cwallX'), y = at('cwallY'), a = at('cidx'), b = at('sideMul');
+  if (x < 0 || y < 0 || a < 0 || b < a) throw new Error('castRay: cwallX/cwallY/cidx/sideMul not found -- the Y = col check cannot run');
+  const first = i => { const c = ls.slice(i).map(code).filter(Boolean); return c[0] === 'ldy col' || c[1] === 'ldy col' && !/^(ldy|iny|dey|tay)\b/.test(c[0]); };
+  if (!first(x) || !first(y)) throw new Error('castRay: a hit (cwallX/cwallY) does not start with "ldy col" -- the sweep takes Y = col from castRay');
+  if (!ls.slice(a, b).some(l => code(l) === 'rts')) throw new Error('castRay: no exit in cidx..sideMul -- the Y = col check has nothing to hold');
+  for (let i = Math.min(x, y); i < b; i++) {
+    const c = code(ls[i]);
+    if (/^(ldy|iny|dey|tay)\b/.test(c) && c !== 'ldy col') throw new Error(`castRay: "${c}" at line ${i + 1} changes Y after the hit -- the sweep takes Y = col from castRay`);
+  }
 }
 // ---- the raster IRQ's entry: 13 cycles, and the handler never runs inside itself (see irq) ----
 // X and Y are saved into the tail's ldx/ldy immediates, so a second entry before the tail would
