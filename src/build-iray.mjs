@@ -12505,8 +12505,8 @@ ${PIVLAB ? '        jsr plPv1\n' : ''}${PROFSUB ? '        pha                  
         bcc pivNx               ; would overlap and the stack would describe nonsense. Rotation
         cmp #${hx(NLOG - 1)}    ; is monotonic but the per-boundary translation term is not, so
         bcs pivNx               ; anything out of order is simply dropped -- it costs one
-        pha                     ; unpredicted boundary, not a wrong image.
-${PIVLAB ? '        ldx plPN                ; PIVLAB: remember the bracket\n        sta plPrd,x\n        inc plPN\n' : ''}        pla
+                                ; unpredicted boundary, not a wrong image.
+${PIVLAB ? '        pha\n        ldx plPN                ; PIVLAB: remember the bracket\n        sta plPrd,x\n        inc plPN\n        pla\n' : ''}
         ; ---- march the bracket, and if it missed, its two neighbours ----
         ; A boundary is only known to lie BETWEEN two marched columns, so where it lands after
         ; any motion that is not a whole number of columns is ambiguous by one column either way
@@ -12516,9 +12516,8 @@ ${PIVLAB ? '        ldx plPN                ; PIVLAB: remember the bracket\n    
         ; bracket. Looking next door first costs 1 or 2. So march first and push afterwards,
         ; in ascending order, every column marched (a marched column is a free cut).
         sta pvP
-        lda #$00
-        sta pvNb                ; bit 0: p-1 was marched, bit 1: p+2 was
-        lda pvP
+        ldx #$00                ; (X: marchCol's castRay loads its own, and A is the column)
+        stx pvNb                ; bit 0: p-1 was marched, bit 1: p+2 was
         jsr pivMrc
         lda pvP
         clc
