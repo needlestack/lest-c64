@@ -12550,26 +12550,37 @@ pnR:    lda pvP                 ; ...then p+2, if it is short of the right edge
         lda pvNb
         ora #$02
         sta pvNb
-pnPush: lsr pvNb
-        bcc pnP1
-        ldx pvP
-        dex
-        txa
-        jsr pivPush
-pnP1:   lda pvP
-        jsr pivPush
-        lda pvP
-        clc
-        adc #$01
-        cmp #${hx(NLOG - 1)}
-        bcs pivNx
-        jsr pivPush
+        ; ---- push the spans, in line: (pvLast, p-1)?, (.., p), (p, p+1), (p+1, p+2)? ----
+        ; pivPush four times over was ~40 cycles a push with its jsr/rts, sp and pvLast going back
+        ; to memory between pushes. Here X is sp and A the last right end throughout; each push is
+        ; two stores and an inx, and the carry each adc needs is the one the branch before it left.
+pnPush: ldx sp
+        lda pvLast
         lsr pvNb
-        bcc pivNx
+        bcc pnP1
+        sta stackLT,x           ; (pvLast, p-1)
         lda pvP
-        clc
-        adc #$02
-        jsr pivPush
+        sbc #$01                ; C set: the bcc fell through
+        sta stackRT,x
+        inx
+pnP1:   sta stackLT,x           ; (pvLast or p-1, p)
+        lda pvP
+        sta stackRT,x
+        inx
+        cmp #${hx(NLOG - 2)}    ; p+1 is the right edge, which the last span reaches anyway
+        bcs pnEnd
+        sta stackLT,x           ; (p, p+1)
+        adc #$01                ; C clear: the bcs fell through
+        sta stackRT,x
+        inx
+        lsr pvNb
+        bcc pnEnd
+        sta stackLT,x           ; (p+1, p+2)
+        adc #$00                ; C set: the bcc fell through, so this is +1
+        sta stackRT,x
+        inx
+pnEnd:  sta pvLast              ; the last right end pushed
+        stx sp
 pivNx:  jmp pivLp               ; pvI was decremented at the top; 0 ends the walk
 pvP:    !byte 0                 ; this hint's predicted column
 pvNb:   !byte 0                 ;   ...and which neighbours were marched
