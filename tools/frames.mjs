@@ -28,7 +28,7 @@
 // --cmp: also report flips present in this run and not in the other (same frames, cell by cell).
 import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, existsSync, unlinkSync, copyFileSync } from 'fs';
 import { tmpdir } from 'os'; import { join } from 'path';
-import { ROOT, portHeld, launch, LAUNCH_FLAGS, textMonitor } from './vice.mjs';
+import { ROOT, freePort, launch, LAUNCH_FLAGS, textMonitor } from './vice.mjs';
 import { buildRig, patchRig, rigFiles, parseSet } from './rig.mjs';
 
 const args = process.argv.slice(2), SET = args[0] ?? '';
@@ -43,7 +43,7 @@ if (/(?:^|\s)[A-Z][A-Z0-9]*=/.test(SET)) {
 const params = parseSet(SET);
 if (!params.bench) { console.error('needs a fixed workload: bench=n (with mode=spinf or mode=walkf)'); process.exit(1); }
 mkdirSync(OUT, { recursive: true });
-const PORT = 6510;
+const PORT = await freePort();   // this run's own monitor port (see freePort)
 
 // ---- the rig: RIG=<json>, or build one here (never lest-c64.d64: someone may be playing it) ----
 let json = process.env.RIG;
@@ -60,8 +60,6 @@ try { patchRig(json, disk, params); } catch (e) { console.error(e.message); proc
 copyFileSync(disk, join(OUT, 'frames.d64'));   // the exact disk recorded, to watch or rerun
 const PIPE = 'flShown' in SYMS;                         // a build with THE PIPELINE (see How, above)
 const MNEXT = PIPE ? SYMS.flShown : addrOf('mnext'), END = addrOf('benchEnd'), BASEHI = addrOf('baseHi'), GO = addrOf('rgGo');
-const held = portHeld(PORT);
-if (held) { console.error(`port ${PORT} is held by pid ${held} -- kill that process (not every x64sc)`); process.exit(2); }
 // launch() owns the emulator's lifetime: its whole process group dies on exit, Ctrl-C, an error, or the cap.
 // (No build inside the cap any more: 240 s is the run alone, which takes well under a minute.)
 launch([...LAUNCH_FLAGS, '-warp', '-remotemonitor', '-remotemonitoraddress', `ip4://127.0.0.1:${PORT}`,

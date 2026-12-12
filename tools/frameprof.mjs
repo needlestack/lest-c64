@@ -9,7 +9,7 @@
 // VICE's flat profile, by self cycles, routines named from the rig's symbols.
 import { readFileSync, writeFileSync, mkdtempSync } from 'fs';
 import { tmpdir } from 'os'; import { join } from 'path';
-import { portHeld, launch, LAUNCH_FLAGS, textMonitor } from './vice.mjs';
+import { freePort, launch, LAUNCH_FLAGS, textMonitor } from './vice.mjs';
 import { patchRig, rigFiles, parseSet } from './rig.mjs';
 const [SET, FR, TOP = '40'] = process.argv.slice(2);
 if (FR === undefined) { console.error('usage: frameprof.mjs "<rig set>" FRAME [TOP] (RIG=rig.json)'); process.exit(2); }
@@ -20,11 +20,10 @@ const disk = join(tmp, 'fp.d64'), lbl = join(tmp, 'l.lbl');
 patchRig(json, disk, parseSet(SET));
 writeFileSync(lbl, Object.entries(SYMS).filter(([n, a]) => typeof a === 'number' && /^[A-Za-z_]\w*$/.test(n))
   .map(([n, a]) => `al C:${a.toString(16).padStart(4, '0')} .${n}`).join('\n') + '\n');
-const held = portHeld(6510);
-if (held) { console.error(`port 6510 is held by pid ${held}`); process.exit(2); }
-launch([...LAUNCH_FLAGS, '-warp', '-remotemonitor', '-remotemonitoraddress', 'ip4://127.0.0.1:6510',
+const PORT = await freePort();   // this run's own monitor port (see freePort)
+launch([...LAUNCH_FLAGS, '-warp', '-remotemonitor', '-remotemonitoraddress', `ip4://127.0.0.1:${PORT}`,
   '-moncommands', lbl, '-autostart', disk], { hardCapMs: 300000, label: 'frameprof' });
-const m = await textMonitor(6510), cmd = m.cmd;
+const m = await textMonitor(PORT), cmd = m.cmd;
 const pc = o => parseInt(/\(C:\$([0-9a-f]{4})\) $/.exec(o)[1], 16);
 await cmd(`break ${SYMS.rgGo.toString(16)}`);
 await cmd(`break ${SYMS.benchEnd.toString(16)}`);

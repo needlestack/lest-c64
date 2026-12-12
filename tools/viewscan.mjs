@@ -14,7 +14,7 @@
 // every pose it keeps with the rig's real pose parameters, so the benchmark itself does not depend on it.
 import { readFileSync, writeFileSync, mkdtempSync } from 'fs';
 import { tmpdir } from 'os'; import { join } from 'path';
-import { portHeld, launch, LAUNCH_FLAGS, textMonitor } from './vice.mjs';
+import { freePort, launch, LAUNCH_FLAGS, textMonitor } from './vice.mjs';
 import { patchRig, rigFiles, parseSet } from './rig.mjs';
 const [LV, PF, OUT] = process.argv.slice(2);
 if (!OUT) { console.error('usage: viewscan.mjs LEVEL poses.json out.json (RIG=rig.json)'); process.exit(2); }
@@ -27,11 +27,10 @@ const set = `level=${LV} mode=spinf bench=${Math.min(65000, poses.length * (sett
   `px=${poses[0].px} py=${poses[0].py}${LV === '9' ? ' svfreeze=1 noshock=1' : ''}`;
 const disk = join(mkdtempSync(join(tmpdir(), 'vscan-')), 'vs.d64');
 patchRig(json, disk, parseSet(set));
-const held = portHeld(6510);
-if (held) { console.error(`port 6510 is held by pid ${held}`); process.exit(2); }
-launch([...LAUNCH_FLAGS, '-warp', '-remotemonitor', '-remotemonitoraddress', 'ip4://127.0.0.1:6510',
+const PORT = await freePort();   // this run's own monitor port (see freePort)
+launch([...LAUNCH_FLAGS, '-warp', '-remotemonitor', '-remotemonitoraddress', `ip4://127.0.0.1:${PORT}`,
   '-autostart', disk], { hardCapMs: 3600000, label: 'viewscan' });
-const m = await textMonitor(6510), cmd = m.cmd;
+const m = await textMonitor(PORT), cmd = m.cmd;
 const pcOf = o => parseInt(/\(C:\$([0-9a-f]{4})\) $/.exec(o)[1], 16);
 const sw = async () => +/Stopwatch:\s*(\d+)/.exec(await cmd('sw'))[1];
 const rd = async a => parseInt(/:[0-9a-f]{4}\s+([0-9a-f]{2})/i.exec(await cmd(`m ${a.toString(16)} ${a.toString(16)}`))[1], 16);

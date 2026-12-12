@@ -24,7 +24,7 @@
 // The build rewrites build/iray.asm and the symbol files; the tracked iray.asm is put back after.
 import { readFileSync, writeFileSync, existsSync } from 'fs';
 import { join } from 'path';
-import { ROOT, buildDisk, launch, textMonitor, LAUNCH_FLAGS } from './vice.mjs';
+import { ROOT, buildDisk, launch, textMonitor, LAUNCH_FLAGS, freePort } from './vice.mjs';
 
 const D64 = 'build/zz-end.d64', CRT = 'build/zz-end.crt';
 const asmPath = join(ROOT, 'build/iray.asm');
@@ -44,7 +44,7 @@ let bad = 0;
 const check = (ok, what) => { if (!ok) bad++; console.log(`    ${ok ? 'ok  ' : 'FAIL'}  ${what}`); };
 
 async function run(medium, machine, test, n) {
-  const pal = machine === 'pal', C = CLOCK[machine], port = 6700 + (process.pid % 200) + n;
+  const pal = machine === 'pal', C = CLOCK[machine], port = await freePort();   // this run's own (see freePort)
   const flags = LAUNCH_FLAGS.map(f => f === '-ntsc' || f === '-pal' ? (pal ? '-pal' : '-ntsc') : f);
   const media = medium === 'cart' ? ['-cartcrt', join(ROOT, CRT), '+easyflashcrtwrite'] : ['-autostart', join(ROOT, D64)];
   const v = launch([...flags, '-warp', ...media, '-remotemonitor', '-remotemonitoraddress', `ip4://127.0.0.1:${port}`], { hardCapMs: 90000 });

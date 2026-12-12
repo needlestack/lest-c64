@@ -15,6 +15,7 @@
 //   buildDisk(envStr, d64)         run build-iray.mjs to d64; returns { out, syms, addrOf } or exits.
 //                                  syms comes from iray.syms.json only if it was written BY THIS build.
 //   portHeld(port)                 pids listening on a TCP port ('' if none)
+//   freePort()                     a TCP port no one is listening on, from the OS, for VICE's monitor
 //   LAUNCH_FLAGS                   the drive/loader flag set every warp run needs (see the note)
 //   launch(args, opts)             spawn x64sc in its own process group; returns { pid, kill }.
 //                                  The group is killed on normal exit, Ctrl-C, SIGTERM, an uncaught
@@ -74,6 +75,19 @@ export const portHeld = port => IS_WIN
   ? [...new Set(execSync('netstat -ano -p TCP').toString().split('\n').map(l => l.trim().split(/\s+/))
       .filter(f => f[3] === 'LISTENING' && f[1]?.endsWith(':' + port)).map(f => f[4]))].join('\n')
   : execSync(`lsof -nP -iTCP:${port} -sTCP:LISTEN -t 2>/dev/null || true`).toString().trim();
+
+// A port for one run's monitor, from the OS: listen on port 0, read the port it handed out, close.
+// Every tool used a FIXED port (6510, or one derived from the pid), so a run could start while the
+// last run's emulator was still letting go of it -- three of one suite's recordings failed with
+// "port 6510 is held" on 2026-12-11 -- and none could run beside another, or beside a VICE of the
+// user's with a monitor on. Each run asks for its own now. (Between the close and VICE's bind a
+// port could in principle be taken again; the OS hands them out in rotation, so not in practice.)
+export const freePort = () => new Promise((res, rej) => {
+  const s = net.createServer();
+  s.unref();
+  s.on('error', rej);
+  s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => res(port)); });
+});
 
 // THE DRIVE FLAGS (see probe.mjs's 2026-09-25 note): Krill's loader talks to a REAL 1541, so the true
 // drive is ON and the kernal-trap loader OFF -- with the trap loader the boot stalls after the quote

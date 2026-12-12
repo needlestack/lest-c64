@@ -24,7 +24,7 @@
 // fallnow and they are not in the record. IRQ time is counted in all three (it is real time).
 import { writeFileSync, readFileSync, mkdtempSync } from 'fs';
 import { tmpdir } from 'os'; import { join } from 'path';
-import { portHeld, launch, LAUNCH_FLAGS, textMonitor } from './vice.mjs';
+import { freePort, launch, LAUNCH_FLAGS, textMonitor } from './vice.mjs';
 import { buildRig, patchRig, rigFiles, parseSet } from './rig.mjs';
 
 const args = process.argv.slice(2), SET = args[0] ?? '';
@@ -34,7 +34,7 @@ const params = parseSet(SET);
 if (!params.bench) { console.error('needs a fixed workload: bench=n (with mode=spinf or mode=walkf)'); process.exit(1); }
 if (params.fallnow) console.error('note: fallnow puts the fall in the record, which runs at fwait\'s fixed rate');
 const RASTER = process.env.PAL === '1' ? 312 * 63 : 263 * 65;   // cycles per raster frame (see LAUNCH_FLAGS)
-const PORT = 6510;
+const PORT = await freePort();   // this run's own monitor port (see freePort)
 
 let json = process.env.RIG;
 if (!json) {
@@ -48,8 +48,6 @@ const disk = join(mkdtempSync(join(tmpdir(), 'frametime-')), 'ft.d64');
 try { patchRig(json, disk, params); } catch (e) { console.error(e.message); process.exit(1); }
 const SHOWN = addrOf('flShown'), GO = addrOf('rgGo'), MNEXT = addrOf('mnext'), END = addrOf('benchEnd'), SUB = addrOf('subFin');
 const AFTER = SUB + 3;   // subFin's first instruction is the jsr flipWait (no PROFILE in a rig)
-const held = portHeld(PORT);
-if (held) { console.error(`port ${PORT} is held by pid ${held} -- kill that process (not every x64sc)`); process.exit(2); }
 launch([...LAUNCH_FLAGS, '-warp', '-remotemonitor', '-remotemonitoraddress', `ip4://127.0.0.1:${PORT}`,
   '-autostart', disk], { hardCapMs: 600000, label: 'frametime' });
 const mon = await textMonitor(PORT), cmd = mon.cmd;

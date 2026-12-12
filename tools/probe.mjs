@@ -22,7 +22,7 @@ import { execSync } from 'child_process';
 import { existsSync, readFileSync } from 'fs';
 import net from 'net';
 import { tmpdir } from 'os';
-import { portHeld, launch, LAUNCH_FLAGS, IS_WIN } from './vice.mjs';
+import { freePort, launch, LAUNCH_FLAGS, IS_WIN } from './vice.mjs';
 // It builds and reads the build's files (lest-c64.d64, build/iray.syms.json, src/build-iray.mjs) by name, so it
 // runs from the project root wherever it is started from. It takes no file paths of its own.
 process.chdir(fileURLToPath(new URL('..', import.meta.url)));
@@ -184,15 +184,9 @@ if (!existsSync(DISK)) { console.error(`no ${DISK}`); process.exit(1); }
 // window, or a leaked run of this script -- makes the new instance's bind() fail while the client
 // still connects happily to the OLD emulator. Every read then comes from a machine running some
 // other disk, and nothing about it looks wrong. One leaked instance cost an afternoon of that.
-const PORT = 6600 + (process.pid % 300);
-// REFUSE TO START IF THAT PORT IS TAKEN -- it used to check 6502, which is not the port it then used.
-// A held port means VICE would start without a monitor and this would wait out the liveness deadline
-// for a machine it can never see. Wait a beat first: a run that just finished may still be letting go.
-{
-  let held = portHeld(PORT);
-  for (let i = 0; held && i < 10; i++) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500); held = portHeld(PORT); }
-  if (held) { console.error(`port ${PORT} is already bound (pid ${held}) -- kill that process first:  kill ${held}`); process.exit(2); }
-}
+// From the OS, free when asked (see freePort): it was 6600 + pid % 300, checked and waited on, which
+// two runs could still share and a run just finished could still be holding.
+const PORT = await freePort();
 // THE PAIR IS THE OPPOSITE OF WHAT IT WAS, AND IT HAD TO INVERT (2026-09-25). It used to be
 // -virtualdev8 +drive8truedrive: the kernal-trap fast loader ON and the cycle-exact 1541 OFF,
 // which is what made the disk load in seconds. Krill's loader ended that. It talks to a REAL
