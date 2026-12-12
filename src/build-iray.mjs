@@ -14783,9 +14783,7 @@ hazCur: !byte $ff               ; the cell the run-table patches were applied fo
 ;@@LX-END
 ` : ''}; ================= march one column: cast + store colH/idT =================
 marchCol:
-${RAYCNT ? '        inc rayN\n' : ''}${PIVLAB ? '        inc plRay\n        bne plMc1\n        inc plRay+1\nplMc1:\n' : ''}        jsr castRay
-        ldx col
-        lda pp
+${RAYCNT ? '        inc rayN\n' : ''}${PIVLAB ? '        inc plRay\n        bne plMc1\n        inc plRay+1\nplMc1:\n' : ''}        jsr castRay             ; returns X = col, A = pp: every exit's tail (see hzOut)
         sta colH,x
         lda cell                ; castRay already maintains the cell id
         sta idT,x               ; X is still col -- nothing since the store above touches it
@@ -15311,8 +15309,9 @@ hz3:    asl                     ; remH 16-23: >>7, the top bit rotated round
         ora hzBaseT,x
         tay
         jmp hzPg
-hzOut:  lda #$01                ; past the map diagonal -> tiny far wall
-        sta pp
+hzOut:  ldx col                 ; (every exit leaves X = col and A = pp: marchCol stores them as
+        lda #$01                ;   they come back, with no reload -- a build check holds it)
+        sta pp                  ; past the map diagonal -> tiny far wall
         rts
 
 ; ---- sideMul: X * (A:Y) >> 8 -> A (= s2, flags set) : s1, 8x16 -> 16 unsigned, exact ----
@@ -29724,6 +29723,24 @@ for (const [A, a] of [['X', 'x'], ['Y', 'y']]) {
   // back above stops at the nearest label, so a PIVLAB build -- pivlab.mjs -- names it instead.)
   for (const c of callers) if (!['marchCol', 'wbIn', ...(PIVLAB ? ['plMc1'] : [])].includes(c))
     throw new Error(`castRay called from ${c}: only rayAll's marchCol and wsBeh reset its per-quarter cache (cqQ) first`);
+}
+// ---- castRay returns X = col and A = pp: marchCol stores them with no reload ----
+// Each rts in cidx..sideMul must be preceded by `sta pp`, with `ldx col` the only write to X since the
+// exit's own head (hzPg, or hzOut). A new exit, or an X change in a tail, would store colH in the
+// wrong column, silently -- so it fails the build instead.
+{
+  const ls = asm.split('\n'), code = l => l.replace(/;.*/, '').replace(/^\w+:/, '').trim();
+  const a = ls.findIndex(l => /^cidx:/.test(l)), b = ls.findIndex(l => /^sideMul:/.test(l));
+  if (a < 0 || b < a) throw new Error('castRay: cidx..sideMul not found -- the X = col, A = pp check cannot run');
+  for (let i = a; i < b; i++) {
+    if (code(ls[i]) !== 'rts') continue;
+    let j = i - 1; while (!code(ls[j])) j--;
+    if (code(ls[j]) !== 'sta pp') throw new Error(`castRay: the rts at line ${i + 1} does not follow "sta pp" -- marchCol takes A = pp from it`);
+    let k = j - 1, seen = false;
+    for (; k > a; k--) { const c = code(ls[k]); if (!c) continue; if (c === 'ldx col') { seen = true; break; }
+      if (/^(ldx|inx|dex|tax|tsx|pla)\b/.test(c) || /^\w+:/.test(ls[k]) && !/^(hzPg|hzLd|hzOut):/.test(ls[k])) break; }
+    if (!seen) throw new Error(`castRay: the exit at line ${i + 1} does not leave X = col (ldx col) -- marchCol stores colH,x with it`);
+  }
 }
 // ---- the raster IRQ's entry: 13 cycles, and the handler never runs inside itself (see irq) ----
 // X and Y are saved into the tail's ldx/ldy immediates, so a second entry before the tail would
