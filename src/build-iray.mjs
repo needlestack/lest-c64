@@ -15114,38 +15114,38 @@ cxInc:  inx                     ; PATCHED to $e8 inx / $ca dex, once per ray
         adc ddxH
         tay
         bcc cdda                ; no overflow: the next step
-        lda #$ff
-        sta sdx
-        tay
-        bne cdda                ; always: A = Y = $ff
+        ldy #$ff
+        sty sdx
+        bne cdda                ; always: Y = $ff
         ; THE HIT: X = the wall's cell. From here to the rts Y = col, and the results go straight
         ; into the column's tables. faceIdT = the connected-wall-run id: "same wall" means the same
         ; contiguous run, not merely the same plane, so a merge cannot span a hallway gap. Which
         ; face of the cell was hit is the step's sign: +x hits a WEST face, -x an EAST one, +y a
         ; NORTH, -y a SOUTH. sideT is kept apart from the id (no id/side bit collision).
+        ; Both arrive by "lda mapT,x / beq", so A = 0. A run id is below NRUN (${NRUN}), so with
+        ; NRUN <= 128 the load of one always leaves N clear and bpl reaches cwF a byte shorter than jmp.
 cwallX: sty remH                ; sdxH, which the march kept in Y
         ldy col
+        sta sideT,y             ; side 0: A is still the 0 the beq came in on
         lda sdx                 ; the hit distance: the add for this step never happened
         sta remL
-        lda #$00
-        sta sideT,y
         lda stpX
         bmi cwXE
         lda runWT,x
-        jmp cwF
+        ${NRUN <= 128 ? 'bpl' : 'jmp'} cwF
 cwXE:   lda runET,x
-        jmp cwF
+        ${NRUN <= 128 ? 'bpl' : 'jmp'} cwF
 cwallY: ldy col
+        lda #$01
+        sta sideT,y
         lda sdy                 ; the hit distance (see cstepY)
         sta remL
         lda sdyH
         sta remH
-        lda #$01
-        sta sideT,y
         lda stpY
         bmi cwYS
         lda runNT,x
-        jmp cwF
+        ${NRUN <= 128 ? 'bpl' : 'jmp'} cwF
 cwYS:   lda runST,x
 cwF:    sta faceIdT,y
         txa
