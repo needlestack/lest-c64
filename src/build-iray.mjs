@@ -29726,7 +29726,9 @@ for (const [A, a] of [['X', 'x'], ['Y', 'y']]) {
   });
   const callers = ls.map((l, i) => /^\s*(?:\w+:)?\s*(?:jsr|jmp)\s+castRay\b/i.test(code(l)) ? i : -1).filter(i => i >= 0)
     .map(i => { let j = i; while (j > 0 && !/^[a-zA-Z]\w*:/.test(ls[j])) j--; return /^(\w+):/.exec(ls[j])[1]; });
-  for (const c of callers) if (!['marchCol', 'wbIn'].includes(c))
+  // (plMc1 is inside marchCol: PIVLAB's ray counter puts that label just above the jsr, and the walk
+  // back above stops at the nearest label, so a PIVLAB build -- pivlab.mjs -- names it instead.)
+  for (const c of callers) if (!['marchCol', 'wbIn', ...(PIVLAB ? ['plMc1'] : [])].includes(c))
     throw new Error(`castRay called from ${c}: only rayAll's marchCol and wsBeh reset its per-quarter cache (cqQ) first`);
 }
 // ---- the raster IRQ's entry: 13 cycles, and the handler never runs inside itself (see irq) ----
