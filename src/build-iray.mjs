@@ -10691,8 +10691,6 @@ ddy     = $0d
 frc     = $7f                   ; castRay: this axis's fraction to its first gridline (frac or 1-frac)
 stpX    = $0e
 stpY    = $0f
-side    = $10
-pp      = $11
 fr      = $12
 qhi     = $16
 col     = $17
@@ -10772,7 +10770,6 @@ bcur    = $18                   ; subIns/subEmt: the delimiter being sorted, and
 bswp    = $19
 bcnt    = $08
 cell0   = $13                  ; the player's own cell index, constant for the frame
-cell    = $7e                   ; DDA cell index = mapY*16 + mapX, stepped incrementally
 uwL     = $20                   ; seam pass scratch: u low byte, then the projective solve
 uwH     = $21
 sdK     = $92                   ; the seam code's offset from SEAM0, decoded once
@@ -11009,6 +11006,8 @@ pvSgn   = $8010                 ; sign of the term, carried around the unsigned 
 pvPhi   = $8026                 ; this frame's step in polar form (pivPrep -> pivOne): its direction,
 pvR2    = $8027                 ;   a byte angle, and twice its length in 1/256 cells
 pvI2    = $8011                 ; the hint index, saved across mul8 (which needs X)
+pvP     = $802b                 ; the prediction the sweep last followed (its column); $fe for none
+pvNb    = $802c                 ; how many predictions stackRT holds (both set every frame before use)
 pvMode  = $802a                 ; 0 = predict in full, 1 = turned in place (the translation
                                 ;   term is identically zero), 2 = nothing moved at all.
                                 ; NOT beside pvYs: $cb13-$cb29 were claimed by the RAYCNT
@@ -11994,8 +11993,8 @@ ${MARCHCNT ? `${PROFILE ? '        lda pfDone\n        bne mcP3\n' : ''}        
         bne mcP3
         inc mcPiv+1
 mcP3:
-` : ''}${PROFILE && !PROFILE1 ? '        jsr pfT2\n' : ''}${PROFSUB ? '        jsr pfT14\n' : ''}        jsr marchCol
-${PROFSUB ? '        jsr pfT12              ; ray: hit + height + marchCol stores\n' : ''}        ldx sp
+` : ''}${PROFILE && !PROFILE1 ? '        jsr pfT2\n' : ''}${PROFSUB ? '        jsr pfT14\n' : ''}        jsr castRay
+${PROFSUB ? '        jsr pfT12              ; ray: hit + height + the stores\n' : ''}        ldx sp
         lda pvP
         clc
         adc #$01
@@ -12007,8 +12006,8 @@ ${MARCHCNT ? `${PROFILE ? '        lda pfDone\n        bne mcP1\n' : ''}        
         bne mcP1
         inc mcPiv+1
 mcP1:
-` : ''}${PROFILE && !PROFILE1 ? '        jsr pfT2\n' : ''}${PROFSUB ? '        jsr pfT14\n' : ''}        jsr marchCol
-${PROFSUB ? '        jsr pfT12              ; ray: hit + height + marchCol stores\n' : ''}        ldx sp
+` : ''}${PROFILE && !PROFILE1 ? '        jsr pfT2\n' : ''}${PROFSUB ? '        jsr pfT14\n' : ''}        jsr castRay
+${PROFSUB ? '        jsr pfT12              ; ray: hit + height + the stores\n' : ''}        ldx sp
         lda pvP
         sta stackLT,x           ; the nearest marched column to the right now
         inc sp
@@ -12239,8 +12238,8 @@ ${MARCHCNT ? `${PROFILE ? '        lda pfDone\n        bne mcM1\n' : ''}        
 mcM1:
 ` : ''}smMr:   lda col
         sta pvLast              ; (the column, kept across the march)
-${PROFILE && !PROFILE1 ? '        jsr pfT2\n' : ''}        jsr marchCol
-${PROFSUB ? '        jsr pfT12              ; ray: hit + height + marchCol stores\n' : ''}        ldx sp
+${PROFILE && !PROFILE1 ? '        jsr pfT2\n' : ''}        jsr castRay
+${PROFSUB ? '        jsr pfT12              ; ray: hit + height + the stores\n' : ''}        ldx sp
         lda pvLast
         sta stackLT,x           ; the nearest marched column to the right now
         inc sp
@@ -12538,19 +12537,17 @@ pivEnd: lda #$00
         ; tick layout the code no longer had.
         lda #$00
         sta col
-${PROFSUB ? '        jsr pfT14\n' : ''}        jsr marchCol
-${PROFSUB ? '        jsr pfT12              ; ray: hit + height + marchCol stores\n' : ''}        lda #${NLOG - 1}
+${PROFSUB ? '        jsr pfT14\n' : ''}        jsr castRay
+${PROFSUB ? '        jsr pfT12              ; ray: hit + height + the stores\n' : ''}        lda #${NLOG - 1}
         sta col
-${PROFSUB ? '        jsr pfT14\n' : ''}        jsr marchCol
-${PROFSUB ? '        jsr pfT12              ; ray: hit + height + marchCol stores\n' : ''}        lda #${NLOG - 1}
+${PROFSUB ? '        jsr pfT14\n' : ''}        jsr castRay
+${PROFSUB ? '        jsr pfT12              ; ray: hit + height + the stores\n' : ''}        lda #${NLOG - 1}
         sta stackLT             ; the sweep starts with the face at column 0 and 159 pending
         lda #$01
         sta sp
         lda #$00
         sta spanL
         rts
-pvP:    !byte 0                 ; the prediction the sweep last followed (its column); $fe for none
-pvNb:   !byte 0                 ; how many predictions stackRT holds
 
 ; pvC63: signed A -> clamped to +-63, so the step's length doubled (pvR2) fits a byte
 pvC63:  cmp #$80
@@ -14703,41 +14700,18 @@ hazSpT: !byte ${HZ_LV.sp.join(',')}   ; (parent, spare) pairs; $ff ends
 hazCur: !byte $ff               ; the cell the run-table patches were applied for; $ff = none (mkRuns)
 
 ;@@LX-END
-` : ''}; ================= march one column: cast + store colH/idT =================
-marchCol:
-${RAYCNT ? '        inc rayN\n' : ''}${PIVLAB ? '        inc plRay\n        bne plMc1\n        inc plRay+1\nplMc1:\n' : ''}        jsr castRay
+` : ''}${WALL_DELTA ? `; ---- wbCast: wsBeh's cast at col -> A = the height it reached, the column's tables untouched ----
+; castRay writes its results straight into colH and the rest, and this frame's entries are still
+; needed: wsLp reads colH across the span next, renderSym draws them, and next frame predicts from
+; them. So they are kept around the cast. (Here, where marchCol was: in its place the hot loops
+; below keep the alignment that lets the RAM buffers fill their padding -- see the arena report.)
+wbCast: tax
+${['colH', 'idT', 'sideT', 'faceIdT', 'remLoT', 'remHiT'].slice(0, SEAMS || PIVOT ? 6 : 4).map(t => `        lda ${t},x\n        pha\n`).join('')}        jsr crCast              ; (past the frame's ray counters: these are not its rays)
         ldx col
-        lda pp
-        sta colH,x
-        lda cell                ; castRay already maintains the cell id
-        sta idT,x               ; X is still col -- nothing since the store above touches it
-        ; --- faceIdT = connected-wall-run id: "same wall" means same contiguous run,
-        ;     not merely same plane -> the merge cannot span a hallway gap ---
-        tay                     ; Y = cell id (index into run tables)
-        lda side                ; (stored second, so this one load also sets the flags for the bne)
-        sta sideT,x             ; side kept separate (avoids id/side bit collision)
-        bne friS1
-        lda stpX                ; side0: +x ray hits WEST face, -x hits EAST face
-        bmi friE
-        lda runWT,y
-        jmp friSto
-friE:   lda runET,y
-        jmp friSto
-friS1:  lda stpY                ; side1: +y ray hits NORTH face, -y hits SOUTH face
-        bmi friSo
-        lda runNT,y
-        jmp friSto
-friSo:  lda runST,y
-friSto: sta faceIdT,x
-           ; X still col: the run-table branch above only uses A and Y
-${SEAMS || PIVOT ? `        lda remL                ; park the raw hit distance; u is derived from it later, and
-        sta remLoT,x            ; only for the ~35% of spans that actually cross a boundary
-        lda remH                ; -- and the PIVOT reads it too: a hint's reciprocal is taken from
-        sta remHiT,x            ; it. This was SEAMS-only, so a SEAMS=0 build read stale distances
-                                ; and every translation prediction was garbage: walking, 11% of
-                                ; brackets landed against 66% with no translation term at all
-                                ; (tools/pivlab.mjs, 2026-10-15). Shipping builds have seams.` : ''}
-isRt:   rts                     ; (interpSpan's early out lands here too: an rts in its reach)
+        ldy colH,x              ; the height of whatever it reached
+${['colH', 'idT', 'sideT', 'faceIdT', 'remLoT', 'remHiT'].slice(0, SEAMS || PIVOT ? 6 : 4).reverse().map(t => `        pla\n        sta ${t},x\n`).join('')}        tya
+        rts
+` : ''}isRt:   rts                     ; (interpSpan's early out lands here too: an rts in its reach)
 ; interpSpan's ascending rolled tail (fewer than four columns left), AHEAD of the routine so isA8's
 ; bounds test reaches it backwards; it exits to isRt above. Entered only from isA8.
 isA1:${SHYCOL ? '' : `   lda errv
@@ -14943,8 +14917,11 @@ ${ispanHi('d4','dey')}`}
 isDn:   rts
 
 ; ================= cast one ray (16-bit DDA) =================
+; ================= castRay: march one column, its results straight into the column's tables =================
+; colH, idT, sideT, faceIdT (and remLoT/remHiT) at col. They went to zero page (pp, cell, side, remL/
+; remH) and a wrapper, marchCol, copied them across: ~40 cycles a ray, ~700 a frame (2026-12-11).
 castRay:
-        ldx col
+${RAYCNT ? '        inc rayN\n' : ''}${PIVLAB ? '        inc plRay\n        bne plMc1\n        inc plRay+1\nplMc1:\n' : ''}crCast: ldx col                 ; (wsBeh enters here: its sample casts are not the frame's rays)
         ; The coarse angle is gone: the step signs now come from the fine angle's quarter.
         ; ---- 10-bit ray angle for the DDA deltas ----
         ; Dispatch on the quarter rather than patching four operands: rqH is 0..3, so four load
@@ -15125,7 +15102,7 @@ cstepXc: clc
 cstepX:
         ; stpX is ALWAYS +-1 and is decided once per ray, so this is inx/dex -- 2 cycles
         ; against the 9 that txa / clc / adc stpX / tax cost. The opcode is patched at the
-        ; same place stpX is set; stpX itself stays, because marchCol reads it to pick which
+        ; same place stpX is set; stpX itself stays, because the hit reads it to pick which
         ; face of the cell was hit.
 cxInc:  inx                     ; PATCHED to $e8 inx / $ca dex, once per ray
         lda mapT,x              ; tested before the add, as on the Y side; inx/lda/beq leave
@@ -15141,23 +15118,48 @@ cxInc:  inx                     ; PATCHED to $e8 inx / $ca dex, once per ray
         sta sdx
         tay
         bne cdda                ; always: A = Y = $ff
-cwallX: stx cell                ; marchCol reads the cell back for the run-id lookup
-        lda #$00
-        sta side
+        ; THE HIT: X = the wall's cell. From here to the rts Y = col, and the results go straight
+        ; into the column's tables. faceIdT = the connected-wall-run id: "same wall" means the same
+        ; contiguous run, not merely the same plane, so a merge cannot span a hallway gap. Which
+        ; face of the cell was hit is the step's sign: +x hits a WEST face, -x an EAST one, +y a
+        ; NORTH, -y a SOUTH. sideT is kept apart from the id (no id/side bit collision).
+cwallX: sty remH                ; sdxH, which the march kept in Y
+        ldy col
         lda sdx                 ; the hit distance: the add for this step never happened
         sta remL
-        sty remH                ; sdxH, which the march kept in Y
-        jmp cidx
-cwallY: stx cell
-        lda #$01
-        sta side
+        lda #$00
+        sta sideT,y
+        lda stpX
+        bmi cwXE
+        lda runWT,x
+        jmp cwF
+cwXE:   lda runET,x
+        jmp cwF
+cwallY: ldy col
         lda sdy                 ; the hit distance (see cstepY)
         sta remL
         lda sdyH
         sta remH
-        ; No cos correction here: it depends only on the column, so it is baked into the
+        lda #$01
+        sta sideT,y
+        lda stpY
+        bmi cwYS
+        lda runNT,x
+        jmp cwF
+cwYS:   lda runST,x
+cwF:    sta faceIdT,y
+        txa
+        sta idT,y
+${SEAMS || PIVOT ? `        lda remL                ; the raw hit distance: u is derived from it later, and only for
+        sta remLoT,y            ; the ~35% of spans that actually cross a boundary -- and the
+        lda remH                ; PIVOT reads it too: a hint's reciprocal is taken from it. This
+        sta remHiT,y            ; was SEAMS-only, so a SEAMS=0 build read stale distances and
+                                ; every translation prediction was garbage: walking, 11% of
+                                ; brackets landed against 66% with no translation term at all
+                                ; (tools/pivlab.mjs, 2026-10-15). Shipping builds have seams.
+` : ''}        ; No cos correction here: it depends only on the column, so it is baked into the
         ; per-column height tables (see hTabT). This used to be a whole sideMul per ray.
-cidx:${PROFSUB ? '\n        jsr pfT11              ; ray: the DDA loop (after the label: jmp cidx skips it)' : ''}
+cidx:${PROFSUB ? '\n        jsr pfT11              ; ray: the DDA loop (after the label: jmp cidx skips it)\n        ldy col                 ; (the tick does not keep Y)' : ''}
         ; ---- distance -> height: y = hzBaseT[remH] | (remL >> s), s fixed per zone ----
         ; j = remH*32 + (remL>>3) folds onto the group's page as hJofY's inverse describes:
         ; one entry per j below 128, then two, eight, sixteen. Each zone is a RANGE OF remH
@@ -15178,14 +15180,13 @@ hz0:    lsr                     ; remH 0-3: >>3
         lsr
         lsr
         ora hzBaseT,x
-        tay
+        tax
         ; The page of this column's height table, precomputed (hPgT = >hTabT + group), patched
         ; into the load: the zero-page pointer with its forced-zero low byte cost 9 more cycles.
-hzPg:   ldx col
-        lda hPgT,x
+hzPg:   lda hPgT,y
         sta hzLd+2
-hzLd:   lda $ff00,y             ; PATCHED high byte; low byte 0, so abs,y never crosses a page
-        sta pp
+hzLd:   lda $ff00,x             ; PATCHED high byte; low byte 0, so abs,x never crosses a page
+        sta colH,y
         rts
 hzFar:  cpx #16
         bcs hz3
@@ -15194,16 +15195,16 @@ hzFar:  cpx #16
         rol
         and #$03
         ora hzBaseT,x
-        tay
+        tax
         jmp hzPg
 hz3:    asl                     ; remH 16-23: >>7, the top bit rotated round
         rol
         and #$01
         ora hzBaseT,x
-        tay
+        tax
         jmp hzPg
 hzOut:  lda #$01                ; past the map diagonal -> tiny far wall
-        sta pp
+        sta colH,y
         rts
 
 ; ---- sideMul: X * (A:Y) >> 8 -> A (= s2, flags set) : s1, 8x16 -> 16 unsigned, exact ----
@@ -27190,9 +27191,8 @@ wbL:    stx wsK
         bcc wbIn
         lda #$9f                ; past the right edge: the edge column
 wbIn:   sta col
-        jsr castRay             ; pp = the height of whatever it reached
+        jsr wbCast
         ldx wsK
-        lda pp
         sta wsBT,x
         lda wsC
         cmp wsHi
