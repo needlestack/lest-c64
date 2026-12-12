@@ -33,15 +33,26 @@
 cd "${0:A:h}/.."
 REV=${1:-HEAD}
 SHA=$(git rev-parse --short "$REV") || exit 2
-WT=${TMPDIR:-/tmp}/lest-regress-$SHA
+# ONE WORKTREE PER RUN, REMOVED ON THE WAY OUT (2026-12-11): it used to be kept per SHA and never
+# removed, and a sweep left 16 of them registered in `git worktree list`. The pid in the name keeps two
+# runs against the same REV (two sweeps at once) from sharing, or removing, each other's tree.
+# The output folder goes too, unless something differed: then its frames and stills are the evidence
+# the DIFFERS/FAILED lines point at, and it is kept for a look.
+WT=${TMPDIR:-/tmp}/lest-regress-$SHA-$$
 OUT=$WT-out
 TOOLS=$PWD/tools   # every emulator run uses this tree's tools, on either side
+bad=0
+cleanup() {
+  git worktree remove --force "$WT" 2>/dev/null
+  if (( bad )); then echo "(kept for a look: $OUT)"; else rm -rf "$OUT"; fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM   # through EXIT, so an interrupted run cleans up too
 # prune first: a worktree whose temp dir was cleaned is still registered, and `add` refuses it
 git worktree prune
-[[ -d $WT ]] || git worktree add -q --detach "$WT" "$SHA" || exit 2
+git worktree add -q --detach "$WT" "$SHA" || exit 2
 [[ -e $WT/tools/node_modules ]] || ln -s "$PWD/tools/node_modules" "$WT/tools/node_modules"
 mkdir -p $OUT
-bad=0
 
 # ---- the two rigs, built at once (different trees, so nothing is shared) ----
 # Always built, never reused: a reference is built now, not remembered (TESTING.md, Rules).
