@@ -1078,27 +1078,30 @@ const rcpD = [...Array(256)].map((_, i) =>
 //
 //   j   0.. 127  ->  y = j                      one entry per j, the near field
 //   j 128.. 255  ->  y = 128 + ((j&127) >> 1)   two
-//   j 256.. 511  ->  y = 192 + ((j>>8==1) ...)  eight
-//   j 512.. 767  ->  y = 224 + ...              sixteen
+//   j 256.. 767  ->  y = 192 + ((j-256) >> 3)   eight
 //
-// 240 entries, so a group is one page and hTabT is 4,096 bytes against 12,288. Worst error is
-// 2 rows -- EXACTLY what the 16-group cosCorr quantisation already costs today, so the new scale
-// adds nothing to the worst case; mean error is 0.081 rows.
-//
-// It also makes an out-of-range j safe (castRay rejects remH >= 24 first). j up to 991 used
-// to read into the NEXT group's pages; every zone here lands inside the group's own page.
+// 256 entries: one page. (It was four zones, the last j 512-767 at sixteen per row in 240 entries,
+// with a remH >= 24 reject in front of it; both went 2026-12-12 -- the far zone is one, and finer.)
 const hJofY = y => y < 128 ? y
                  : y < 192 ? 128 + ((y - 128) << 1)
-                 : y < 224 ? 256 + ((y - 192) << 3)
-                 :           512 + ((y - 224) << 4);
-// HROWS: only y 0..239 can be read. castRay rejects remH >= 24 before the lookup, and the folded
-// index is hzBaseT[remH] | (remL >> s) -- at most 224 + 14 + (255 >> 7) = 239: hLogT is 240 bytes.
-const HROWS = 240;
-const HZBASE = [...Array(24)].map((_, i) => i < 4 ? i * 32 : i < 8 ? 128 + (i - 4) * 16 : i < 16 ? 192 + (i - 8) * 4 : 224 + (i - 16) * 2);
-const HZSHIFT = i => i < 4 ? 3 : i < 8 ? 4 : i < 16 ? 6 : 7;          // castRay's remL shift per zone
-// the guard: every index the lookup can form is inside the 240 kept rows
+                 :           256 + ((y - 192) << 3);
+// HROWS: the folded index is hzBaseT[remH] | (remL >> s) -- at most 252 + (255 >> 6) = 255.
+const HROWS = 256;
+const HZBASE = [...Array(24)].map((_, i) => i < 4 ? i * 32 : i < 8 ? 128 + (i - 4) * 16 : 192 + (i - 8) * 4);
+const HZSHIFT = i => i < 4 ? 3 : i < 8 ? 4 : 6;          // castRay's remL shift per zone
+// the guard: every index the lookup can form is inside the kept rows
 if (Math.max(...HZBASE.map((b, i) => b | (255 >> HZSHIFT(i)))) >= HROWS)
   throw new Error(`hLogT: castRay can index past its ${HROWS} rows`);
+// ---- NO RAY REACHES 24 CELLS: castRay has no range check (2026-12-12) ----
+// hzBaseT has 24 entries and the lookup reads it by remH unchecked. A ray ends on a wall inside the
+// map, whose border is solid (the border assert below, in every level's own build), so its length
+// is at most the interior's diagonal: 21.9 cells on the 22x11 levels. One cell is kept spare for
+// the DDA's rounding. A bigger level fails here, not as a wild read: give the lookup its range
+// check back (cpx #24 in hzFar, and a height for the far side) before lifting this.
+for (const n of LEVEL_IDS) {
+  const m = MAP_OF(n), diag = Math.hypot(m[0].length - 2, m.length - 2);
+  if (diag >= 23) throw new Error(`level ${n}: a ${m[0].length}x${m.length} map lets a ray run ${diag.toFixed(1)} cells -- the height lookup stops at 24 with no check (see hzBaseT)`);
+}
 // ---- the division: a log per row, a log per column, one add, one exp table (2026-12-12) ----
 //   k = hLogT[y] + hCofT[col] + C,   h = hExpT[k]
 // hLogT is S*log2(j) per folded row and hCofT S*log2(cos) per column, both offset to be >= 0, and
@@ -1106,7 +1109,7 @@ if (Math.max(...HZBASE.map((b, i) => b | (255 >> HZSHIFT(i)))) >= HROWS)
 // one page, ~40: an 8-bit index, so the add is one adc and the read one abs,x. (Two pages, a scale
 // per zone at ~53/octave, measured no better a worst case and no faster.)
 // THE CARRY IS THE HALF-ROW BIT. Every path of the fold ends by shifting the bit of remL just below
-// the ones it keeps into C -- the last lsr; hzFar's asl/rol/rol leave b5, hz3's asl/rol b6 -- and
+// the ones it keeps into C -- the last lsr; hzFar's asl/rol/rol leave b5 -- and
 // nothing on the way to the adc touches it. So there is no clc: the adc adds 1 in the far half of the
 // row, and hLogT is built for it (between the two halves' centres, less the half step C adds back).
 // Measured against the exact height over every column x distance (remH 0..23), worst / mean px
@@ -1116,8 +1119,9 @@ if (Math.max(...HZBASE.map((b, i) => b | (255 >> HZSHIFT(i)))) >= HROWS)
 // The groups stored each row's height at its NEAR edge (the fold truncates d), which is where their
 // 4 came from. 2,560 bytes (10 pages and hPgT) became 656: hExpT 256, hLogT 240, hCofT 160.
 // vicdoom's log2/exp2 (normalising shift loops) would have been 104-181 cycles; this is 41-49.
+// (Then the far zones merged: remH 16-23 at four rows a cell, not two, and hLogT 256.)
 const hCos = [...Array(NLOG)].map((_, c) => { const x = (c - CTR) / CTR * TANHALF; return 1 / Math.sqrt(1 + x * x); });
-const hBinW = y => y < 128 ? 1 : y < 192 ? 2 : y < 224 ? 8 : 16;      // j's per row
+const hBinW = y => y < 128 ? 1 : y < 192 ? 2 : 8;      // j's per row
 const H_SAT = Math.log2(2816 / 254);       // log2(j*cos) below this draws 254 anyway
 const H_LC = Math.log2(Math.min(...hCos)); // the widest column's log cos (< 0): hCofT's zero
 const hBuild = S => {
@@ -15937,15 +15941,16 @@ ${SEAMS || PIVOT ? `        lda remL                ; the raw hit distance: u is
 cidx:${PROFSUB ? '\n        jsr pfT11              ; ray: the DDA loop (after the label: jmp cidx skips it)\n        ldy col                 ; (the tick does not keep Y)' : ''}
         ; ---- distance -> height: y = hzBaseT[remH] | (remL >> s), s fixed per zone ----
         ; j = remH*32 + (remL>>3) folds onto the group's page as hJofY's inverse describes:
-        ; one entry per j below 128, then two, eight, sixteen. Each zone is a RANGE OF remH
-        ; (0-3, 4-7, 8-15, 16-23), so the fold is a per-remH base plus remL shifted by the zone's
-        ; count (3, 4, 6, 7) -- and the shifted part never reaches the base's set bits, so ora
+        ; one entry per j below 128, then two, then eight. Each zone is a RANGE OF remH
+        ; (0-3, 4-7, 8-23), so the fold is a per-remH base plus remL shifted by the zone's
+        ; count (3, 4, 6) -- and the shifted part never reaches the base's set bits, so ora
         ; joins them with no carry to clear. The same y the 16-bit index and its fold produced,
         ; without building j at all.
         ; Then h = hExpT[hLogT[y] + hCofT[col] + C]: the division as a log add, the column's cos
         ; one more log in it. C is the bit of remL just below the kept ones, which every path's
         ; last shift leaves there -- the half-row, for free, in place of a clc (see hBuild).
-        ; The remH >= 24 check is hz3's: only remH 16 and up can fail it, and the rest skip it.
+        ; No remH >= 24 check: no level's map is big enough for a ray to get there (the build
+        ; asserts it -- see hzBaseT).
         ldx remH
         lda remL
         cpx #8
@@ -15964,26 +15969,13 @@ hzLg:   lda hLogT,x
         lda hExpT,x
         sta colH,y
         rts
-hzFar:  cpx #16
-        bcs hz3
-        asl                     ; remH 8-15: >>6, as the top two bits rotated round to the bottom
+hzFar:  asl                     ; remH 8-23: >>6, as the top two bits rotated round to the bottom
         rol                     ;   (bit 7 -> carry -> bit 0, then bit 6 behind it; C = bit 5)
         rol
         and #$03
-        ora hzBaseT,x           ; rows 192-223: N set
+        ora hzBaseT,x           ; rows 192-255: N set
         tax
         bmi hzLg                ; always
-hz3:    cpx #24
-        bcs hzOut
-        asl                     ; remH 16-23: >>7, the top bit rotated round (C = bit 6)
-        rol
-        and #$01
-        ora hzBaseT,x           ; rows 224-239: N set
-        tax
-        bmi hzLg                ; always
-hzOut:  lda #$01                ; past the map diagonal -> tiny far wall
-        sta colH,y
-        rts
 
 ; ---- sideMul: X * (A:Y) >> 8 -> A (= s2, flags set) : s1, 8x16 -> 16 unsigned, exact ----
 ; ---- sideMul24: the same entry, read as 24 bits: A (bits 16-23) : s1 (8-15) : plo (0-7) ----
@@ -30126,12 +30118,12 @@ const ALIGNED_T = {
     bkA12: 256, edA0: 256, ...(SLBR ? {} : { slA0: 256 }),
     ...(PLAN === 3 ? { rampTlo: 256, rampThi: 256, rampThrT: 256, stepThrT1: 256, stepThrT2: 256, stepThrT3: 256,
         stepT1lo: 256, stepT1hi: 256, stepT2lo: 256, stepT2hi: 256, stepT3lo: 256, stepT3hi: 256 } : {}),
-    // The height lookup's three tables, read abs,X/abs,Y once a ray: hExpT by a whole byte (k), so on
-    // a page; hLogT (y <= 239) and hCofT (col <= 159) only must not cross one.
+    // The height lookup's three tables, read abs,X/abs,Y once a ray: hExpT (k) and hLogT (y) by a
+    // whole byte, so each on a page; hCofT (col <= 159) only must not cross one.
     // (The 10 group tables this replaced HAD to start on a page: their lookup built the pointer from
     // the high byte alone, and a relayout once put them at $975e -- every wall the height of one $5e
     // rows further down, "everything looked stretched vertically" -- the user.)
-    hExpT: 256, hLogT: { within: HROWS }, hCofT: { within: NLOG },
+    hExpT: 256, hLogT: 256, hCofT: { within: NLOG },
     // (SEAMLOG's tables are not listed: everything here starts a page, and a crossing costs a lookup one
     // cycle -- the page starts cost the arena a kilobyte, measured.)
     // ---- THE ANGEL'S TWO DISTANCE MAPS MUST SHARE A LOW BYTE ----
