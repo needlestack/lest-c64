@@ -11921,33 +11921,105 @@ ${HZ_ANY ? `        jsr lxHaz               ; the run tables are patched for the
         lda #$00                ; explicit: the clears above leave A holding their own fill
         sta nbnd
 ${RAYCNT ? '        sta rayN\n        sta edgN\n        sta chnN\n' : ''}${EDGCHK ? '        sta ehN\n        sta ehGN\n        sta edcN\n        sta chwN\n        sta chdN\n' : ''}
-${PIVOT ? `        jsr pivPrep             ; marches 0 and 159, then a bracket per predicted boundary,
-                                ; and leaves the stack holding the spans between them
-` : `        sta col
-${PROFILE && !PROFILE1 ? '        jsr pfT2\n' : ''}        jsr marchCol            ; column 0
-${PROFSUB ? '        jsr pfT12              ; ray: hit + height + marchCol stores\n' : ''}
-        lda #${NLOG - 1}
-        sta col
-${PROFILE && !PROFILE1 ? '        jsr pfT2\n' : ''}        jsr marchCol            ; column 159
-${PROFSUB ? '        jsr pfT12              ; ray: hit + height + marchCol stores\n' : ''}
-        lda #$00
-        sta stackLT
-        lda #${NLOG - 1}
-        sta stackRT             ; push (0,159)
-        lda #$01
-        sta sp
-`}subLp:   ; fallMid renders the destination WHOLE in the drop's black middle, so the cast is
-                                ;   never interrupted and the per-pop budget check below is gone
-                                ;   (2026-10-11) -- one compare a pop off every frame.
-subLp0: ldx sp
-        beq subDn
-        dex
-        stx sp
-        lda stackLT,x
+        jsr pivPrep             ; this frame's predictions (stackRT, ascending), columns 0 and 159
+                                ;   marched, and the sweep set up: the face from 0, 159 pending
+        jmp swLp
+        ; ---- THE SPAN SWEEP, left to right (2026-12-11) ----
+        ; One pass from column 0 to 159. spanL is the current face's last marched column, and the
+        ; columns already marched to its right wait on a stack (stackLT, the nearest on top). Each
+        ; step compares spanL with the nearest of them, spanR -- after marching the next
+        ; prediction first, if it lies between the two:
+        ;   the same face (and the same saturation): merged, the face reaches spanR;
+        ;   another face, spanR = spanL + 1: a boundary, pinned (subFace);
+        ;   another face, further apart: march a column between them (subMid) and look again.
+        ; It was three passes: pivPrep marched every prediction's bracket and pushed the spans
+        ; between them, a stack machine took the spans rightmost first, and the boundaries -- found
+        ; right to left -- were reversed and bubble-sorted before the faces could be flushed. Left
+        ; to right they come out in column order, and so do next frame's hints; and a prediction is
+        ; followed from whichever side the sweep arrives at it, so one that missed costs a march
+        ; less (subMid). Merging two marched columns that show the same face without looking between
+        ; them is exact: the merge-hazard splits guarantee that no run is seen in two pieces from
+        ; where the player stands.
+subLp:  lda spanR               ; [spanL, spanR] is settled -- merged, or a boundary pinned between
+        sta spanL               ;   them: the face's last marched column is spanR now, which
+        dec sp                  ;   leaves the stack
+        cmp #${NLOG - 1}
+        bne swLp
+${SEAMS ? `        ; ---- the right edge: every face is known. Now the corners' seam lines ----
+        ; A corner is pinned to one column, so its seam line needs no projection at all -- it is
+        ; simply the column the sweep found. EVERY run end gets its mark, concave or convex. They
+        ; are placed RIGHT TO LEFT, as the search used to find them: subCvM settles a collision by
+        ; keeping the nearer of two marks, and with three in reach the order decides what is left
+        ; (A, B, C: C first keeps A and C; A first lets B take A out and C take B). The face
+        ; boundaries are the hint list, in column order (spanL; spanR is the next column).
+swDn:   ${process.env.NOCSEAM === '1' ? 'jmp subDn               ; NOCSEAM=1: corner seams off, to tell the two writers apart\n       ' : ''} ldx pvN
+        beq swD2
+swCv:   dex
+        stx pvI
+        lda pvBnd,x
         sta spanL
-        lda stackRT,x
+        clc
+        adc #$01
         sta spanR
-        ldx spanL
+        jsr subCvM              ; choose the column, settle any collision, place the mark
+        ldx pvI
+        bne swCv
+swD2:
+` : ''}        jmp subDn
+swLp:   ldx sp
+        lda stackLT-1,x
+        sta spanR               ; the nearest marched column to the right
+        ldy pvI
+        lda stackRT,y           ; the next prediction ($ff past the last: pivEnd's sentinel)
+        cmp spanR
+        bcs swCmp               ; at or past spanR (or none left): spanR first
+        tax
+        lda spanL               ; at a prediction whose bracket missed, or one past it: settle that
+        sec                     ;   first (subMid looks next door), before taking the next one
+        sbc pvP
+        cmp #$02
+        bcc swCmp
+        inc pvI
+        txa
+        cmp spanL
+        beq swLp                ; at or behind the sweep (overtaken by a march): nothing to look for
+        bcc swLp
+        sta pvP                 ; the prediction being followed (see subMid)
+        clc                     ; ---- its bracket, p and p+1, marched as a pair ----
+        adc #$01                ; p+1 first, so that p ends up on top: the sweep compares the face
+        cmp spanR               ;   with p, then p with p+1. (Taking p alone and the next
+        bcs swH1                ;   prediction before p+1 turned every bracket into a bisection.)
+        sta col                 ; p+1 is short of spanR (else it is spanR, marched already)
+${MARCHCNT ? `${PROFILE ? '        lda pfDone\n        bne mcP3\n' : ''}        inc mcPiv
+        bne mcP3
+        inc mcPiv+1
+mcP3:
+` : ''}${PROFILE && !PROFILE1 ? '        jsr pfT2\n' : ''}${PROFSUB ? '        jsr pfT14\n' : ''}        jsr marchCol
+${PROFSUB ? '        jsr pfT12              ; ray: hit + height + marchCol stores\n' : ''}        ldx sp
+        lda pvP
+        clc
+        adc #$01
+        sta stackLT,x
+        inc sp
+swH1:   lda pvP
+        sta col
+${MARCHCNT ? `${PROFILE ? '        lda pfDone\n        bne mcP1\n' : ''}        inc mcPiv
+        bne mcP1
+        inc mcPiv+1
+mcP1:
+` : ''}${PROFILE && !PROFILE1 ? '        jsr pfT2\n' : ''}${PROFSUB ? '        jsr pfT14\n' : ''}        jsr marchCol
+${PROFSUB ? '        jsr pfT12              ; ray: hit + height + marchCol stores\n' : ''}        ldx sp
+        lda pvP
+        sta stackLT,x           ; the nearest marched column to the right now
+        inc sp
+        tax                     ; did the bracket catch its boundary? Then there is nothing next
+        lda faceIdT,x           ;   door to look at: the prediction is done with. (p+1 is marched:
+        cmp faceIdT+1,x         ;   just now, or it is spanR.) If it missed, subMid follows it.
+        beq swLp
+        lda #$fe
+        sta pvP
+        jmp swLp
+swCmp:  ldx spanL
         lda faceIdT,x
         sta tmp
         ldx spanR
@@ -12006,58 +12078,33 @@ bcAbs:  cmp #$03                ; within 2 rows: a shared corner, B's end height
         bne bcSkip
         inc bcSame+1
 bcSkip:
-` : ''}${SEAMS ? `        ; A corner is pinned to one column, so its seam line needs no projection at
-        ; all -- it is simply the column we just found. Do it before the k=0 bail below:
-        ; the seam CAN sit at pixel 0 of a cell, cstepT cannot.
-        ;
-        ; EVERY run end gets its mark, concave or convex -- not the whole vertical run, just the
-        ; column where black meets black.
-subCv:  ${process.env.NOCSEAM === '1' ? 'jmp subCn   ; NOCSEAM=1: corner seams off, to tell the two writers apart' : ''}
-        jsr subCvM              ; choose the column, settle any collision, place the mark
-subCn:` : ''}
+` : ''}${SEAMS ? `        ; (The corner's seam line is placed after the sweep, from the hint list -- see swDn.)
+` : ''}
         jsr subBnd              ; a face starts here: remember it as a span delimiter
+        lda #$fe                ; ...and whatever prediction the sweep was following has found it
+        sta pvP
 ${PIVOT ? `        ; ---- and remember it as NEXT frame's hint ----
         ; Recorded HERE rather than from bndT afterwards, because bndT also holds saturation
         ; splits and only real face boundaries are worth predicting. Three bytes: the column,
         ; the WORLD bearing it was seen at (so the rotation term is a plain subtract next
         ; frame), and 163/distance for the translation term. The distance costs nothing to
         ; obtain -- castRay already parked it in remLoT/remHiT for calcU.
-        ; Kept SORTED by column, by insertion. pivPrep has to see them in ascending column
-        ; order: it walks them once, emitting cuts, and drops any that would not increase.
-        ; Unsorted, almost every hint failed that test and the frame silently fell back to
-        ; plain bisection -- which is exactly what the first measurement showed, 26 rays with
-        ; the pivot and 26 without. (The JS model hid this: it called .sort() on the cut list,
-        ; so it was measuring an ordering the 6502 never had.)
-        ;
-        ; The list is kept DESCENDING and pivPrep walks it backwards. The span stack pops the
-        ; rightmost span first, so boundaries are discovered right to left, and inserting a
-        ; descending stream into an ascending list puts every arrival at the FRONT -- three
-        ; parallel arrays shifted up by one, nine times, 1,500 cycles at the worst viewpoint.
-        ; Matching the list's order to the discovery order turns all of that into an append.
+        ; In column order, because the sweep finds boundaries left to right: an append. pivPrep
+        ; walks them in that order next frame and keeps the predictions that still increase.
+        ; (Unsorted, almost every hint failed that test and the frame silently fell back to plain
+        ; bisection -- the first measurement, 26 rays with the pivot and 26 without. When the
+        ; search ran right to left the list was kept descending to match; see 2026-12-11.)
         ldx pvN
         cpx #${hx(NBND)}
-        bcs pvRcD               ; hint list full: the rest of this frame's boundaries go
-        lda spanL               ; unpredicted, which costs probes and nothing else
-                                ; spanL, NOT spanR. The boundary lies BETWEEN the two, and
-                                ; pivPrep brackets a hint p with cuts at p and p+1 -- so the
-                                ; hint has to be the LEFT column or every bracket sits one
-                                ; column past its boundary and catches nothing. bndT keeps
-                                ; storing spanR; that is a span delimiter, a different thing.
+        bcs pvFul               ; hint list full: the rest of this frame's boundaries go
+                                ; unpredicted, which costs probes and nothing else
+        lda spanL               ; spanL, NOT spanR. The boundary lies BETWEEN the two, and
+                                ; the sweep brackets a hint p with p and p+1 -- so the hint
+                                ; has to be the LEFT column or every bracket sits one column
+                                ; past its boundary and catches nothing. bndT keeps storing
+                                ; spanR; that is a span delimiter, a different thing.
         sta tmp2
-pvInsL: txa
-        beq pvInsD
-        lda pvBnd-1,x
-        cmp tmp2
-        bcs pvInsD              ; found the slot: everything left of it is LARGER (descending)
-        sta pvBnd,x             ; A still holds pvBnd[x-1] -- cmp does not disturb it
-        lda pvAng-1,x
-        sta pvAng,x
-        lda pvRcp-1,x
-        sta pvRcp,x
-        dex
-        jmp pvInsL
-pvInsD: lda tmp2
-        sta pvBnd,x
+pvInsD: sta pvBnd,x
         tay
         lda rayOffT,y
         clc
@@ -12101,7 +12148,9 @@ pvNL:        lda remHiT,y
 pvRcFar:lda #10
 pvRcS:  sta pvRcp,x
         inc pvN
-pvRcD:
+${SEAMS ? `        jmp pvRcD
+pvFul:  jsr subCvM              ; not in the hint list, so swDn will not see it: its seam now
+` : 'pvFul:\n'}pvRcD:
 ` : ''}        lda spanR
         and #$03
         beq subLp               ; boundary on a cell edge: the two cells simply differ, and
@@ -12160,7 +12209,25 @@ subSp:  lda spanR               ; saturation split: a real split, but NOT a face
         bcs subMid
         jsr subBnd              ; a delimiter too: never interpolate across a saturated end
         jmp subLp
-subMid: lda spanL
+subMid: lda spanL               ; ---- the next column to march, strictly inside (spanL, spanR) ----
+        sec                     ; Next to the prediction being followed: one right of the sweep if
+        sbc pvP                 ;   it is AT the prediction or one past it (p+1: the bracket; p+2:
+        cmp #$02                ;   it missed right), one left of spanR if spanR IS the prediction
+        bcc smNx                ;   (it showed another face, so the boundary is left of it: p-1).
+        lda spanR               ;   Else the middle. (pvP = $fe, none: spanL - $fe is never < 2,
+        cmp pvP                 ;   and spanR is never $fe.)
+        bne smMid
+        sbc #$01                ; (carry set: equal) p-1
+        bcs smNb                ; always: p-1 > spanL
+smNx:   lda spanL
+        adc #$01                ; (carry clear, from the cmp) spanL+1
+smNb:   sta col
+${MARCHCNT ? `${PROFILE ? '        lda pfDone\n        bne mcP2\n' : ''}        inc mcPiv
+        bne mcP2
+        inc mcPiv+1
+mcP2:
+` : ''}        jmp smMr
+smMid:  lda spanL
         clc
         adc spanR
         ror                     ; ROR not LSR: at 160 columns spanL+spanR reaches 318, so the
@@ -12170,21 +12237,14 @@ ${MARCHCNT ? `${PROFILE ? '        lda pfDone\n        bne mcM1\n' : ''}        
         bne mcM1
         inc mcMid+1
 mcM1:
-` : ''}${PROFILE && !PROFILE1 ? '        jsr pfT2\n' : ''}        jsr marchCol
-${PROFSUB ? '        jsr pfT12              ; ray: hit + height + marchCol stores\n' : ''}
-        ldx sp
-        lda spanL
-        sta stackLT,x
-        lda col
-        sta stackRT,x
-        inx
-        lda col
-        sta stackLT,x
-        lda spanR
-        sta stackRT,x
-        inx
-        stx sp
-        jmp subLp
+` : ''}smMr:   lda col
+        sta pvLast              ; (the column, kept across the march)
+${PROFILE && !PROFILE1 ? '        jsr pfT2\n' : ''}        jsr marchCol
+${PROFSUB ? '        jsr pfT12              ; ray: hit + height + marchCol stores\n' : ''}        ldx sp
+        lda pvLast
+        sta stackLT,x           ; the nearest marched column to the right now
+        inc sp
+        jmp swLp
         ; ---- one interpolation per FACE, not per binary-search interval ----
         ; The search merges wherever its two probes happen to agree, so a single flat wall
         ; comes out as five or six abutting spans, each interpolating between its OWN marched
@@ -12200,51 +12260,8 @@ subDn:${PROFILE && !PROFILE1 ? `
         sta bcur
         lda nbnd
         beq subOne              ; no delimiters: the whole screen is one face
-        cmp #$02
-        bcc subEmt              ; one delimiter needs no sorting
-        ; ---- reverse first, because the delimiters arrive fully DESCENDING ----
-        ; subLp pops the rightmost span first, so it discovers boundaries right to left and
-        ; bndT fills in reverse. That is the bubble sort's worst case exactly: n passes of n
-        ; compares, every one of them swapping. Measured 2,445 cycles at the worst viewpoint,
-        ; 3.4% of the frame, to sort nine bytes. Reversing is O(n) and leaves the sort in
-        ; place, so a run that is NOT perfectly descending -- a saturation split landing out
-        ; of turn -- still comes out ordered, just without the free ride.
-        ldx #$00
-        ldy nbnd
-        dey
-brvLp:  stx tmp
-        cpy tmp
-        bcc brvDn               ; the ends have crossed
-        beq brvDn               ; ... or met, at an odd middle element
-        lda bndT,x
-        sta tmp2
-        lda bndT,y
-        sta bndT,x
-        lda tmp2
-        sta bndT,y
-        inx
-        dey
-        jmp brvLp
-brvDn:  ldx nbnd                ; bubble the handful of delimiters into column order
-        dex
-        stx bcnt
-subIns: ldx #$00
-        lda #$00
-        sta bswp
-subInL: lda bndT+1,x
-        cmp bndT,x
-        bcs subInN
-        ldy bndT,x              ; swap (STY has no abs,x, so it goes out through A)
-        sta bndT,x
-        tya
-        sta bndT+1,x
-        inc bswp
-subInN: inx
-        cpx bcnt
-        bcc subInL
-        lda bswp
-        bne subIns
-${PROFSUB ? '        jsr pfT7              ; the delimiter bubble sort\n' : ''}subEmt: ldx bcur
+                                ; (bndT is in column order: the sweep finds them left to right)
+subEmt: ldx bcur
         lda bndT,x
         sec
         sbc #$01
@@ -12473,6 +12490,47 @@ pvMDn:
         sta opyL
         lda py+1
         sta opyH
+        ; ---- this frame's hints, every prediction first, into stackRT ----
+        ; Made here, before the sweep finds anything, so the boundaries it finds can be written
+        ; straight over pvBnd/pvAng/pvRcp: they ARE next frame's hints, in the same order. The list
+        ; is ascending (see the append in subFace) and so are the predictions kept: they must
+        ; strictly increase, or two hints would claim one column. Rotation is monotonic but the
+        ; per-boundary translation term is not, so anything out of order is simply dropped -- it
+        ; costs one unpredicted boundary, not a wrong image.
+${RAYCNT ? '        lda pvN\n        sta pvNdbg\n' : ''}${MARCHCNT ? `${PROFILE ? '        lda pfDone\n        bne mcH1\n' : ''}        lda mcHint
+        clc
+        adc pvN
+        sta mcHint
+        bcc mcH1
+        inc mcHint+1
+mcH1:
+` : ''}        lda #$00
+        sta pvNb                ; predictions kept
+        sta pvLast              ; the last of them (0: column 0 is marched anyway)
+        sta pvI
+pivLp:  ldx pvI
+        cpx pvN
+        bcs pivEnd
+${PROFSUB ? '        jsr pfT14\n        ldx pvI\n' : ''}${PIVLAB ? '        jsr plPv0               ; PIVLAB: time the arithmetic alone (X survives)\n' : ''}        jsr pivOne              ; A = where hint X is predicted to be now
+${PIVLAB ? '        jsr plPv1\n' : ''}${PROFSUB ? '        pha                     ; pfTick clobbers A, and A is the predicted column\n        jsr pfT13              ; pivOne: the per-hint prediction arithmetic\n        pla\n' : ''}        inc pvI
+        cmp pvLast
+        beq pivLp               ; not past the last one kept
+        bcc pivLp
+        cmp #${hx(NLOG - 1)}    ; ...or at the right edge, marched anyway
+        bcs pivLp
+        sta pvLast
+        ldx pvNb
+        sta stackRT,x
+        inc pvNb
+${PIVLAB ? '        ldx plPN                ; PIVLAB: remember the bracket\n        sta plPrd,x\n        inc plPN\n' : ''}        jmp pivLp
+pivEnd: lda #$00
+        sta pvN                 ; this frame records its own boundaries from scratch
+        sta pvI                 ; the sweep's next prediction
+        lda #$ff
+        ldx pvNb
+        sta stackRT,x           ; ...and a sentinel past the last: no column is ever at or past $ff
+        lda #$fe
+        sta pvP                 ; no prediction followed yet ($fe: spanL - $fe is never 0 or 1)
         ; ---- the two screen edges, as always ----
         ; Ticked like every other march. Without these the profiler credited pivPrep's rays to
         ; whatever phase happened to be open and reported "ray: hit + height + marchCol stores"
@@ -12484,122 +12542,15 @@ ${PROFSUB ? '        jsr pfT14\n' : ''}        jsr marchCol
 ${PROFSUB ? '        jsr pfT12              ; ray: hit + height + marchCol stores\n' : ''}        lda #${NLOG - 1}
         sta col
 ${PROFSUB ? '        jsr pfT14\n' : ''}        jsr marchCol
-${PROFSUB ? '        jsr pfT12              ; ray: hit + height + marchCol stores\n' : ''}
-        lda #$00
+${PROFSUB ? '        jsr pfT12              ; ray: hit + height + marchCol stores\n' : ''}        lda #${NLOG - 1}
+        sta stackLT             ; the sweep starts with the face at column 0 and 159 pending
+        lda #$01
         sta sp
-        sta pvLast
-        lda pvN                 ; the hint list is DESCENDING (see pvInsL), so walking it from
-        sta pvI                 ; the end is what yields ascending columns here
-${RAYCNT ? '        lda pvN\n        sta pvNdbg\n' : ''}${MARCHCNT ? `${PROFILE ? '        lda pfDone\n        bne mcH1\n' : ''}        lda mcHint
-        clc
-        adc pvN
-        sta mcHint
-        bcc mcH1
-        inc mcHint+1
-mcH1:
-` : ''}pivLp:  ldx pvI
-        beq pivEnd
-        dex
-        stx pvI
-${PROFSUB ? '        jsr pfT14\n        ldx pvI\n' : ''}${PIVLAB ? '        jsr plPv0               ; PIVLAB: time the arithmetic alone (X survives)\n' : ''}        jsr pivOne              ; A = where hint X is predicted to be now
-${PIVLAB ? '        jsr plPv1\n' : ''}${PROFSUB ? '        pha                     ; pfTick clobbers A, and A is the predicted column\n        jsr pfT13              ; pivOne: the per-hint prediction arithmetic\n        pla\n' : ''}        cmp pvLast
-        beq pivNx               ; predictions must come out strictly increasing, or the spans
-        bcc pivNx               ; would overlap and the stack would describe nonsense. Rotation
-        cmp #${hx(NLOG - 1)}    ; is monotonic but the per-boundary translation term is not, so
-        bcs pivNx               ; anything out of order is simply dropped -- it costs one
-        pha                     ; unpredicted boundary, not a wrong image.
-${PIVLAB ? '        ldx plPN                ; PIVLAB: remember the bracket\n        sta plPrd,x\n        inc plPN\n' : ''}        pla
-        ; ---- march the bracket, and if it missed, its two neighbours ----
-        ; A boundary is only known to lie BETWEEN two marched columns, so where it lands after
-        ; any motion that is not a whole number of columns is ambiguous by one column either way
-        ; -- tools/pivlab.mjs measured the misses as almost all exactly 1 off, evenly split
-        ; left and right. Left to the search, a miss costs the bisection of the neighbouring
-        ; span from its MIDDLE, ~4 extra rays to find a boundary sitting right next to the
-        ; bracket. Looking next door first costs 1 or 2. So march first and push afterwards,
-        ; in ascending order, every column marched (a marched column is a free cut).
-        sta pvP
         lda #$00
-        sta pvNb                ; bit 0: p-1 was marched, bit 1: p+2 was
-        lda pvP
-        jsr pivMrc
-        lda pvP
-        clc
-        adc #$01
-        cmp #${hx(NLOG - 1)}
-        bcs pnCmp               ; p+1 is the right edge, marched already
-        jsr pivMrc
-pnCmp:  ldx pvP
-        lda faceIdT,x
-        cmp faceIdT+1,x
-        bne pnPush              ; caught
-        dex                     ; missed: p-1, if it is right of the last cut
-        cpx pvLast
-        beq pnR
-        bcc pnR
-        txa
-        jsr pivMrc
-        inc pvNb
-        ldx pvP
-        lda faceIdT-1,x
-        cmp faceIdT,x
-        bne pnPush              ; it was one column left
-pnR:    lda pvP                 ; ...then p+2, if it is short of the right edge
-        clc
-        adc #$02
-        cmp #${hx(NLOG - 1)}
-        bcs pnPush
-        jsr pivMrc
-        lda pvNb
-        ora #$02
-        sta pvNb
-pnPush: lsr pvNb
-        bcc pnP1
-        ldx pvP
-        dex
-        txa
-        jsr pivPush
-pnP1:   lda pvP
-        jsr pivPush
-        lda pvP
-        clc
-        adc #$01
-        cmp #${hx(NLOG - 1)}
-        bcs pivNx
-        jsr pivPush
-        lsr pvNb
-        bcc pivNx
-        lda pvP
-        clc
-        adc #$02
-        jsr pivPush
-pivNx:  jmp pivLp               ; pvI was decremented at the top; 0 ends the walk
-pvP:    !byte 0                 ; this hint's predicted column
-pvNb:   !byte 0                 ;   ...and which neighbours were marched
-pivEnd: lda #${hx(NLOG - 1)}    ; the last span always runs to the right edge
-        jsr pivPush
-        lda #$00
-        sta pvN                 ; this frame records its own boundaries from scratch
+        sta spanL
         rts
-
-; (pivCut -- march column A, then push the span -- removed 2026-11-24: nothing had called it since the
-; pivot walk inlined it. Its 8 bytes went to THE PIPELINE.)
-; march column A
-pivMrc: sta col
-${MARCHCNT ? `${PROFILE ? '        lda pfDone\n        bne mcP1\n' : ''}        inc mcPiv
-        bne mcP1
-        inc mcPiv+1
-mcP1:
-` : ''}${PROFSUB ? '        jsr pfT14\n        jsr marchCol\n        jsr pfT12              ; ray: hit + height + marchCol stores\n        rts\n' : '        jmp marchCol            ; a tail call\n'}; push the span (pvLast, A) and make A the new pvLast
-pivPush:ldx sp
-        pha
-        lda pvLast
-        sta stackLT,x
-        pla
-        sta stackRT,x
-        sta pvLast
-        inx
-        stx sp
-        rts
+pvP:    !byte 0                 ; the prediction the sweep last followed (its column); $fe for none
+pvNb:   !byte 0                 ; how many predictions stackRT holds
 
 ; pvC63: signed A -> clamped to +-63, so the step's length doubled (pvR2) fits a byte
 pvC63:  cmp #$80
