@@ -13307,11 +13307,11 @@ ${SEAMCUTC ? `        cmp #${hx(SEAMCUTC)}
         sbc #$01
         bcs subCs
         lda #$00                ; clamped at cell 0; over-reaching to the right is harmless,
-subCs:  sta saL                 ;   the distance test throws it out
+subCs:  tay                     ;   the distance test throws it out. Y is the cell looked at for the
+                                ;   whole loop (it was saL in memory: a reload and an inc a cell)
         lda #$03
         sta sbH
-subCl:  ldy saL
-        cpy #${hx(NCELL)}
+subCl:  cpy #${hx(NCELL)}
         bcs subCk               ; past the last cell
         lda seamT,y
         cmp #${hx(SOLID)}
@@ -13332,14 +13332,13 @@ subCl:  ldy saL
         adc #$01
 subCp:  cmp #$04
         bcs subCk               ; a cell apart or more: both lines can stand
-        ldy sbL
-        lda colH,y
+        ldx sbL                 ; (X is free here: ours is in skH, and saH comes back after)
+        lda colH,x
         cmp skL
         bcs subCx               ; theirs is nearer, or level: ours is the one that goes
-        ldy saL
         lda #${hx(SOLID)}
         sta seamT,y             ; ours is nearer, so theirs makes way
-subCk:  inc saL
+subCk:  iny
         dec sbH
         bne subCl
         ldx saH                 ; nothing nearer stood in the way: place ours
