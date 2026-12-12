@@ -11961,20 +11961,17 @@ subLp0: ldx sp
         ; including the part that is on screen. If exactly one end is saturated, split
         ; instead; if BOTH are, the span is entirely off-screen-tall and merging is still
         ; exact (a linear function between two saturated ends never dips below them).
-        ldx spanL
+        lda colH,y              ; Y = spanL, X = spanR (the face test above)
+        cmp #254
+        bcs subSL               ; the left end saturated
         lda colH,x
         cmp #254
-        lda #$00
-        rol                     ; A = 1 if the left end saturated
-        sta tmp2
-        ldx spanR
-        lda colH,x
-        cmp #254
-        lda #$00
-        rol
-        cmp tmp2
-        bne subSp
+        bcs subSp               ; only the right end saturated: split
         jmp subLp               ; merged: the interpolation happens once per FACE, at subDn
+subSL:  lda colH,x
+        cmp #254
+        bcc subSp               ; only the left end saturated: split
+        jmp subLp               ; both saturated: merged
         ; The face changes somewhere in this span. Once the span is a single column wide the
         ; boundary is pinned, and THIS is the only place in the frame it can be discovered --
         ; so record it straight into cstepT. The old route was to write a face id into all
