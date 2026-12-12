@@ -11947,16 +11947,13 @@ subLp0: ldx sp
         beq subDn
         dex
         stx sp
-        lda stackLT,x
-        sta spanL
-        lda stackRT,x
+        ldy stackLT,x           ; the span's ends stay in registers -- Y = spanL, X = spanR --
+        sty spanL               ;   so the face test needs no reload and no temp (and the
+        lda stackRT,x           ;   saturation test below reads colH,y / colH,x directly)
         sta spanR
-        ldx spanL
+        tax
         lda faceIdT,x
-        sta tmp
-        ldx spanR
-        lda faceIdT,x
-        cmp tmp
+        cmp faceIdT,y
         bne subFace             ; different wall FACE -> split, and maybe record a boundary
         ; Heights are linear across a face, which is what makes the merge exact -- but only
         ; while they FIT. colH is a byte, so anything closer than 88/254 = 0.35 cells
