@@ -12592,13 +12592,8 @@ pivEnd: lda #${hx(NLOG - 1)}    ; the last span always runs to the right edge
 
 ; (pivCut -- march column A, then push the span -- removed 2026-11-24: nothing had called it since the
 ; pivot walk inlined it. Its 8 bytes went to THE PIPELINE.)
-; march column A
-pivMrc: sta col
-${MARCHCNT ? `${PROFILE ? '        lda pfDone\n        bne mcP1\n' : ''}        inc mcPiv
-        bne mcP1
-        inc mcPiv+1
-mcP1:
-` : ''}${PROFSUB ? '        jsr pfT14\n        jsr marchCol\n        jsr pfT12              ; ray: hit + height + marchCol stores\n        rts\n' : '        jmp marchCol            ; a tail call\n'}; push the span (pvLast, A) and make A the new pvLast
+; (pivMrc, march column A, sits just above marchCol and falls into it: see there)
+; push the span (pvLast, A) and make A the new pvLast
 pivPush:ldx sp
         pha
         lda pvLast
@@ -14792,7 +14787,15 @@ hazCur: !byte $ff               ; the cell the run-table patches were applied fo
 
 ;@@LX-END
 ` : ''}; ================= march one column: cast + store colH/idT =================
-marchCol:
+${PIVOT ? `; ---- pivMrc: march column A ----
+; It falls into marchCol: a jmp marchCol here was 3 cycles a predicted ray (~28 a frame). So nothing
+; may come between the two, and the build checks it (PROFSUB's form returns by itself).
+pivMrc: sta col
+${MARCHCNT ? `${PROFILE ? '        lda pfDone\n        bne mcP1\n' : ''}        inc mcPiv
+        bne mcP1
+        inc mcPiv+1
+mcP1:
+` : ''}${PROFSUB ? '        jsr pfT14\n        jsr marchCol\n        jsr pfT12              ; ray: hit + height + marchCol stores\n        rts\n' : ''}` : ''}marchCol:
 ${RAYCNT ? '        inc rayN\n' : ''}${PIVLAB ? '        inc plRay\n        bne plMc1\n        inc plRay+1\nplMc1:\n' : ''}        jsr castRay             ; returns X = col, A = pp: every exit's tail (see hzOut)
         sta colH,x
         lda cell                ; castRay already maintains the cell id
@@ -29737,6 +29740,13 @@ for (const [A, a] of [['X', 'x'], ['Y', 'y']]) {
   // back above stops at the nearest label, so a PIVLAB build -- pivlab.mjs -- names it instead.)
   for (const c of callers) if (!['marchCol', 'wbIn', ...(PIVLAB ? ['plMc1'] : [])].includes(c))
     throw new Error(`castRay called from ${c}: only rayAll's marchCol and wsBeh reset its per-quarter cache (cqQ) first`);
+}
+// ---- pivMrc falls into marchCol: no exit and no origin between them (see pivMrc) ----
+if (PIVOT && !PROFSUB) {
+  const a = asm.search(/^pivMrc:/m), b = asm.search(/^marchCol:/m);
+  const mid = a < 0 || b < a ? null : asm.slice(a, b).split('\n').map(l => l.replace(/;.*/, '').replace(/^\w+:/, '').trim()).filter(Boolean);
+  if (!mid || mid.some(c => /^(rts|rti|jmp|brk|\*\s*=)/i.test(c)))
+    throw new Error('pivMrc must fall straight into marchCol (it has no jmp of its own): found ' + (mid ? mid.join(' / ') : 'them out of order'));
 }
 // ---- castRay returns X = col and A = pp: marchCol stores them with no reload ----
 // Each rts in cidx..sideMul must be preceded by `sta pp`, with `ldx col` the only write to X since the

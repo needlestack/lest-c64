@@ -82,12 +82,12 @@ baseHi  = $22
 paF     = $1a                  ; low byte of the 16-bit player angle; pa is the high
                                  ; $8060-$8073 are free: they held the sprite GRID walk and its
                                  ; debug capture, both gone with the six-sprite angel
-oqa     = $b8fe                  ; 9-bit angle being folded onto the quarter circle
+oqa     = $b6fe                  ; 9-bit angle being folded onto the quarter circle
 dtv     = $57
-dtm     = $baff                  ; elapsed ticks scaled for movement, and for turning
+dtm     = $b9ff                  ; elapsed ticks scaled for movement, and for turning
 dtt     = $da
-rxF     = $b5fe                  ; the sub-quantum remainder of each axis' step, carried to the
-ryF     = $b5ff                  ;   next frame instead of being truncated away (see moveApply)
+rxF     = $b8f6                  ; the sub-quantum remainder of each axis' step, carried to the
+ryF     = $b8f7                  ;   next frame instead of being truncated away (see moveApply)
 lastMv  = $95e0
 dxs     = $de
 dxsH    = $dd
@@ -185,8 +185,8 @@ sSlo    = $9f                   ;   workspace. Everything else LOAD needs ($ac-$
 ssK     = $95                   ; current boundary coordinate, and how many are left
 ssN     = $96
 ssW     = $97                   ; span width in columns
-ssCut   = $bdf3                 ; the column where the wall crosses the height a line needs,
-ssCutD  = $bdf4                 ;   and which side of it is too short ($00 = to the right)
+ssCut   = $bafb                 ; the column where the wall crosses the height a line needs,
+ssCutD  = $bafc                 ;   and which side of it is too short ($00 = to the right)
 ssHL    = $f7                 ; the two end heights, while that is being worked out
 ssHR    = $9098
 ssPU    = $9099                 ; SEAMPW: the player's position on THIS face's running axis, the
@@ -257,7 +257,7 @@ bidx    = $15                  ; PLAN=2: the bucket index the code came from, an
 ; thsel: named by nothing in this build, so given no RAM (compact.mjs)                 ; threshold table to read it out of (0 = ramp, 1..3 = step k)
 paqL    = $6e                 ; FINEANG: pa*4 as a 10-bit value, formed ONCE a frame
 paqH    = $7d
-rqL     = $bcff                 ; and this ray's 10-bit angle: rqL is the table index,
+rqL     = $bafd                 ; and this ray's 10-bit angle: rqL is the table index,
 ; rqH: named by nothing in this build, so given no RAM (compact.mjs)                 ; rqH (0..3) picks which quarter of the 1024-entry table.
                                 ; It was declared TWICE, at $cbf9 and here; the assembler takes
                                 ; the last, so $cbf9 was never the live one. Removed rather
@@ -290,26 +290,26 @@ seamT   = $61c8                 ; per cell-column (40): char code for the solid 
 pvBnd   = $033c                 ; the column the boundary was pinned at
 pvAng   = $037c                 ; its WORLD bearing as a byte angle, pa + rayOffT[col]
 pvRcp   = $03bc                 ; 163/distance, for the translation term
-pvN     = $b5f3                 ; how many of them there are; 0 disables the hint for a frame
-opaL    = $b5f4                 ; the 16-bit angle those bearings were taken at
-opaH    = $b5f5
-opxL    = $b5f6                 ; ... and the position, so the translation term has a delta
-opxH    = $b5f7
-opyL    = $b5f8
-opyH    = $b5f9
-dqa     = $b5fa                 ; this frame's rotation, quarter-units, signed
-pvDX    = $b5fb                 ; this frame's translation, 1/256 cells, signed bytes.
-pvDY    = $b5fc                 ;   NOT dxv/dyv -- interpSpan already owns those as its
+pvN     = $1ce8                 ; how many of them there are; 0 disables the hint for a frame
+opaL    = $1ce9                 ; the 16-bit angle those bearings were taken at
+opaH    = $1cea
+opxL    = $1ceb                 ; ... and the position, so the translation term has a delta
+opxH    = $1cec
+opyL    = $1ced
+opyH    = $1cee
+dqa     = $1cef                 ; this frame's rotation, quarter-units, signed
+pvDX    = $1cf0                 ; this frame's translation, 1/256 cells, signed bytes.
+pvDY    = $1cf1                 ;   NOT dxv/dyv -- interpSpan already owns those as its
                                 ;   Bresenham span width and error step.
-pvI     = $b5fd                 ; index while walking the hints, and the last cut emitted
+pvI     = $1cf2                 ; index while walking the hints, and the last cut emitted
 pvLast  = $90
 pvTL    = $09                 ; the signed 16-bit term, and the top two bytes of the
 pvTH    = $52                 ;   24-bit product it feeds
 pvPH    = $c8
-pvPB    = $15ff
+pvPB    = $1cf3
 pvSgn   = $df                 ; sign of the term, carried around the unsigned multiply
-pvPhi   = $b7fe                 ; this frame's step in polar form (pivPrep -> pivOne): its direction,
-pvR2    = $b7ff                 ;   a byte angle, and twice its length in 1/256 cells
+pvPhi   = $b5fe                 ; this frame's step in polar form (pivPrep -> pivOne): its direction,
+pvR2    = $b5ff                 ;   a byte angle, and twice its length in 1/256 cells
 pvI2    = $909d                 ; the hint index, saved across mul8 (which needs X)
 pvMode  = $9298                 ; 0 = predict in full, 1 = turned in place (the translation
                                 ;   term is identically zero), 2 = nothing moved at all.
@@ -317,9 +317,9 @@ pvMode  = $9298                 ; 0 = predict in full, 1 = turned in place (the 
                                 ; and (since removed) palette-key blocks below, separate build
                                 ; flags -- a PIVOT variable landing in that range collides
                                 ; only in the diagnostic builds, i.e. silently.
-colW    = $b7fb                 ; the three ink colours, one register each: init loads
-colB    = $b7fc                 ;   $d021/$d022/$d023 from these. (The 1/2/3 and Q/W keys that
-colS    = $b7fd                 ;   cycled them were a development tool, removed 2026-10-10.)
+colW    = $b5fb                 ; the three ink colours, one register each: init loads
+colB    = $b5fc                 ;   $d021/$d022/$d023 from these. (The 1/2/3 and Q/W keys that
+colS    = $b5fd                 ;   cycled them were a development tool, removed 2026-10-10.)
 ; ---- orb scratch ----
 ; The absolute half was at $cbxx, which the bank-3 move turned into graphics-only space. It is
 ; now the LAST FREE PAGE of the array hole ($8500-$85ef) -- one page, every relative offset
@@ -348,14 +348,14 @@ cnI     = $ad                    ; CONEGATE: entGate's entity index, its end, wh
 cnEnd   = $ae                    ;   entity passed, and which bit of the LOS row the player's cell
 cnAny   = $af                    ;   is. All four die with the gate; none outlives a frame.
 
-ocos    = $bdf9
+ocos    = $bcf5
 ocosS   = $81
 osin    = $c1
 osinS   = $d3
 fwdL    = $d2
 fwdH    = $ed
-rgtL    = $bafb
-rgtH    = $bafc
+rgtL    = $b9f7
+rgtH    = $b9f8
 ogL     = $35
 ogH     = $73
 o3      = $34
@@ -366,18 +366,18 @@ ocl     = $5694
 ocr     = $5695
 oidx    = $07
 onv     = $30
-ohtmp   = $bdf7
+ohtmp   = $bcf3
 mvTc    = $b3                   ; mvMine: the corner cell it is asked about
 mvTr    = $b4
 hbL     = $b1                   ; holeTail -> holeSlot: this hole-like's INK box, as screen columns (0..159),
 hbR     = $b2                   ;   so each slice's stamp can be clipped to where something is drawn
 carry   = $36                  ; 0 = empty hands, else the held entity's index + 1
-fcCell  = $95dd                  ; the cell directly in front of the player, and its parts
-fcX     = $95de
-fcY     = $95df
+fcCell  = $b8f3                  ; the cell directly in front of the player, and its parts
+fcX     = $b8f4
+fcY     = $b8f5
 okStr   = $ee                  ; FIRESTRAFE: this press has strafed, so letting it go does nothing
-okOld   = $baf7                  ; SPACE or FIRE was down last frame
-okJoy   = $baf8                  ; how many slots this rung of the hole wants
+okOld   = $b9f3                  ; SPACE or FIRE was down last frame
+okJoy   = $b9f4                  ; how many slots this rung of the hole wants
 onvH    = $5e                  ; the HOLE allocates downward from 8: it is flat on the floor,
 omEn    = $ada0
 omXX    = $ada1
@@ -387,7 +387,7 @@ omX8    = $ada4
 omBit   = $ada5
 marked  = $5d                  ; 0, or the index+1 of the angel that stepped up beside you
 dieSt   = $53                  ; 0 alive, 1 the room going out, 2 a picture up, 3 held on black
-dieRem  = $bdfc                  ; 1 while the turn is still under way, 0 once it has landed
+dieRem  = $bcf8                  ; 1 while the turn is still under way, 0 once it has landed
 dieSgn  = $75e7                  ; oaS at the last projection: which side of centre
 dieLk   = $75e6                  ; consecutive frames the angel has read as centred
 dieIdx  = $75e5                  ; the entity the death sweep is steering onto
@@ -400,34 +400,34 @@ dvD     = $55                  ; udiv: the divisor
 dmS     = $4d                  ; dieAim/dieFade: signs and the octant swap
 dmT     = $93                  ; scratch
 ; dmU: named by nothing in this build, so given no RAM (compact.mjs)
-plLX    = $b8fc                  ; the last cell you stood on that was not a hole (fallChk; idolStay)
-plLY    = $b8fd
+plLX    = $b6fc                  ; the last cell you stood on that was not a hole (fallChk; idolStay)
+plLY    = $b6fd
 lkArm   = $f4                  ; lvKey: 4 while 'L' is up, 1 once it came down with no digit, 0 spent (LVSKIP)
 dieArr  = $f3                  ; this death's turn and glide, in 60ths: one of DIE_ARRS
-dieQ    = $b8fb                  ; ...and which (0 front, 1 side, 2 back), times 24: dsPlan's row
+dieQ    = $b6fb                  ; ...and which (0 front, 1 side, 2 back), times 24: dsPlan's row
 ; dieCy: named by nothing in this build, so given no RAM (compact.mjs)                  ; ($8060-$8073 came free with the six-sprite angel; $8066-$8068 went to
                                  ;   lkArm, markC and mvBmp, 2026-11-13, which had been sitting on oqa/dvQ0/dvQ1)
 dieOff  = $ea                  ; the angel's column offset from centre, from the projection
 dieT0   = $fb                  ; frameCnt when they died: everything is measured from here
 dieTck  = $cb                  ; the last palette tick written, so a fill happens once
-dkArm   = $bdfd                  ; the held black: 0 until fire has been seen UP, then fire restarts
-dieLat  = $bcf4                  ; dieSt, LATCHED at raster 250. sprPal runs in the IRQ and read
+dkArm   = $bcf9                  ; the held black: 0 until fire has been seen UP, then fire restarts
+dieLat  = $b9fc                  ; dieSt, LATCHED at raster 250. sprPal runs in the IRQ and read
                                  ;   dieSt direct, so the frame dieGo set it the shared sprite
                                  ;   inks changed WITHIN that frame -- while obC goes out through
                                  ;   osFlush at raster 250 and lands the frame after. One frame
                                  ;   apart, every time. Same trick as idolOn/idolWk, and for the
                                  ;   same reason: what the IRQ reads sixty times a second must
                                  ;   not change under it halfway down the screen.
-dieInk  = $bcf3                  ; the orb's body colour, walked down to black with the room
+dieInk  = $b9fb                  ; the orb's body colour, walked down to black with the room
 ovProbe = $cd                  ; the span walk is counting columns, not allocating a sprite
 ovVis   = $cc                  ; columns of the entity a span SHOWS
 ovOcc   = $eb                  ;   ... and columns a span HIDES
-ovSpR   = $b6f4                  ; the span's right edge, kept for the overlap width
-ovTmp   = $b6f5
-ovSvS   = $b6f6                  ; orbSeenT saved across a probe -- orbNo writes it
-markPa  = $b6f3                  ; heading when the angel cornered you: the turn trigger's origin
+ovSpR   = $15f8                  ; the span's right edge, kept for the overlap width
+ovTmp   = $15f9
+ovSvS   = $15fa                  ; orbSeenT saved across a probe -- orbNo writes it
+markPa  = $15f7                  ; heading when the angel cornered you: the turn trigger's origin
 
-omMc    = $bafd
+omMc    = $b9f9
 amIdx   = $c0                    ; angel movement scratch: entity, chosen step, target cell.
 amTX    = $c3                    ;   ZERO PAGE for SIZE, like fkV: ~40 operands one byte shorter is
 amTY    = $c4                    ;   what paid for the adjacent-mark rule (anAdj) in a full image.
@@ -439,23 +439,23 @@ amY     = $c7
 
 odBest  = $d4                  ; the drop/take chooser: best |columns from centre| so far,
 odCell  = $7b                  ;   what won ($ff = nothing in reach), and the loop counter
-odX     = $baf9
-odY     = $bafa
+odX     = $b9f5
+odY     = $b9f6
 odD     = $c2
-apC     = $b6f7                  ; anPath: the angel's cell, and the distance it is looking for
-apD     = $b6f8
+apC     = $15fb                  ; anPath: the angel's cell, and the distance it is looking for
+apD     = $15fc
 bfsPhase = $72                 ; the incremental distance fill: 0 idle, 1 clearing, 2 expanding
-bfsCl   = $bcf9                  ;   clear cursor, the cell each map is FOR, the queue ends,
-bfsFor  = $bcfa                  ;   the cell being expanded and its distance+1, and the
+bfsCl   = $baf5                  ;   clear cursor, the cell each map is FOR, the queue ends,
+bfsFor  = $baf6                  ;   the cell being expanded and its distance+1, and the
 bfsDone = $e9                  ;   per-frame expansion counter
-bfsWant = $bcfb
-bfsHead = $bcfc
+bfsWant = $baf7
+bfsHead = $baf8
 bfsTail = $fa
-bfsC    = $b6f9
-bfsND   = $b6fa
-bfsN    = $b6fb
-hlFill  = $bcf7                  ; the fill ink of the hole-like entity being projected
-hlKind  = $bcf8                  ; which ladder holeTail is currently patched for
+bfsC    = $15fd
+bfsND   = $15fe
+bfsN    = $15ff
+hlFill  = $baf3                  ; the fill ink of the hole-like entity being projected
+hlKind  = $baf4                  ; which ladder holeTail is currently patched for
 hoI     = $ca                  ; holeOne's loop: which hole-like entity
 ooCX    = $5693                  ; occBy: the cell the entity is being tested from
 ooCY    = $5698                  ; buffered $d01c. STALE: the held object was a hi-res icon once;
@@ -515,20 +515,20 @@ fallSt  = $4c                  ; 0 normal, 1 dropping, 2 render the new view, 3 
                                  ; EXACTLY the pfN bug (see pfInit), second instance. The rule it
                                  ; teaches: a variable's initialisation is not free because its page
                                  ; is zero today, and a layout tool is allowed to move it.
-fdN     = $bdf5
+fdN     = $bafe
 ohP     = $ada6                  ; hole scratch: the left half's sprite pointer, the hires-pixel
-ohT     = $bafe
-ohWc    = $bdfa                  ; how many COLUMNS one sprite of this rung covers, 12 or 24
+ohT     = $b9fa
+ohWc    = $bcf6                  ; how many COLUMNS one sprite of this rung covers, 12 or 24
 ohBL    = $ce                  ; this slice's column + 12, signed and 16-bit: it runs to
-ohBH    = $bdfb                  ;   249, so bit 7 of the low byte cannot carry the sign
+ohBH    = $bcf7                  ;   249, so bit 7 of the low byte cannot carry the sign
 arcA    = $f2                  ; the rim's amplitude this frame, 88s/r -- the whole animation
 arcHi   = $5f                  ; the LOWEST rim row over all 40 columns: whole rows below it are
                                  ;   solid hole and fill fast, so only the thin band above it
                                  ;   needs per-column work
-fdCol   = $b6fe                  ; what fdFill lays down: floor or hole
-arcNg   = $b6ff                  ; $ff once the eye is BELOW floor level and the arc inverts
+fdCol   = $b8fa                  ; what fdFill lays down: floor or hole
+arcNg   = $b8fb                  ; $ff once the eye is BELOW floor level and the arc inverts
 fFrm    = $69                  ; which frame of the drop: the index into fRowT. ABOVE arcR's
-fwRow   = $bdf8                  ;   40 bytes -- $81cd is pd11, which the overlap check caught
+fwRow   = $bcf4                  ;   40 bytes -- $81cd is pd11, which the overlap check caught
 fwN     = $ac
 arcY    = $7c                  ; the crown's pixel row this frame
 apPrev  = $36ef                  ; arcBand: the boundary pixel row at this cell's left edge,
@@ -539,28 +539,28 @@ apIdx   = $36f3                  ;   edge counter while Y addresses the screen.
 apCode  = $36f4
 apY     = $36f5
 apT     = $f0                  ; arcLvl's argument
-phA     = $baf3                  ; the arc's row LAST time each buffer was drawn. The region below
-phB     = $baf4                  ;   it is already solid, so only the newly covered rows need
+phA     = $b8fc                  ; the arc's row LAST time each buffer was drawn. The region below
+phB     = $b8fd                  ;   it is already solid, so only the newly covered rows need
                                  ;   painting -- and PER BUFFER, because each one is two animation
                                  ;   frames stale.
-arcBlw  = $bdf6                  ; what fills BELOW the rim this phase
+arcBlw  = $baff                  ; what fills BELOW the rim this phase
 arcInv  = $50                  ; 0 on the drop, $ff on the landing: the colours swap
 pd11    = $f1                  ; PENDING $d011 and split line, published at the buffer flip.
 pSplit  = $98
-anKx    = $15fc                  ; the reach test's dx+1 and dy+1, kept so the DIAGONAL case
-anKy    = $15fd                  ;   can be told from the orthogonal one
-markSaw = $15fe                  ; was the angel being WATCHED when it reached you? Then there is
+anKx    = $95dd                  ; the reach test's dx+1 and dy+1, kept so the DIAGONAL case
+anKy    = $95de                  ;   can be told from the orthogonal one
+markSaw = $95df                  ; was the angel being WATCHED when it reached you? Then there is
                                  ;   no "look away and back" left to wait for -- see dieChk.
-markC   = $b6fc                  ; the marking angel's cell (y*MAPW+x), for mvFree to recognise
-mvBmp   = $b6fd                  ; non-zero once a move was refused by THAT cell -- see dcTurn
+markC   = $b8f8                  ; the marking angel's cell (y*MAPW+x), for mvFree to recognise
+mvBmp   = $b8f9                  ; non-zero once a move was refused by THAT cell -- see dcTurn
 idolHd  = $d9                  ; 1 while the IDOL is the thing in your hands. The angel
                                  ;   step reads it: carrying it, being looked at no longer stops
                                  ;   them. That is the whole cost of the thing.
 pSplit2 = $ef                  ; the arc's split: charset A again from the rim down
 pCh0    = $d8                  ; which charset each of the three regions uses. The DROP wants
 pCh1    = $d7                  ;   A,B,A -- scene above the horizon, mirrored scene below it,
-arcSkip = $baf5                  ; the landing places its own splits
-arcIx   = $baf6                  ; which arc frame to draw -- not always fFrm, see the overlap
+arcSkip = $b8fe                  ; the landing places its own splits
+arcIx   = $b8ff                  ; which arc frame to draw -- not always fFrm, see the overlap
 ; ($81eb-$81ec: rsHi/rsLo, renderSym's column range, went 2026-11-14 -- always 39..0 now)
 otmp    = $d5
                                  ; ($81e6-$81ea held the sliced background render's state,
@@ -589,11 +589,11 @@ obX     = $36ce
 obY     = $36d6
 obP     = $36de
 obC     = $36e6                  ; per-sprite state, flushed to the VIC in the border
-ofx     = $b9fb
-ofy     = $b9fc
-kxc     = $b9fd
-kxs     = $b9fe
-kyc     = $b9ff
+ofx     = $b7fb
+ofy     = $b7fc
+kxc     = $b7fd
+kxs     = $b7fe
+kyc     = $b7ff
 ; kys: named by nothing in this build, so given no RAM (compact.mjs)                  ; (no longer stored: omTrig uses it from A. The byte stays reserved)
 kfL     = $ff
 kfH     = $fe
@@ -609,19 +609,19 @@ ocl2    = $4f                 ; the bounding box in COLUMNS, not cells
 ocmax   = $66
 obCL    = $61f0                 ; per sprite slot: the orb's cell range, for oSDeseam
 obCR    = $61f8
-obIX    = $b7f3
-obV     = $b8f3                 ; size variant per slot, so orbSeam can find the sprite's
-obOcc   = $b9f3                 ; per HOLE-LIKE slot: bit 7 = stamp it, else the fill colour
+obIX    = $b5f3
+obV     = $b6f3                 ; size variant per slot, so orbSeam can find the sprite's
+obOcc   = $b7f3                 ; per HOLE-LIKE slot: bit 7 = stamp it, else the fill colour
 obL     = $5ff0                 ; per slot: the orb's TIGHT column range, which the cell range
 obR     = $5ff8                 ;   cannot give -- a cell is 4 columns and a box starts inside one
 osI     = $3f                 ; occStamp: slot being stamped, and how many there are
 osN     = $f8
 osL     = $71                 ; the span/box intersection being stamped
 osR     = $6a
-osRow   = $bcfd                 ; char row range
-osRowB  = $bcfe
-ohFst   = $bcf5                 ; the stamp's two edge glyphs, chosen once per span
-ohLst   = $bcf6
+osRow   = $baf9                 ; char row range
+osRowB  = $bafa
+ohFst   = $b9fd                 ; the stamp's two edge glyphs, chosen once per span
+ohLst   = $b9fe
 ohFstW  = $ada8                 ; the same two edge glyphs backed by white
 ohLstW  = $ada9
 ohFstM  = $adaa                 ; the columns each split leaves UNCOVERED, as a cellFillT mask:
@@ -1777,9 +1777,7 @@ pivEnd: lda #$9f    ; the last span always runs to the right edge
 
 ; (pivCut -- march column A, then push the span -- removed 2026-11-24: nothing had called it since the
 ; pivot walk inlined it. Its 8 bytes went to THE PIPELINE.)
-; march column A
-pivMrc: sta col
-        jmp marchCol            ; a tail call
+; (pivMrc, march column A, sits just above marchCol and falls into it: see there)
 ; push the span (pvLast, A) and make A the new pvLast
 pivPush:ldx sp
         pha
@@ -2163,7 +2161,7 @@ pmX2:
 pmX3:
         lda rbT,x
         jmp pmCl
-        * = $10ff
+        * = $10fa
 pmFhi:  lda rsT,y               ; h0 >= h3: X = max, Y = min
         sta rsv
         lda rbT,x
@@ -2324,7 +2322,7 @@ rfSt2:  lda stepThrT2,y
         bcc rfStore
         lda stepT2lo,y
         jmp rfStore
-        * = $120c
+        * = $1207
 rfSt3:  lda stepThrT3,y
         cmp cmv
         lda stepT3hi,y
@@ -3635,6 +3633,10 @@ cuNeg:  sec
 
 ; (level code 'haz' cut here: see LX_SRC)
 ; ================= march one column: cast + store colH/idT =================
+; ---- pivMrc: march column A ----
+; It falls into marchCol: a jmp marchCol here was 3 cycles a predicted ray (~28 a frame). So nothing
+; may come between the two, and the build checks it (PROFSUB's form returns by itself).
+pivMrc: sta col
 marchCol:
         jsr castRay             ; returns X = col, A = pp: every exit's tail (see hzOut)
         sta colH,x
@@ -3782,7 +3784,7 @@ isLimD: stx isCFd+1
         lda errv
         ldx spanL
         jmp isCFd               ; --- descending ---
-        * = $1c11
+        * = $1c13
 isHdE:
 isFTa:
 isYa1:  adc #$00                ; PATCHED to dyv (isLim)
