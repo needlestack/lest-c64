@@ -2158,6 +2158,7 @@ pmX2:
 pmX3:
         lda rbT,x
         jmp pmCl
+        * = $10f5
 pmFhi:  lda rsT,y               ; h0 >= h3: X = max, Y = min
         sta rsv
         lda rbT,x
@@ -2318,6 +2319,7 @@ rfSt2:  lda stepThrT2,y
         bcc rfStore
         lda stepT2lo,y
         jmp rfStore
+        * = $1202
 rfSt3:  lda stepThrT3,y
         cmp cmv
         lda stepT3hi,y

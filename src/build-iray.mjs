@@ -29915,7 +29915,12 @@ writeFileSync('./build/iray.aligned.json', JSON.stringify(ALIGNED_T));
 // 'isFTa..isDx' / 'isFTd..isDn' (ISCASC): each direction's two cascades, their bottoms and the 9th-bit
 // handlers between -- every group ends in a taken bcc back to its cascade's top, and the first
 // layout had the fast one crossing a page on 88% of groups.
-writeFileSync('./build/iray.hotloops.json', JSON.stringify(['cdda', 'asLp', 'obKLp', 'ogEnL', 'irq..irqTk',
+// 'rfCw1..ecJ' / 'rfSt3..edP1' (2026-12-11): renderSym's hot branches, 40 times a frame --
+// `beq rfEdgeD` to its target, and the step pick's `bcc rfStore`. Neither was held: a
+// 7-byte shrink in rayAll, which sits in front of them, put `beq rfEdgeD` and `bcc rfStore` across page
+// boundaries, +44 cy/frame walking in level 9's gauntlet (vprof, per instruction). Short spans, so the
+// run's pad stays small: rfCol..rfEdgeL whole (181 bytes) wanted 116.
+writeFileSync('./build/iray.hotloops.json', JSON.stringify(['cdda', 'asLp', 'obKLp', 'ogEnL', 'irq..irqTk', 'rfCw1..ecJ', 'rfSt3..edP1',
   ...(SLBR ? ['slA0..rfNext'] : []), ...(ISCASC ? ['isFTa..isDx', 'isFTd..isDn'] : [])]));
 writeFileSync('./build/iray.bufsizes.json', JSON.stringify(Object.fromEntries(
   [...asm.matchAll(/^([a-zA-Z][a-zA-Z0-9_]*)\s*=\s*\$([0-9a-fA-F]+)\s*(?:;.*)?$/gm)]
