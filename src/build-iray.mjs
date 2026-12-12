@@ -19219,17 +19219,15 @@ ${ENT1PROF ? "        jsr pfT12               ; ENT1PROF: variant, centre column
         sta ohL                 ; the first span starts at column 0
         sta ohBX
 ohSpan: ldx ohBX                ; this span's right edge
-        cpx nbnd
-        bcc ohSB
-        lda #${hx(NLOG - 1)}    ; the last span runs to the right edge of the screen
-        jmp ohSR
-ohSB:   lda bndT,x
-        sec
-        sbc #$01
-ohSR:   sta ovSpR               ; the probe needs this span's right edge for the overlap width
+ohSpX:  cpx nbnd                ; (ohSkip comes back here with X = ohBX already)
+        bcs ohLast
+        lda bndT,x
+        sbc #$00                ; C clear from the bcs: bndT - 1
+        sta ovSpR               ; the probe needs this span's right edge for the overlap width
         cmp ocl2
-        bcc ohAdv               ; span ends before the orb begins: irrelevant, skip it
-        lda ohL
+        bcc ohSkip              ; span ends before the orb begins: irrelevant, skip it -- and X is
+                                ;   still ohBX, below nbnd, so ohAdv's reload and test are known
+ohCmp:  lda ohL
         cmp ocmax
         beq ohChk
         bcs ohHide              ; span begins past the orb: every overlapping span occluded it
@@ -19272,10 +19270,16 @@ opVis:  lda ovProbe             ; PROBING: one visible span is not the answer, b
 ohAdv:  ldx ohBX
         cpx nbnd
         bcs ohHide              ; that was the last span, and it occluded
-        lda bndT,x
+ohSkip: lda bndT,x
         sta ohL                 ; the next span starts at this boundary
-        inc ohBX
-        jmp ohSpan
+        inx
+        stx ohBX
+        jmp ohSpX
+ohLast: lda #${hx(NLOG - 1)}    ; the last span runs to the right edge of the screen
+        sta ovSpR
+        cmp ocl2
+        bcs ohCmp
+        ; (it ends before the orb begins: ohAdv's test would find X = nbnd and hide -- fall in)
 ohHide:
         lda ovProbe
         beq ohHid0
