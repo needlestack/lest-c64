@@ -100,7 +100,7 @@ const DATA_RULES = [
   ['entities: projection, sprites, occlusion', /^qcosT$/],   // orbMove's trig
   ['level fall + load (the drop)', /^(mul40|mulSnap|fd|fK|fL|fH|fN|fw|fs|fT0|fFrm|arc|ap[A-Z]|bg|snap|fall|krillRt|edT|pgC)/],
   ['entities: projection, sprites, occlusion', /^(cellFillT|occVrtT)$/],
-  [R, /^(hTab|hPg|ddx|ramp|step|ecM|rbT|rsT|qm|qIdx|rayOff|rcpD|sinS|qToCol|runByte|runBit|run[WENS]T|ed[AB]|bk[AB]|sl[AB]|occVrt|cellFill|haz|recip|rem|faceId|runPlane|runFace|bndT|cw[AB]|cb[AB]|cstep|pv|o2r)/],
+  [R, /^(hExp|hLog|hCof|hTab|hPg|ddx|ramp|step|ecM|rbT|rsT|qm|qIdx|rayOff|rcpD|sinS|qToCol|runByte|runBit|run[WENS]T|ed[AB]|bk[AB]|sl[AB]|occVrt|cellFill|haz|recip|rem|faceId|runPlane|runFace|bndT|cw[AB]|cb[AB]|cstep|pv|o2r)/],
   ['entities: projection, sprites, occlusion', /^(orb|hole|sock|ped|angVarT|angMid|cone|hl|hrp|obOcc|oo|cnOk|ogP|ogT|ohHi|otmp|onv|oht|oqa|stmp|zBit|exitVis|hlK5|ob|o[a-z]|oS)/],
   ['level setup (entering a level)', /^col[WBS]$/],          // the level's three inks
   ['movement + input', /^(move|dtv|lastMv|dx|dy|rowv|dtm|dtt|paF|rxF|ryF|sk)/],

@@ -1060,33 +1060,15 @@ const qToCol = [...Array(256)].map((_, i) => {
 const RCPK = 163;
 const rcpD = [...Array(256)].map((_, i) =>
   i === 0 ? 255 : Math.max(1, Math.min(255, Math.round(RCPK * 16 / i))));
-// Half-height from distance. Indexed by perpDist>>3 (1/32-cell units); 88 half-px at one
-// cell. Left UNCAPPED at 254 so merged spans interpolate the true (linear) height --
-// renderSym caps at 100 on draw.
+// Half-height from distance: h = 2816 / (j * cos), j the distance in 1/32 cells (88 half-px at one
+// cell). Left UNCAPPED at 254 so merged spans interpolate the true (linear) height -- renderSym caps
+// at 100 on draw.
 //
-// The rectilinear cos correction depends ONLY on the column, never on the player, so it is
-// folded in here rather than multiplied onto every ray's distance. That deletes one whole
-// sideMul (two 8x16 multiplies) per ray, which was ~16% of castRay. Cost is one table per
-// quantised cosine group: 16 groups keeps the drawn-height error to at most 1px (measured
-// over every column x distance pair), for 12KB.
-//
-// Each group covers 768 entries = exactly 3 pages, so the asm picks a group by ADDING a
-// page offset -- no multiply, no shifts. 768 entries spans 24 cells, more than the 22.6
-// cell diagonal of a 16x16 map, so nothing in range is ever clamped away (the old code
-// clamped past 16 cells and drew those walls at height 1).
-//
-// 10 groups since 2026-10-22 (was 16), for the music region: 1,536 B of image at ZERO cycles,
-// since hPgT already names each column's page -- the group count is data, not code. Measured
-// over every column x kept row (capped at 100 as drawn): worst error 1 at 16, 12 and 10 groups
-// (mean 0.069 / 0.094 / 0.107); 8 groups is the first to reach 2. The user saw no difference at 12.
-// Not 12: its layout put level 9's walk (frames on the 20 fps edge) 5 frames slower in the fps
-// suite, though a fixed-frame vprof walk showed the render code within ~30 cy/frame -- a
-// quantisation edge, not a cost. 10 runs the suite frame-for-frame with 16.
-const HGROUPS = +(process.env.HGROUPS ?? 10), HSPAN = 768;
-const ccLo = Math.min(...cosCorr), ccHi = Math.max(...cosCorr);
-const hGrpOf = cosCorr.map(v => Math.min(HGROUPS - 1, Math.floor((v - ccLo) / (ccHi - ccLo + 1e-9) * HGROUPS)));
-const hRep = [...Array(HGROUPS)].map((_, g) => { const m = cosCorr.filter((_, i) => hGrpOf[i] === g);
-  return m.length ? Math.round((Math.min(...m) + Math.max(...m)) / 2) : ccLo; });
+// The rectilinear cos correction depends ONLY on the column, never on the player, so it is folded
+// in here rather than multiplied onto every ray's distance (that was a whole sideMul a ray, ~16% of
+// castRay). It used to be folded in as one height table per quantised cos group -- 16 groups of 3
+// pages, then 16 and 10 of one page (the fold below), read through a per-column page byte (hPgT).
+// Since 2026-12-12 it is a log: see "the division" below.
 // ---- ONE PAGE per group, not three: 1/d is nearly flat once it is small ----
 // Measured over a mid group: j 0-64 holds 52 distinct heights, but j 384-768 holds THREE. Half
 // the table was encoding eleven numbers. So the distance index is subsampled where the curve is
@@ -1109,18 +1091,57 @@ const hJofY = y => y < 128 ? y
                  : y < 224 ? 256 + ((y - 192) << 3)
                  :           512 + ((y - 224) << 4);
 // HROWS: only y 0..239 can be read. castRay rejects remH >= 24 before the lookup, and the folded
-// index is hzBaseT[remH] | (remL >> s) -- at most 224 + 14 + (255 >> 7) = 239. So each group's page
-// holds 240 entries, and its last 16 bytes are free for the compactor to put something else in
-// (2026-10-16: they were filled with heights for 24-32 cells that nothing could ask for -- 256 B).
+// index is hzBaseT[remH] | (remL >> s) -- at most 224 + 14 + (255 >> 7) = 239: hLogT is 240 bytes.
 const HROWS = 240;
 const HZBASE = [...Array(24)].map((_, i) => i < 4 ? i * 32 : i < 8 ? 128 + (i - 4) * 16 : i < 16 ? 192 + (i - 8) * 4 : 224 + (i - 16) * 2);
 const HZSHIFT = i => i < 4 ? 3 : i < 8 ? 4 : i < 16 ? 6 : 7;          // castRay's remL shift per zone
 // the guard: every index the lookup can form is inside the 240 kept rows
 if (Math.max(...HZBASE.map((b, i) => b | (255 >> HZSHIFT(i)))) >= HROWS)
-  throw new Error(`hTabT: castRay can index past the ${HROWS} kept rows of a group`);
-const hTab = [];
-for (let g = 0; g < HGROUPS; g++) for (let y = 0; y < 256; y++)
-  hTab.push(Math.max(0, Math.min(254, Math.round(2816 / (Math.max(1, hJofY(y)) * hRep[g] / 256)))));
+  throw new Error(`hLogT: castRay can index past its ${HROWS} rows`);
+// ---- the division: a log per row, a log per column, one add, one exp table (2026-12-12) ----
+//   k = hLogT[y] + hCofT[col] + C,   h = hExpT[k]
+// hLogT is S*log2(j) per folded row and hCofT S*log2(cos) per column, both offset to be >= 0, and
+// hExpT turns k back into a height. S (entries per octave) is the largest that keeps every k inside
+// one page, ~40: an 8-bit index, so the add is one adc and the read one abs,x. (Two pages, a scale
+// per zone at ~53/octave, measured no better a worst case and no faster.)
+// THE CARRY IS THE HALF-ROW BIT. Every path of the fold ends by shifting the bit of remL just below
+// the ones it keeps into C -- the last lsr; hzFar's asl/rol/rol leave b5, hz3's asl/rol b6 -- and
+// nothing on the way to the adc touches it. So there is no clc: the adc adds 1 in the far half of the
+// row, and hLogT is built for it (between the two halves' centres, less the half step C adds back).
+// Measured against the exact height over every column x distance (remH 0..23), worst / mean px
+// capped at 100 as drawn, for remH 0-3 / 4-7 / 8-15 / 16-23:
+//   10 groups:  4/0.31  1/0.12  1/0.09  1/0.07   (uncapped to 254: 18/0.21)
+//   this:       3/0.24  1/0.12  1/0.07  1/0.03   (11/0.13)
+// The groups stored each row's height at its NEAR edge (the fold truncates d), which is where their
+// 4 came from. 2,560 bytes (10 pages and hPgT) became 656: hExpT 256, hLogT 240, hCofT 160.
+// vicdoom's log2/exp2 (normalising shift loops) would have been 104-181 cycles; this is 41-49.
+const hCos = [...Array(NLOG)].map((_, c) => { const x = (c - CTR) / CTR * TANHALF; return 1 / Math.sqrt(1 + x * x); });
+const hBinW = y => y < 128 ? 1 : y < 192 ? 2 : y < 224 ? 8 : 16;      // j's per row
+const H_SAT = Math.log2(2816 / 254);       // log2(j*cos) below this draws 254 anyway
+const H_LC = Math.log2(Math.min(...hCos)); // the widest column's log cos (< 0): hCofT's zero
+const hBuild = S => {
+  // log2(j*cos) at hExpT[0]; the 1/S keeps a saturated row (hLogT 0) at 254 when C adds its 1
+  const k0 = H_SAT + H_LC - 1 / S;
+  const cof = hCos.map(v => Math.round(S * (Math.log2(v) - H_LC)));
+  const log = [...Array(HROWS)].map((_, y) => { const lo = hJofY(y), w = hBinW(y);
+    return Math.max(0, Math.round(S * ((Math.log2(lo + w / 4) + Math.log2(lo + 3 * w / 4)) / 2 - k0 + H_LC) - 0.5)); });
+  const exp = [...Array(256)].map((_, k) => Math.max(1, Math.min(254, Math.round(2816 / 2 ** (k / S + k0)))));
+  return { S, cof, log, exp, top: Math.max(...log) + Math.max(...cof) + 1 };
+};
+let HL;
+for (let S = 60; ; S -= 0.05) { HL = hBuild(S); if (HL.top <= 255) break; }
+// the guard: the lookup castRay does, modelled for every column x distance it can be asked --
+// the fold, its carry, the add -- against the exact height. Within one page, and no worse than the
+// 10 groups were: 3px near (remH 0-3), 1px beyond, capped at 100 as drawn.
+for (let d = 1; d < 24 * 256; d++) {
+  const H = d >> 8, Lo = d & 255, y = HZBASE[H] | (Lo >> HZSHIFT(H)), C = (Lo >> (HZSHIFT(H) - 1)) & 1;
+  for (let c = 0; c < NLOG; c++) {
+    const k = HL.log[y] + HL.cof[c] + C, ex = 2816 * 8 / (d * hCos[c]);
+    if (k > 255) throw new Error(`hExpT: k = ${k} at d ${d}, column ${c} -- past its page`);
+    const e = Math.abs(Math.min(100, HL.exp[k]) - Math.min(100, Math.round(ex)));
+    if (e > (H < 4 ? 3 : 1)) throw new Error(`hExpT: ${e}px off at d ${d}, column ${c} (exact ${ex.toFixed(1)}, got ${HL.exp[k]})`);
+  }
+}
 
 // ===== connected-wall-run ids =====
 // "Same wall" = same CONTIGUOUS run of wall faces, not merely the same plane. Two wall
@@ -15157,8 +15178,8 @@ ${SEAMS || PIVOT ? `        lda remL                ; the raw hit distance: u is
                                 ; every translation prediction was garbage: walking, 11% of
                                 ; brackets landed against 66% with no translation term at all
                                 ; (tools/pivlab.mjs, 2026-10-15). Shipping builds have seams.
-` : ''}        ; No cos correction here: it depends only on the column, so it is baked into the
-        ; per-column height tables (see hTabT). This used to be a whole sideMul per ray.
+` : ''}        ; No cos correction here: it depends only on the column, so it is one more log in the
+        ; height lookup (hCofT, see hBuild). This used to be a whole sideMul per ray.
 cidx:${PROFSUB ? '\n        jsr pfT11              ; ray: the DDA loop (after the label: jmp cidx skips it)\n        ldy col                 ; (the tick does not keep Y)' : ''}
         ; ---- distance -> height: y = hzBaseT[remH] | (remL >> s), s fixed per zone ----
         ; j = remH*32 + (remL>>3) folds onto the group's page as hJofY's inverse describes:
@@ -15167,9 +15188,11 @@ cidx:${PROFSUB ? '\n        jsr pfT11              ; ray: the DDA loop (after th
         ; count (3, 4, 6, 7) -- and the shifted part never reaches the base's set bits, so ora
         ; joins them with no carry to clear. The same y the 16-bit index and its fold produced,
         ; without building j at all.
+        ; Then h = hExpT[hLogT[y] + hCofT[col] + C]: the division as a log add, the column's cos
+        ; one more log in it. C is the bit of remL just below the kept ones, which every path's
+        ; last shift leaves there -- the half-row, for free, in place of a clc (see hBuild).
+        ; The remH >= 24 check is hz3's: only remH 16 and up can fail it, and the rest skip it.
         ldx remH
-        cpx #24
-        bcs hzOut
         lda remL
         cpx #8
         bcs hzFar
@@ -15181,28 +15204,29 @@ hz0:    lsr                     ; remH 0-3: >>3
         lsr
         ora hzBaseT,x
         tax
-        ; The page of this column's height table, precomputed (hPgT = >hTabT + group), patched
-        ; into the load: the zero-page pointer with its forced-zero low byte cost 9 more cycles.
-hzPg:   lda hPgT,y
-        sta hzLd+2
-hzLd:   lda $ff00,x             ; PATCHED high byte; low byte 0, so abs,x never crosses a page
+hzLg:   lda hLogT,x
+        adc hCofT,y             ; + C, the half-row bit
+        tax
+        lda hExpT,x
         sta colH,y
         rts
 hzFar:  cpx #16
         bcs hz3
         asl                     ; remH 8-15: >>6, as the top two bits rotated round to the bottom
-        rol                     ;   (bit 7 -> carry -> bit 0, then bit 6 behind it)
+        rol                     ;   (bit 7 -> carry -> bit 0, then bit 6 behind it; C = bit 5)
         rol
         and #$03
-        ora hzBaseT,x
+        ora hzBaseT,x           ; rows 192-223: N set
         tax
-        jmp hzPg
-hz3:    asl                     ; remH 16-23: >>7, the top bit rotated round
+        bmi hzLg                ; always
+hz3:    cpx #24
+        bcs hzOut
+        asl                     ; remH 16-23: >>7, the top bit rotated round (C = bit 6)
         rol
         and #$01
-        ora hzBaseT,x
+        ora hzBaseT,x           ; rows 224-239: N set
         tax
-        jmp hzPg
+        bmi hzLg                ; always
 hzOut:  lda #$01                ; past the map diagonal -> tiny far wall
         sta colH,y
         rts
@@ -23577,9 +23601,10 @@ bfsSdN: inx
         rts
 
 
-${[...Array(HGROUPS)].map((_, g) => `        * = ${hx16(HTABLE + g * 256)}
-hTabG${g}: ${chunk(hTab.slice(g * 256, g * 256 + HROWS), 32).trim()}
-`).join('')}        * = ${hx16(ORB_VART)}
+        * = ${hx16(HTABLE)}
+hExpT:  ${chunk(HL.exp, 32).trim()}
+hLogT:  ${chunk(HL.log, 32).trim()}
+        * = ${hx16(ORB_VART)}
 orbVarT: !byte ${orbVarT.slice(0, VAR_CLAMP + 1).join(',')}
         ; ---- the angel's distance maps, its pathing code, and its queue ----
         ; NOT at $4900 or $6200: those are the fall's screen snapshots, which are runtime-only
@@ -26790,8 +26815,8 @@ pgC:    tya
 pgNo:   rts
 ` }
         * = ${hx16(RELOC + 0x1200)}
-; each group is its own page-aligned table (hTabG0..15), so the high byte alone names it
-hPgT:   !byte ${hGrpOf.map(g => `>hTabG${g}`).join(',')}
+; S*log2(cos) per column, offset to be >= 0: the height lookup's add (see hBuild)
+hCofT:  !byte ${HL.cof.join(',')}
         * = $98a0
 
 ${(() => { const P = fRowPack(); return `fNT:    !byte ${P.N.join(',')}
@@ -29651,7 +29676,7 @@ const ALIGNED_T = {
     // the DDA's two pages: read once or twice a STEP. Listed under their old names (ddxLoT...) until
     // 2026-11-02, which no build emits, so 42% of rays paid a crossing here.
     ddxLoTQ: 256, ddxHiTQ: 256, qcosT: 256,
-    rayOffT: 256, hPgT: 256, ecMS: 256, ecM8: 256,   // 256 = START ON A PAGE (see the guard)
+    rayOffT: 256, ecMS: 256, ecM8: 256,   // 256 = START ON A PAGE (see the guard)
     // ---- THE CELL CHOOSER'S BYTE-INDEXED TABLES (2026-10-05) ----
     // Their source puts each at a `* = RELOC+$xx00` origin with a comment saying why ("a page
     // crossing here would tax the hottest lookup in the renderer") -- but compaction strips
@@ -29669,17 +29694,12 @@ const ALIGNED_T = {
     bkA12: 256, edA0: 256, ...(SLBR ? {} : { slA0: 256 }),
     ...(PLAN === 3 ? { rampTlo: 256, rampThi: 256, rampThrT: 256, stepThrT1: 256, stepThrT2: 256, stepThrT3: 256,
         stepT1lo: 256, stepT1hi: 256, stepT2lo: 256, stepT2hi: 256, stepT3lo: 256, stepT3hi: 256 } : {}),
-    // hTabT MUST start on a page, and this list is where that is said. The height lookup builds
-    // its pointer out of the HIGH BYTE ALONE and forces the low byte to zero:
-    //     lda hPgT,x / sta hzLd+2 / hzLd: lda $ff00,y      (hPgT = >hTabT + group)
-    // -- the group IS the page. At a non-page address it reads from the page BELOW the table.
-    // It was missing here and never mattered, because the hand-placed layout happened to put it
-    // at $4d00; the relayout moved it to $975e and every wall came back the height of a wall
-    // $5e bytes further down the table ("everything looked stretched vertically" -- the user).
-    // 256, not 4096: the requirement is where it STARTS, and the guard tests (a & 255) + n > 256.
-    // Since 2026-10-16 each GROUP is its own table (hTabG0..15, HROWS bytes each) and each must
-    // start on a page; they no longer need to be contiguous, since hPgT names each one.
-    ...Object.fromEntries([...Array(HGROUPS)].map((_, g) => [`hTabG${g}`, 256])),
+    // The height lookup's three tables, read abs,X/abs,Y once a ray: hExpT by a whole byte (k), so on
+    // a page; hLogT (y <= 239) and hCofT (col <= 159) only must not cross one.
+    // (The 10 group tables this replaced HAD to start on a page: their lookup built the pointer from
+    // the high byte alone, and a relayout once put them at $975e -- every wall the height of one $5e
+    // rows further down, "everything looked stretched vertically" -- the user.)
+    hExpT: 256, hLogT: { within: HROWS }, hCofT: { within: NLOG },
     // ---- THE ANGEL'S TWO DISTANCE MAPS MUST SHARE A LOW BYTE ----
     // bfsFin promotes the finished fill by swapping the patched HIGH BYTES of the operands and
     // nothing else ("live <-> work, by swapping the patched high bytes"). That is only an address
@@ -29689,7 +29709,7 @@ const ALIGNED_T = {
     // swap produced $9582 and $7b5e, two addresses that are neither map. The completed fill stayed
     // in the work buffer and anPath kept reading a live buffer nothing had ever written: the
     // player's own cell held $ff, so every angel descended a stale gradient toward nothing, took
-    // one step and froze. Same shape as hTabT above -- an alignment the hand-placed layout
+    // one step and froze. Same shape as the old height tables (hTabG*) -- an alignment the hand-placed layout
     // happened to satisfy, so nothing had ever had to state it.
     bfsD0: 256, bfsD1: 256,
     // ---- THE FALL SNAPSHOTS WERE ADDRESSED BY PAGE ----
