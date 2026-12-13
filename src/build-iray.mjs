@@ -4034,6 +4034,91 @@ ${S2SH ? `        txa                     ; x * 64 + the mantissa's log = (x : i
 const s2Log = (p, lo, hi, outL, outH) => `        lda ${hi}
 ${s2LogA(p, lo, outH)}
         sta ${outL}`;
+// SEAMLOG's per-span setup: in front of ssPwS when there is one (it goes on from |D|), else of the walk
+const s2Setup = () => `        ; ---- SEAMLOG: this span's wall plane, once (see SEAMLOG) ----
+        ; s2PL/H = the player's coordinate ALONG the wall, |D| his distance OUT to its plane and s2LD
+        ; its log, s2BR the plane normal's bearing less the view's (quarter-units), and s2Sg the sign
+        ; that A (the bearing off the normal) takes for a boundary at positive L.
+        ldx spanL
+        ldy faceIdT,x
+        lda runPFT,y
+        tay                     ; Y = runPFT: bit 6 the axis (set: a y-plane), bits 0-4 the plane
+        and #$40
+        bne s2Yp
+        lda py                  ; an x-plane: along is y, out is x
+        sta s2PL
+        lda py+1
+        sta s2PH
+        lda #$00
+        sec
+        sbc px
+        sta sbL
+        tya
+        and #$1f
+        sbc px+1
+        sta sbH                 ; D = plane - px: + east of the player
+        bmi s2Xw
+        !byte $ab,$00           ; = "lax #$00" (LAX #imm, stable with a 0 operand): east, the normal
+        beq s2Cm                ;   is bearing 0, and A adds (always)
+s2Xw:   lda #$02                ; west: 512, and A subtracts
+        ldx #$80
+        bne s2Ng                ; always
+s2Yp:   lda px                  ; a y-plane: along is x, out is y
+        sta s2PL
+        lda px+1
+        sta s2PH
+        lda #$00
+        sec
+        sbc py
+        sta sbL
+        tya
+        and #$1f
+        sbc py+1
+        sta sbH                 ; D = plane - py: + south of the player
+        bmi s2Yn
+        lda #$01                ; south: 256, and A subtracts
+        ldx #$80
+        bne s2Cm                ; always
+s2Yn:   lda #$03                ; north: 768, and A adds
+        ldx #$00
+s2Ng:   pha                     ; |D|
+        lda #$00
+        sec
+        sbc sbL
+        sta sbL
+        lda #$00
+        sbc sbH
+        sta sbH
+        pla
+s2Cm:   sta s2BRH               ; the normal's bearing, high byte (its low byte is 0)
+        stx s2Sg
+${SEAMPW ? `        lda sbH                 ; |D| for ssPwS, which goes on from it
+        sta shD+1
+` : ''}        lda sbL
+${SEAMPW ? `        sta shD
+` : ''}        ora sbH
+        bne s2Dz
+        jmp ssDn                ; ON the plane: the face is edge-on, and no line can be placed
+s2Dz:
+${s2Log('s2D', 'sbL', 'sbH', 's2LDL', 's2LDH')}
+        lda #$80                ; s2BR = that bearing less the view's (paq), plus 128: qToColT's
+        sec                     ;   index for the bearing is that +128, so the solve need not add it
+        sbc paqL
+        sta s2BRL
+        lda s2BRH
+        sbc paqH
+        sta s2BRH
+        lda s2Sg                ; s2SgN: the sign A takes at negative L
+        eor #$80
+        sta s2SgN
+        lda #$00                ; for L > 0, where |L| = -(-L): its low byte s2Lo = -along's, and
+        sec                     ;   s2Nc = 1 when along's low byte is 0 (the negation's carry into
+        sbc s2PL                ;   the high byte)
+        sta s2Lo
+        lda #$00
+        rol
+        sta s2Nc
+`;
 // IS_TAIL: subFlush is interpSpan's one caller, and seamSpan always comes next -- so subFlush jumps
 // to interpSpan and interpSpan's exits (isRt, isDx, isDn) jump on to seamSpan: 6 cycles a face
 // where jsr / rts / jmp were 15. Not with PROFSUB, which ticks between the two.
@@ -14661,7 +14746,8 @@ ${SEAMPW ? `; ---- ssPwS: dp for this face, and the largest s*s that still leave
         ; read the same way calcU reads it, so the two cannot disagree about which coordinate u is.
         ; Once per span, and only here: 65% of spans die on the uaH/ubH test above without ever
         ; reaching the walk, and paying a multiply for those would cost more than this saves.
-ssPwS:  ldx spanL
+${SEAMLOG ? s2Setup() + `ssPwS:                          ; (SEAMLOG's setup has |D| in shD and the player's along in s2PL/H)
+` : `ssPwS:  ldx spanL
         ldy faceIdT,x           ; the RUN id. idT holds the CELL id -- that is what seamSpan's
         lda runPFT,y            ;   first test compares -- and runPFT is indexed by run.
         and #$40                ; the axis: set, a y-face
@@ -14698,7 +14784,7 @@ spwA:   sta shD+1
         lda #$00
         sbc shD+1
         sta shD+1
-spwP:   lda shD+1               ; 64 cells to the side: the shift below would wrap, and SEAMFAR
+`}spwP:   lda shD+1               ; 64 cells to the side: the shift below would wrap, and SEAMFAR
         cmp #$40                ;   threw this away long ago
         bcs spwNo
         lda shD                 ; dp in QUARTER cells, ROUNDED: (dp8.8 + 32) >> 6, which is the
@@ -14732,16 +14818,16 @@ spwNz:  cmp #$80                ; dp_q past 127 is a plane 32 cells to the side,
         sta smLo                ;   tighter and dropped a seam the old rule kept. The low six bits
                                 ;   of q*64 are clear, so this can never carry.
         clc                     ; kHi = floor(p_along + s_max)
-        lda ssPUL
+        lda ${SEAMLOG ? 's2PL' : 'ssPUL'}
         adc smLo
-        lda ssPU
+        lda ${SEAMLOG ? 's2PH' : 'ssPU'}
         adc smHi
         sta ssKHi
         sec                     ; kLo = CEIL(p_along - s_max): a boundary on the band's lower edge
-        lda ssPUL               ;   counts only if at or above it, so a fraction rounds UP
+        lda ${SEAMLOG ? 's2PL' : 'ssPUL'}               ;   counts only if at or above it, so a fraction rounds UP
         sbc smLo
         tax
-        lda ssPU
+        lda ${SEAMLOG ? 's2PH' : 'ssPU'}
         sbc smHi
         bcc spwLo0              ; the band runs off the near end of the map
         cpx #$00
@@ -14764,87 +14850,7 @@ ssPwSDn:
         ; end rays land in, so the outer edges of the wall are never crossed between them. The
         ; corner at the end of a receding wall is marked by subFace instead, which is where it
         ; gets suppressed.
-${SEAMLOG ? `        ; ---- SEAMLOG: this span's wall plane, once (see SEAMLOG) ----
-        ; s2PL/H = the player's coordinate ALONG the wall, |D| his distance OUT to its plane and s2LD
-        ; its log, s2BR the plane normal's bearing less the view's (quarter-units), and s2Sg the sign
-        ; that A (the bearing off the normal) takes for a boundary at positive L.
-        ldx spanL
-        ldy faceIdT,x
-        lda runPFT,y
-        tay                     ; Y = runPFT: bit 6 the axis (set: a y-plane), bits 0-4 the plane
-        and #$40
-        bne s2Yp
-        lda py                  ; an x-plane: along is y, out is x
-        sta s2PL
-        lda py+1
-        sta s2PH
-        lda #$00
-        sec
-        sbc px
-        sta sbL
-        tya
-        and #$1f
-        sbc px+1
-        sta sbH                 ; D = plane - px: + east of the player
-        bmi s2Xw
-        !byte $ab,$00           ; = "lax #$00" (LAX #imm, stable with a 0 operand): east, the normal
-        beq s2Cm                ;   is bearing 0, and A adds (always)
-s2Xw:   lda #$02                ; west: 512, and A subtracts
-        ldx #$80
-        bne s2Ng                ; always
-s2Yp:   lda px                  ; a y-plane: along is x, out is y
-        sta s2PL
-        lda px+1
-        sta s2PH
-        lda #$00
-        sec
-        sbc py
-        sta sbL
-        tya
-        and #$1f
-        sbc py+1
-        sta sbH                 ; D = plane - py: + south of the player
-        bmi s2Yn
-        lda #$01                ; south: 256, and A subtracts
-        ldx #$80
-        bne s2Cm                ; always
-s2Yn:   lda #$03                ; north: 768, and A adds
-        ldx #$00
-s2Ng:   pha                     ; |D|
-        lda #$00
-        sec
-        sbc sbL
-        sta sbL
-        lda #$00
-        sbc sbH
-        sta sbH
-        pla
-s2Cm:   sta s2BRH               ; the normal's bearing, high byte (its low byte is 0)
-        stx s2Sg
-        lda sbL
-        ora sbH
-        bne s2Dz
-        jmp ssDn                ; ON the plane: the face is edge-on, and no line can be placed
-s2Dz:
-${s2Log('s2D', 'sbL', 'sbH', 's2LDL', 's2LDH')}
-        lda #$80                ; s2BR = that bearing less the view's (paq), plus 128: qToColT's
-        sec                     ;   index for the bearing is that +128, so the solve need not add it
-        sbc paqL
-        sta s2BRL
-        lda s2BRH
-        sbc paqH
-        sta s2BRH
-        lda s2Sg                ; s2SgN: the sign A takes at negative L
-        eor #$80
-        sta s2SgN
-        lda #$00                ; for L > 0, where |L| = -(-L): its low byte s2Lo = -along's, and
-        sec                     ;   s2Nc = 1 when along's low byte is 0 (the negation's carry into
-        sbc s2PL                ;   the high byte)
-        sta s2Lo
-        lda #$00
-        rol
-        sta s2Nc
-` : ''}ssLp:${SEAMPW ? (SEAMCNT ? `   inc ssPwN
+${SEAMLOG && !SEAMPW ? s2Setup() : ''}ssLp:${SEAMPW ? (SEAMCNT ? `   inc ssPwN
         bne ssPwNX
         inc ssPwN+1
 ssPwNX: jsr ssPw
