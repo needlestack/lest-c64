@@ -10810,8 +10810,6 @@ bcur    = $18                   ; subIns/subEmt: the delimiter being sorted, and
 bswp    = $19
 bcnt    = $08
 cell0   = $13                  ; the player's own cell index, constant for the frame
-uwL     = $20                   ; seam pass scratch: u low byte, then the projective solve
-uwH     = $21
 sdK     = $92                   ; the seam code's offset from SEAM0, decoded once
 sdH     = $91                   ; the wall's height AT the seam's own column
 sdSRow  = $9f                   ; seamDrw: the row the SEAM (not the wall) starts on
@@ -14516,21 +14514,16 @@ ${SEAMCNT ? `        inc ssNear\n        bne ssNearX\n        inc ssNear+1\nssNe
         ; the cast (marchCol, then) -- computing it for all 19 marched columns spent ~2850 cycles a frame
         ; to use about a third of the answer.
 ${SEAMCNT ? `        inc ssCalc\n        bne ssCalcX\n        inc ssCalc+1\nssCalcX:\n` : ''}        ldx spanL               ; now it is worth deriving u
-        jsr calcU
-        lda uwL
-        sta uaL
-        lda uwH
+        jsr calcU               ; -> A = u high byte, Y = low
+        sty uaL
         sta uaH
         ldx spanR
         jsr calcU
-        lda uwL
-        sta ubL
-        lda uwH
+        sty ubL
         sta ubH
         ; Walk the integer coordinates between the two ends. Direction first: the face can
         ; run either way across the screen.
-        lda uaH
-        cmp ubH
+        cmp uaH                 ; (A = ubH)
         beq ssDn                ; same cell, no boundary crossed -- the common case
 ${SEAMCNT ? `        inc ssDraw\n        bne ssDrawX\n        inc ssDraw+1\nssDrawX:\n` : ''}        ; ---- walk the NEAR end of the face FIRST ----
         ; The old walk always started at spanL, which is the left of the SCREEN and has nothing to
@@ -15014,7 +15007,8 @@ ssDn:   rts
 ; looked exhausted and the pre-test never fired.
 
 
-; u for one marched column (X): where along the wall the ray landed, 8.8 cells.
+; u for one marched column (X): where along the wall the ray landed, 8.8 cells -> A = high byte,
+; Y = low (2026-12-12: it went through uwL/uwH, and its one caller copied them across).
 ; A y-face is a wall of constant y, so the coordinate that varies along it is x, and vice
 ; versa. u = p + d*dir, one sideMul: sideMul(fr, m) returns fr/256 * m, so feeding it |cos|
 ; (or |sin|) as 0..255 against the parked hit distance gives exactly d*|dir|.
@@ -15072,18 +15066,16 @@ cuZ:    tax                     ; fr
         clc
         lda px,x
         adc s1
-        sta uwL
+        tay                     ; u back in registers: Y = low byte, A = high
         lda px+1,x
         adc s2
-        sta uwH
         rts
 cuNeg:  sec
         lda px,x
         sbc s1
-        sta uwL
+        tay
         lda px+1,x
         sbc s2
-        sta uwH
         rts
 
 
