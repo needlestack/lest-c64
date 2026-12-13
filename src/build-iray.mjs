@@ -721,10 +721,11 @@ const cellOf = (x, y) => y * MAPW + x;
 // ora, which is only right when MAPW is 16: the shift is the multiply and the ora is the add ONLY
 // because y*16 leaves the low four bits clear. Both halves have to follow MAPW.
 // ALWAYS the general form now: the width is the level's, not the build's, so a shift chain for
-// 16 would be wrong the moment a 23-wide level was swapped in. mulW is a table lookup (rowMulT,
-// swapped per level); the asl chain it replaces was worth ~15 cycles a call at a few calls a
-// frame, and the DDA -- the one hot stride user -- steps by a variable it already loaded.
-const MULW  = '        jsr mulW';
+// 16 would be wrong the moment a 23-wide level was swapped in. It is a table lookup, rowMulT (row *
+// MAPW, swapped per level), read in line at every site with whichever index register is free there:
+// ldx/ldy the row, lda rowMulT,x/y -- 7 cycles where the row is in memory. (Until 2026-12-12 it was a
+// subroutine, mulW, that saved Y round the lookup: 24 cycles a call and the load in front of it, at
+// 5-9 calls a frame.) The DDA -- the one hot stride user -- steps by a variable it already loaded.
 // orbProj's per-frame table of |cos| and |sin| multiples (oTmC) is indexed by a cell difference's
 // magnitude, so it needs one entry per cell of the widest or tallest map any level has.
 const MULN = 32;
@@ -5283,7 +5284,7 @@ const ORBSRCR = LADDER.map(r => r.rt ?? -1), ORBSRCRU = LADDER.map(r => r.rtu ??
 NORBBM = IDOLBM0;               // what still ships AT SPRBASE; the idol is counted separately
 // ---- THE TAIL OF THE ORB LADDER MOVES UNDER THE I/O HOLE, to buy back low RAM ----
 // Krill's resident has to live at $0400-$062c (it refuses to assemble above $d000), and that is
-// exactly where stackLT/stackRT/sideT/idT sit. Something has to give, and a sprite bitmap is the
+// exactly where stackLT/stackRT/sideT/idT sat (sideT is gone since 2026-12-12). Something has to give, and a sprite bitmap is the
 // right thing to move: it is data only the VIC reads, so it is the one kind of thing that does
 // not care about being under the hole, where the CPU cannot reach it. The renderer's scratch
 // then takes the CPU-addressable slots it vacates. Nothing gets slower -- see the scratch
@@ -5300,15 +5301,15 @@ NORBBM = IDOLBM0;               // what still ships AT SPRBASE; the idol is coun
 // low RAM, the orb ladder keeps its tail, and the twelve sprite slots the move cost come
 // back -- which is what makes a chain with both the hub's pedestals and the idol fit at all.
 // ORBHI_N=12 still builds, and is the fallback if the runtime resident ever outgrows $6e00.
-const ORBHI_N = +(process.env.ORBHI_N ?? 0);   // 768 bytes = stackLT + stackRT + sideT + idT
+const ORBHI_N = +(process.env.ORBHI_N ?? 0);   // 768 bytes: stackLT + stackRT + idT, and the page sideT had
 if (ORBHI_N !== 0 && ORBHI_N !== 12) throw new Error(
   `ORBHI_N=${ORBHI_N}: it is 12 (the scratch moves to bank 3) or 0 (it stays in low RAM). ` +
   `Anything between would leave part of $0400-$062c under Krill's resident.`);
 // Where the four moved tables live. Page-aligned either way, and in the same relative layout --
 // including stackRT's half-page offset -- so nothing about the addressing changes with them.
 const SCRATCH_AT = ORBHI_N
-  ? { sideT: 0xee00, idT: 0xef00, stackLT: 0xf000, stackRT: 0xf080 }
-  : { sideT: 0x0500, idT: 0x0600, ...({ stackLT: 0x0400, stackRT: 0x0480 }) };
+  ? { idT: 0xef00, stackLT: 0xf000, stackRT: 0xf080 }
+  : { idT: 0x0600, ...({ stackLT: 0x0400, stackRT: 0x0480 }) };
 const ORBLO_N = NORBBM - ORBHI_N;               // what is left at SPRBASE
 // ORBHI -- where the tail actually lands -- is down beside IDOLBASE, which it follows and which
 // is not known until the hole ladder has been built. So is orbPtrT, which needs it.
@@ -5850,9 +5851,9 @@ Object.assign(RUNTIME_BUFS, {
   svSlT: 8, svLSlT: 8, ...(HAS_SILVER ? { angSlFT: NORB } : {}),   // the sentries' per-slot state: SV_MAX each
   cwA: 40, cwB: 40, cbA: 40, cbB: 40, cstepT: 40, seamT: 40,
   // The renderer's per-column scratch. These were the tool's own blind spot: 1,024 bytes counted
-  // as five, which flattered a packing report by four pages. sideT/idT/colH are 160 entries on a
+  // as five, which flattered a packing report by four pages. idT/colH are 160 entries on a
   // page each; the two stacks are half-pages.
-  sideT: 256, idT: 256, colH: COLH_N, stackLT: 128, stackRT: 128,   // colH: 160 columns, wherever it lives
+  idT: 256, colH: COLH_N, stackLT: 128, stackRT: 128,   // colH: 160 columns, wherever it lives
   // ---- formerly only in SIZES_T, a second size map that RUNTIME_BUFS shadowed ----
   // SIZES_T listed these PLUS stale copies of entries above (faceIdT/remLoT 256 against NLOG,
   // remHiT 256 against 176), and spread RUNTIME_BUFS over them -- twice -- so the copies were dead
@@ -8736,7 +8737,7 @@ console.error(`  hole bitmaps: ${HOLE.BM.length} exit-hole + ${SOCK.BM.length} s
   const blocks = [['orb ladder', SPRBASE, ORBLO_N * 64],
                   // The tail of the ladder, and what took its place. The scratch is in here
                   // because it is the whole point of the split: if a sprite block ever grows
-                  // back over $ee00-$f0ff it would land on sideT/idT/stackLT/stackRT, and the
+                  // back over $ee00-$f0ff it would land on idT/stackLT/stackRT, and the
                   // symptom would be geometry corruption rather than a wrong-looking sprite.
                   ['orb ladder tail', ORBHI, ORBHI_N * 64],
                   ...(ORBHI_N ? [['renderer scratch', 0xee00, ORBHI_N * 64]] : []),
@@ -10884,7 +10885,6 @@ ${ORBHI_N ? 'krillRes = $0400' : '; (ORBHI_N=0: the scratch is back in low RAM a
 ; ALIGNMENT, so a column index never needs a 16-bit add, and the new ones are aligned the same
 ; way -- including stackRT's half-page offset. Same addressing modes, same cycle counts.
 ; colH stays: it has 42 of the 65 accesses between the five, and it sits above the resident.
-sideT   = ${hx16(SCRATCH_AT.sideT)}
 idT     = ${hx16(SCRATCH_AT.idT)}
 stackLT = ${hx16(SCRATCH_AT.stackLT)}
 stackRT = ${hx16(SCRATCH_AT.stackRT)}
@@ -10932,7 +10932,7 @@ mxHi    = $7e3c
 ; of the RESIDENT and LATE chain shapes -- went with the hand layout: compact.mjs rehomes every RAM
 ; equate in the image range (the 4-digit addresses in this block are placeholders it replaces).
 bfsLast = $59                   ; frameCnt when the fill last ran; see bfsExp
-mulWY   = $5a                   ; mulW saves Y here
+mulWY   = $5a                   ; Y, kept round stCell's rowMulT read (it promises its callers X and Y)
 ${CULLCNT ? `culTot  = $70d0                 ; CULLCNT: entities orbOne looked at, 16-bit, free-running
 dbgRun  = $70a4                 ; CULLCNT: per entity, the run that let it show through
 dbgCol  = $70ac
@@ -11912,8 +11912,8 @@ sHyCp:  lda sHyC-1,x            ;   ${HYSN}, ~165 cycles a frame for the usual 0
         dex
         bne sHyCp
 sHyCd:  stx sHyN                ; X = 0 both ways here` : ''}
-${PROFILE && !PROFILE1 ? '        jsr pfT1              ; per-frame table clears\n' : ''}        lda py+1                ; the DDA's starting cell, once for the whole frame
-${MULW}
+${PROFILE && !PROFILE1 ? '        jsr pfT1              ; per-frame table clears\n' : ''}        ldx py+1                ; the DDA's starting cell, once for the whole frame
+        lda rowMulT,x           ; row * MAPW (rowMulT: the live level's)
         clc
         adc px+1
         sta cell0
@@ -12011,8 +12011,8 @@ swLp:   ldx sp
         beq swLp                ; at or behind the sweep (overtaken by a march): nothing to look for
         bcc swLp
         sta pvP                 ; the prediction being followed (see subMid)
-        clc                     ; ---- its bracket, p and p+1, marched as a pair ----
-        adc #$01                ; p+1 first, so that p ends up on top: the sweep compares the face
+        adc #$00                ; ---- its bracket, p and p+1, marched as a pair ---- (+1: past the
+                                ;   bcc, p > spanL left C set.) p+1 first, so that p ends up on top: the sweep compares the face
         cmp spanR               ;   with p, then p with p+1. (Taking p alone and the next
         bcs swH1                ;   prediction before p+1 turned every bracket into a bisection.)
         sta col                 ; p+1 is short of spanR (else it is spanR, marched already)
@@ -12022,9 +12022,7 @@ ${MARCHCNT ? `${PROFILE ? '        lda pfDone\n        bne mcP3\n' : ''}        
 mcP3:
 ` : ''}${PROFILE && !PROFILE1 ? '        jsr pfT2\n' : ''}${PROFSUB ? '        jsr pfT14\n' : ''}        jsr castRay
 ${PROFSUB ? '        jsr pfT12              ; ray: hit + height + the stores\n' : ''}        ldx sp
-        lda pvP
-        clc
-        adc #$01
+        tya                     ; castRay hands back Y = col: p+1 (a build check holds it)
         sta stackLT,x
         inc sp
 swH1:   lda pvP
@@ -12035,12 +12033,12 @@ ${MARCHCNT ? `${PROFILE ? '        lda pfDone\n        bne mcP1\n' : ''}        
 mcP1:
 ` : ''}${PROFILE && !PROFILE1 ? '        jsr pfT2\n' : ''}${PROFSUB ? '        jsr pfT14\n' : ''}        jsr castRay
 ${PROFSUB ? '        jsr pfT12              ; ray: hit + height + the stores\n' : ''}        ldx sp
-        lda pvP
+        tya                     ; Y = col = p, from castRay
         sta stackLT,x           ; the nearest marched column to the right now
         inc sp
-        tax                     ; did the bracket catch its boundary? Then there is nothing next
-        lda faceIdT,x           ;   door to look at: the prediction is done with. (p+1 is marched:
-        cmp faceIdT+1,x         ;   just now, or it is spanR.) If it missed, subMid follows it.
+        lda faceIdT,y           ; did the bracket catch its boundary? Then there is nothing next
+        cmp faceIdT+1,y         ;   door to look at: the prediction is done with. (p+1 is marched:
+                                ;   just now, or it is spanR.) If it missed, subMid follows it.
         beq swLp
         lda #$fe
         sta pvP
@@ -12258,11 +12256,10 @@ ${MARCHCNT ? `${PROFILE ? '        lda pfDone\n        bne mcM1\n' : ''}        
         bne mcM1
         inc mcMid+1
 mcM1:
-` : ''}smMr:   lda col
-        sta pvLast              ; (the column, kept across the march)
+` : ''}smMr:
 ${PROFILE && !PROFILE1 ? '        jsr pfT2\n' : ''}        jsr castRay
 ${PROFSUB ? '        jsr pfT12              ; ray: hit + height + the stores\n' : ''}        ldx sp
-        lda pvLast
+        tya                     ; Y = col, from castRay
         sta stackLT,x           ; the nearest marched column to the right now
         inc sp
         jmp swLp
@@ -13774,11 +13771,18 @@ plCop:  ldx plCur
         inc plR+${plo('k2L')},x
         bne plCp1
         inc plR+${plo('k2H')},x
-plCp1:  ldx spanL
-        ldy spanR
-        lda sideT,x
-        cmp sideT,y
+plCp1:  ldx spanR                ; the two ends' sides: their runs' axes (runPFT bit 6, see cwallX)
+        ldy faceIdT,x
+        lda runPFT,y
+        and #$40
+        sta plCs
+        ldx spanL
+        ldy faceIdT,x
+        lda runPFT,y
+        and #$40
+        cmp plCs
         bne plCpD
+        ldy spanR
         lda idT,y
         jsr plRow
         sta plCc
@@ -13786,9 +13790,8 @@ plCp1:  ldx spanL
         ldx spanL
         lda idT,x
         jsr plRow               ; A = col, X = row of the left end
-        ldy spanL
         pha
-        lda sideT,y
+        lda plCs                ; both ends' side, equal by the test above
         bne plCpY
         pla
         cmp plCc                ; x-face: same column
@@ -13818,6 +13821,7 @@ plRwD:  lda plCl
         rts
 plCc:   !byte 0
 plCr:   !byte 0
+plCs:   !byte 0
 plCl:   !byte 0
 
 ; CIA2 timer B:A, frozen for the read so the bytes agree, complemented so it counts UP
@@ -14339,8 +14343,8 @@ mvFree: sec                     ; cx0 = (nx - r) >> 8
         ; blocking it froze you in place. The exemption is the CURRENT BOX, not your centre cell: the
         ; box reaches COLL_R past the centre, and a centre-only rule stuck you again on the cell edge.
         ; Once you are fully off it, it blocks as usual. Walls never get the exemption.
-        lda cy0
-${MULW}
+        ldx cy0
+        lda rowMulT,x           ; row * MAPW (rowMulT: the live level's)
         sta tmp
 ${ADDX('cx0')}
         tax
@@ -14354,7 +14358,7 @@ ${ADDX('cx0')}
         bcs ${DIE ? "mvEnt" : "mvBlk"}
 mvOw0:
         lda tmp                 ; the row offset again -- ADDX, not ora: this reuses a stored
-${ADDX('cx1')}                  ;   y*MAPW so there is no MULW in front of it to spot
+${ADDX('cx1')}                  ;   y*MAPW so there is no rowMulT read in front of it to spot
         tax
         lda blkT,x
         beq mvOw1
@@ -14365,8 +14369,8 @@ ${ADDX('cx1')}                  ;   y*MAPW so there is no MULW in front of it to
         jsr mvMine
         bcs ${DIE ? "mvEnt" : "mvBlk"}
 mvOw1:
-        lda cy1
-${MULW}
+        ldx cy1
+        lda rowMulT,x           ; row * MAPW (rowMulT: the live level's)
         sta tmp
 ${ADDX('cx0')}
         tax
@@ -14380,7 +14384,7 @@ ${ADDX('cx0')}
         bcs ${DIE ? "mvEnt" : "mvBlk"}
 mvOw2:
         lda tmp                 ; the row offset again -- ADDX, not ora: this reuses a stored
-${ADDX('cx1')}                  ;   y*MAPW so there is no MULW in front of it to spot
+${ADDX('cx1')}                  ;   y*MAPW so there is no rowMulT read in front of it to spot
         tax
         lda blkT,x
         beq mvOw3
@@ -14623,8 +14627,10 @@ cuAN:   clc
         lda paqH
         adc #$ff                ; sign-extended: -1 in the high byte
 cuAH:   sta cuQH                ; only bits 0-1 are read from here on
+        ldy faceIdT,x           ; the run: its axis is the face's side (runPFT bit 6, see cwallX)
+        lda runPFT,y
         ldy #py-px              ; side 0, a face across x: u runs along y -- |sin|, from py
-        lda sideT,x
+        and #$40
         beq cuSin
         ldy #$00                ; side 1: along x -- |cos|, from px, and
         inc cuQH                ;   |cos q| = |sin(q + a quarter turn)|, sign and all
@@ -14735,10 +14741,10 @@ hazCur: !byte $ff               ; the cell the run-table patches were applied fo
 ; them. So they are kept around the cast. (Here, where marchCol was: in its place the hot loops
 ; below keep the alignment that lets the RAM buffers fill their padding -- see the arena report.)
 wbCast: tax
-${['colH', 'idT', 'sideT', 'faceIdT', 'remLoT', 'remHiT'].slice(0, SEAMS || PIVOT ? 6 : 4).map(t => `        lda ${t},x\n        pha\n`).join('')}        jsr crCast              ; (past the frame's ray counters: these are not its rays)
+${['colH', 'idT', 'faceIdT', 'remLoT', 'remHiT'].slice(0, SEAMS || PIVOT ? 5 : 3).map(t => `        lda ${t},x\n        pha\n`).join('')}        jsr crCast              ; (past the frame's ray counters: these are not its rays)
         ldx col
         ldy colH,x              ; the height of whatever it reached
-${['colH', 'idT', 'sideT', 'faceIdT', 'remLoT', 'remHiT'].slice(0, SEAMS || PIVOT ? 6 : 4).reverse().map(t => `        pla\n        sta ${t},x\n`).join('')}        tya
+${['colH', 'idT', 'faceIdT', 'remLoT', 'remHiT'].slice(0, SEAMS || PIVOT ? 5 : 3).reverse().map(t => `        pla\n        sta ${t},x\n`).join('')}        tya
         rts
 ` : ''}isRt:   rts                     ; (interpSpan's early out lands here too: an rts in its reach)
 ; interpSpan's ascending rolled tail (fewer than four columns left), AHEAD of the routine so isA8's
@@ -14967,7 +14973,7 @@ isDn:   rts
 
 ; ================= cast one ray (16-bit DDA) =================
 ; ================= castRay: march one column, its results straight into the column's tables =================
-; colH, idT, sideT, faceIdT (and remLoT/remHiT) at col. They went to zero page (pp, cell, side, remL/
+; colH, idT, faceIdT (and remLoT/remHiT) at col. They went to zero page (pp, cell, side, remL/
 ; remH) and a wrapper, marchCol, copied them across: ~40 cycles a ray, ~700 a frame (2026-12-11).
 castRay:
 ${RAYCNT ? '        inc rayN\n' : ''}${PIVLAB ? '        inc plRay\n        bne plMc1\n        inc plRay+1\nplMc1:\n' : ''}crCast: ldx col                 ; (wsBeh enters here: its sample casts are not the frame's rays)
@@ -15181,12 +15187,13 @@ cxInc:  inx                     ; PATCHED to $e8 inx / $ca dex, once per ray
         ; into the column's tables. faceIdT = the connected-wall-run id: "same wall" means the same
         ; contiguous run, not merely the same plane, so a merge cannot span a hallway gap. Which
         ; face of the cell was hit is the step's sign: +x hits a WEST face, -x an EAST one, +y a
-        ; NORTH, -y a SOUTH. sideT is kept apart from the id (no id/side bit collision).
-        ; Both arrive by "lda mapT,x / beq", so A = 0. A run id is below NRUN (${NRUN}), so with
+        ; NORTH, -y a SOUTH. Which AXIS it was is not stored: a run lies in one plane, so it is the
+        ; run's own, bit 6 of runPFT (set: a y-face), and calcU and ssPwS read it there (2026-12-12;
+        ; a sideT store per ray, read at ~0-6 span ends a frame, was ~6 cycles a march for nothing).
+        ; A run id is below NRUN (${NRUN}), so with
         ; NRUN <= 128 the load of one always leaves N clear and bpl reaches cwF a byte shorter than jmp.
 cwallX: sty remH                ; sdxH, which the march kept in Y
         ldy col
-        sta sideT,y             ; side 0: A is still the 0 the beq came in on
         lda sdx                 ; the hit distance: the add for this step never happened
         sta remL
         lda stpX
@@ -15196,8 +15203,6 @@ cwallX: sty remH                ; sdxH, which the march kept in Y
 cwXE:   lda runET,x
         ${NRUN <= 128 ? 'bpl' : 'jmp'} cwF
 cwallY: ldy col
-        lda #$01
-        sta sideT,y
         lda sdy                 ; the hit distance (see cstepY)
         sta remL
         lda sdyH
@@ -16116,8 +16121,8 @@ ${HAS_SILVER || HAS_CLOSE ? `        pla
         jsr lxSock              ; the door is falling: level 9 closes the wall behind and changes
                                 ;   the cast (stGo); a closer level shuts its closer (clGo)
 ` : ''}` : ''}omNoIco:
-        lda py+1                ; which cell is the player standing in?
-${MULW}
+        ldx py+1                ; which cell is the player standing in?
+        lda rowMulT,x           ; row * MAPW (rowMulT: the live level's)
         clc
         adc px+1
         tax
@@ -17361,8 +17366,8 @@ bhI1:   ${process.env.L10OPEN ? 'jmp bhChk               ; L10OPEN (a test): its
 ; bhChk (from brGo, after a wall goes): its cell and the three west and north of it. ONE open and it
 ; is drawn -- the cells still standing hide what they cover (the user, 2026-11-11: "I do want the
 ; partial hole to be visible when one or more blocks is destroyed"); ALL FOUR and it can be fallen through.
-bhChk:  lda bhCY                ; the corner's own cell (its SE), not the entity's: bhStep moves that
-${MULW}
+bhChk:  ldy bhCY                ; the corner's own cell (its SE), not the entity's: bhStep moves that
+        lda rowMulT,y           ; row * MAPW (rowMulT: the live level's)
 ${ADDX('bhCX')}
         tay
         ldx #$00                ; the blocks GONE (mapT not 0: open)
@@ -17700,7 +17705,8 @@ baTgt:  stx amDir
         clc
         adc orbYCT,y
         sta amY
-${MULW}
+        tay                     ; the row (rowMulT: row * MAPW, the live level's)
+        lda rowMulT,y
 ${ADDX('amX')}
         tay
         rts
@@ -17784,8 +17790,8 @@ bsAb:   sta bsHX,y
 bsAbR:  sta bsHX,y
         rts
 ; bsOpen: is entity X's cell open? C set if so; C clear on a wall. Keeps X.
-bsOpen: lda orbYCT,x
-${MULW}
+bsOpen: ldy orbYCT,x
+        lda rowMulT,y           ; row * MAPW (rowMulT: the live level's)
         sta bsC
         lda orbXCT,x
         clc
@@ -20216,7 +20222,7 @@ tkNext: ldx odD
 ; on the tie the line grazes the corner and either open side will do. ux is px's fraction (toward
 ; -x) or its complement (toward +x, off by 1/256 -- the same on both axes, so it cancels). blkT, so
 ; anything standing in the corner cell blocks the view too, as it blocked the old squeeze test.
-; Keeps X (takePick holds the entity index across it); mulW keeps Y.
+; Keeps X (takePick holds the entity index across it).
 seeDiag:
         lda oix
         beq sdOk                ; orthogonal: nothing between you
@@ -20248,8 +20254,8 @@ sdTie:  jsr sdXc
         beq sdOk
 sdNo:   sec
         rts
-sdXc:   lda py+1                ; (x + dx, y): Z set when open
-        jsr mulW
+sdXc:   ldy py+1                ; (x + dx, y): Z set when open
+        lda rowMulT,y           ; row * MAPW (rowMulT: the live level's)
         clc
         adc px+1
         clc
@@ -20260,7 +20266,8 @@ sdXc:   lda py+1                ; (x + dx, y): Z set when open
 sdYc:   lda py+1                ; (x, y + dy)
         clc
         adc oiy
-        jsr mulW
+        tay                     ; the row (rowMulT: row * MAPW, the live level's)
+        lda rowMulT,y
         clc
         adc px+1
         tay
@@ -20371,8 +20378,8 @@ oiEnt:  lda orbX0T,x            ; then each entity, back at its build-time cell
         bne oiNext              ;   world -- both carried AND blocking its old cell
         sta angAccT,x
 ${ANGSLIDE ? '        sta angSlDT,x           ; and no lunge in progress: a restart lands nothing\n' : ''}        sta orbSeenT,x
-        lda orbY0T,x
-${MULW}
+        ldy orbY0T,x
+        lda rowMulT,y           ; row * MAPW (rowMulT: the live level's)
 ${ADDX('orbX0T,x')}
         tay
 ${HAS_SILVER ? `        cpx svNT                ; a SENTRY is not in blkT: touching one is a HIT, not a wall,
@@ -20726,8 +20733,8 @@ anGo:   inc blkVer              ; the obstacle map changed: the fill has to be r
 ${ANG_REACT ? `        lda #$00                ; ANGREACT: a step taken -- the next one may be re-phased again
         sta angRxT,x
 ` : ''}
-        lda orbYCT,x            ; the cell it is leaving opens
-${MULW}
+        ldy orbYCT,x            ; the cell it is leaving opens
+        lda rowMulT,y           ; row * MAPW (rowMulT: the live level's)
 ${ADDX('orbXCT,x')}
         tay
         lda #$00
@@ -20778,8 +20785,8 @@ ${HAS_IDOL ? `        lda idolHd
         sta markSaw             ; 0, "not seen yet": dieChk, later this same frame, sees whether
                                 ;   you were LOOKING at it (dcTurn) and starts the half second
         sta mvBmp               ; no bump into it yet (mvFree, the move test)
-        lda orbYCT,x            ; its cell, for mvFree to recognise
-${MULW}
+        ldy orbYCT,x            ; its cell, for mvFree to recognise
+        lda rowMulT,y           ; row * MAPW (rowMulT: the live level's)
 ${ADDX('orbXCT,x')}
         sta markC
         inx
@@ -20862,8 +20869,8 @@ anTry:  ldx amIdx
         lda amY
         cmp py+1
         beq anNo
-anT1:   lda amY
-${MULW}
+anT1:   ldy amY
+        lda rowMulT,y           ; row * MAPW (rowMulT: the live level's)
 ${ADDX('amX')}
         sta amCell
         ; ---- the leash: a SPARSE (entity slot, cell) list, $ff-terminated ----
@@ -21065,9 +21072,9 @@ slLand: lda angSlDT,x
         jsr slFwd               ; a lunge that never reached halfway (one long frame): finish it
 slL2:   lda orbXCT,x
         sta amX
-        lda orbYCT,x
-        sta amY
-${MULW}
+        ldy orbYCT,x
+        sty amY
+        lda rowMulT,y           ; row * MAPW (rowMulT: the live level's)
 ${ADDX('amX')}
         sta amCell
         ldx amIdx
@@ -21774,8 +21781,10 @@ stOn:   lda #$00
         sta blkT,y
         rts
 ; stCell: A = entity X's cell. Keeps X and Y.
-stCell: lda orbYCT,x
-${MULW}
+stCell: sty mulWY               ; Y kept, as this routine promises its callers
+        ldy orbYCT,x
+        lda rowMulT,y           ; row * MAPW (rowMulT: the live level's)
+        ldy mulWY
 ${ADDX('orbXCT,x')}
         rts
 stS:    !byte 0                 ; the stage stGo is starting
@@ -22316,8 +22325,8 @@ orbUse: lda carry
 okTake: inc blkVer              ; lifting an orb OPENS its cell -- a path may exist now
         lda #$01                ; out of the world, into the hands
         sta orbHidT,x
-        lda orbYCT,x            ; and the cell it was standing in opens
-${MULW}
+        ldy orbYCT,x            ; and the cell it was standing in opens
+        lda rowMulT,y           ; row * MAPW (rowMulT: the live level's)
 ${ADDX('orbXCT,x')}
         tay
         lda #$00
@@ -23321,16 +23330,9 @@ oabs:   lda #$00
         sta oaH
 oabsD:  rts
 ` : ''}
-; ---- mulW: A = row -> A = row * MAPW ----
+; ---- rowMulT: row * MAPW, read in line at every site that needs a cell (see cellOf) ----
 ; A power-of-two width is four asl and an ora; anything else needs a real multiply, and a table
-; of MAPH entries is both smaller and faster than shift-and-add. Y is saved because the callers
-; are spread across the cast, the collision test, the entity code and the BFS, and several hold
-; a live Y across the call.
-mulW:   sty mulWY
-        tay
-        lda rowMulT,y
-        ldy mulWY
-        rts
+; of MAPH entries is both smaller and faster than shift-and-add.
 ${LD('rowMulT', LVLT('rowMulT').join(','), ': !byte ')}   ; from the MANIFEST: the live level's stride
 
 ${process.env.PAD ? `        !fill ${+process.env.PAD}, $ea   ; PAD=<n>: n inert bytes at the end of the code block, to
@@ -23339,7 +23341,7 @@ ${process.env.PAD ? `        !fill ${+process.env.PAD}, $ea   ; PAD=<n>: n inert
                                 ;   branches here and nothing falls into it.
 ` : ''}${EDGCHK ? `ehgLoT: !byte $00,$40,$80,$c0,$00,$40,$80,$c0,$00,$40,$80,$c0,$00
 ehgHiT: !byte $74,$74,$74,$74,$75,$75,$75,$75,$76,$76,$76,$76,$77
-` : ''}; sideT / idT / colH are per-frame mutable arrays in scratch RAM (see their equates)
+` : ''}; idT / colH are per-frame mutable arrays in scratch RAM (see their equates)
 dataEnd:                        ; guard: must clear both screen buffers AND the charset -- see the layout check in build-iray.mjs
 
 ; The charset is NOT in the image. It is its own disk file, ICHR, loaded straight to $c000
@@ -23649,8 +23651,8 @@ bfsD1:  !fill 256, 255            ; A FULL PAGE: the clear loop runs until X wra
 ; and only changes when a fill completes, so paying for it per read would be silly.
 
 anPath: ldx amIdx
-        lda orbYCT,x
-${MULW}
+        ldy orbYCT,x
+        lda rowMulT,y           ; row * MAPW (rowMulT: the live level's)
 ${ADDX('orbXCT,x')}
         sta apC
         tax
@@ -23786,8 +23788,8 @@ bdYes:  sec
 ; one fill old is invisible on something that steps once every two seconds, and restarting
 ; forever would mean the map never completed at all.
 bfsTick:
-        lda py+1                ; where the player is NOW
-${MULW}
+        ldy py+1                ; where the player is NOW
+        lda rowMulT,y           ; row * MAPW (rowMulT: the live level's)
 ${ADDX('px+1')}
         sta bfsWant
 ${ANG_REACT ? '        jsr rxStamp             ; ANGREACT: the tick the player ENTERED this cell\n' : ''}        lda bfsPhase
@@ -23930,8 +23932,8 @@ bfsEnL: lda orbTallT,x
         lda orbHidT,x
         bne bfsEnN              ; not in the world
         stx bfsEnI
-        lda orbYCT,x
-${MULW}
+        ldy orbYCT,x
+        lda rowMulT,y           ; row * MAPW (rowMulT: the live level's)
 ${ADDX('orbXCT,x')}
         tax
 bfsLdE: lda bfsD1,x             ; operand PATCHED to the work map
@@ -25366,8 +25368,8 @@ clPLp:  cpx nOrbT
         lda #$00                ; standing where it lands: a glide under way would carry on from
         sta angSlDT,x           ;   the old cell
         sta angSlFT,x
-        lda orbYCT,x            ; and in blkT at the new cell (the old one becomes wall below)
-${MULW}
+        ldy orbYCT,x            ; and in blkT at the new cell (the old one becomes wall below)
+        lda rowMulT,y           ; row * MAPW (rowMulT: the live level's)
 ${ADDX('orbXCT,x')}
         tay
         lda #$02
@@ -26298,8 +26300,8 @@ ${!HAS_PED ? '' : `        lda idolOnPedT,y        ; UP ON A DRUM? then it does 
 ${!HAS_PED ? '' : `        bpl ipBlk               ; always taken: 2 and 0 are both positive
 ipOpen: lda #$00
 ipBlk:  pha                     ; the cell calculation below needs Y, which is the idol id until
-` }        lda orbYCT,x            ; the cell it stands in
-        jsr mulW
+` }        ldy orbYCT,x            ; the cell it stands in
+        lda rowMulT,y           ; row * MAPW (rowMulT: the live level's)
         clc
         adc orbXCT,x
         tay
@@ -26407,7 +26409,8 @@ dpCand: clc                     ; ---- the eight cells around the player, as a C
         lda py+1
         adc dirYT,x
         sta fcY
-        jsr mulW
+        tax                     ; the row (rowMulT: row * MAPW, the live level's)
+        lda rowMulT,x
         clc
         adc fcX
         sta fcCell
@@ -27596,13 +27599,14 @@ ${SEAMPW ? `; ---- ssPwS: dp for this face, and the largest s*s that still leave
 ; ORB_SMALL: that block was down to 41 bytes and this is 60 of them, while the stream has room to
 ; spare. A jsr per walking span, about 65 cycles a frame.
         ; dp is the perpendicular distance from the player to the wall PLANE, and runPFT holds
-        ; that plane per run -- a run lies in one plane by construction. sideT picks the axis the
-        ; same way calcU does, so the two cannot disagree about which coordinate u is.
+        ; that plane per run -- a run lies in one plane by construction -- and its axis (bit 6),
+        ; read the same way calcU reads it, so the two cannot disagree about which coordinate u is.
         ; Once per span, and only here: 65% of spans die on the uaH/ubH test above without ever
         ; reaching the walk, and paying a multiply for those would cost more than this saves.
 ssPwS:  ldx spanL
         ldy faceIdT,x           ; the RUN id. idT holds the CELL id -- that is what seamSpan's
-        lda sideT,x             ;   first test compares -- and runPFT is indexed by run.
+        lda runPFT,y            ;   first test compares -- and runPFT is indexed by run.
+        and #$40                ; the axis: set, a y-face
         bne spwX
         lda py                  ; side 0: u runs along Y, so the plane is an X
         sta ssPUL
@@ -27741,8 +27745,8 @@ entGate:
         ; because orbOne reads all of them.
 ${HAS_IDOL ? `        lda #$00                ; orbProjC: no idol has been projected yet this frame
 ${[...Array(IDOL_N)].map((_, i) => `        sta pcP+${i}`).join('\n')}
-` : ''}        lda py+1                ; ZONES: the player's cell, and the zones visible from anywhere in it --
-${MULW}
+` : ''}        ldx py+1                ; ZONES: the player's cell, and the zones visible from anywhere in it --
+        lda rowMulT,x           ; row * MAPW (rowMulT: the live level's)
 ${ADDX('px+1')}
         ldx ogPcV               ; GATEFAST: the same cell as when the mask and stmpM were worked out? Then
         beq ogPcN               ;   they still hold -- the cell changes about every ten frames walking,
@@ -29646,6 +29650,24 @@ for (const [A, a] of [['X', 'x'], ['Y', 'y']]) {
     const ok = m[1] === 'castRay' ? inside(i, 'subLp', 'subDn') || inside(i, 'pivPrep', 'pvC63') : inside(i, 'wbCast', 'isRt');
     if (!ok) throw new Error(`${m[1]} called at line ${i + 1}: only rayAll's sweep and wsBeh's wbCast reset its per-quarter cache (cqQ) first`);
   });
+}
+// ---- castRay returns Y = col: the sweep pushes the marched column with a tya, no reload ----
+// Both hits (cwallX, cwallY) load Y = col straight away, and from there to castRay's exits in
+// cidx..sideMul (the height lookup's rts, and any far-wall exit beside it) nothing else may write Y.
+// A Y change on any path to an exit would push the wrong column onto the sweep's stack -- so it fails
+// the build instead.
+{
+  const ls = asm.split('\n'), code = l => l.replace(/;.*/, '').replace(/^\w+:/, '').trim();
+  const at = n => ls.findIndex(l => new RegExp(`^${n}:`).test(l));
+  const x = at('cwallX'), y = at('cwallY'), a = at('cidx'), b = at('sideMul');
+  if (x < 0 || y < 0 || a < 0 || b < a) throw new Error('castRay: cwallX/cwallY/cidx/sideMul not found -- the Y = col check cannot run');
+  const first = i => { const c = ls.slice(i).map(code).filter(Boolean); return c[0] === 'ldy col' || c[1] === 'ldy col' && !/^(ldy|iny|dey|tay)\b/.test(c[0]); };
+  if (!first(x) || !first(y)) throw new Error('castRay: a hit (cwallX/cwallY) does not start with "ldy col" -- the sweep takes Y = col from castRay');
+  if (!ls.slice(a, b).some(l => code(l) === 'rts')) throw new Error('castRay: no exit in cidx..sideMul -- the Y = col check has nothing to hold');
+  for (let i = Math.min(x, y); i < b; i++) {
+    const c = code(ls[i]);
+    if (/^(ldy|iny|dey|tay)\b/.test(c) && c !== 'ldy col') throw new Error(`castRay: "${c}" at line ${i + 1} changes Y after the hit -- the sweep takes Y = col from castRay`);
+  }
 }
 // ---- the raster IRQ's entry: 13 cycles, and the handler never runs inside itself (see irq) ----
 // X and Y are saved into the tail's ldx/ldy immediates, so a second entry before the tail would
