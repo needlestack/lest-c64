@@ -3997,7 +3997,7 @@ const s2At = [...Array(256)].map((_, i) => Math.round(Math.atan(2 ** (-i / S2S))
 // the mantissa's top bits index s2LgM. Only differences of these logs are used, so the 7 in
 // log2(v) = 7 + E + log2(mant / 128) is never added. Clobbers A, X, Y and lo.
 // s2LogA is the core: the high byte comes in A (flags not set from it), the log's low byte goes out in
-// A, its high byte to outH, and a zero value -- hi:lo = 0 -- branches to z.
+// A, its high byte to outH; z is the code for a zero value (hi:lo = 0), which must not fall through.
 const s2LogA = (p, lo, outH, z) => `        ldx #$08
         cmp #$00
         beq ${p}Lo
@@ -4009,9 +4009,10 @@ ${p}Hr: inx                     ; shift right until the high byte is empty
         lda ${lo}               ; the mantissa, bit 7 set
         jmp ${p}Ex
 ${p}Lo: lda ${lo}
-${z ? `        beq ${z}
-` : ''}        bmi ${p}Ex
-${p}Ll: dex                     ; shift left until bit 7 is set
+        bmi ${p}Ex
+${z ? `        bne ${p}Ll
+${z}
+` : ''}${p}Ll: dex                     ; shift left until bit 7 is set
         asl
         bpl ${p}Ll
 ${p}Ex:${S2M === 7 ? `  lsr                     ; its top 7 bits
@@ -14786,9 +14787,8 @@ ${SEAMLOG ? `        ; ---- SEAMLOG: this span's wall plane, once (see SEAMLOG) 
         sbc px+1
         sta sbH                 ; D = plane - px: + east of the player
         bmi s2Xw
-        lda #$00                ; east: the normal is bearing 0, and A adds
-        ldx #$00
-        beq s2Cm                ; always
+        !byte $ab,$00           ; = "lax #$00" (LAX #imm, stable with a 0 operand): east, the normal
+        beq s2Cm                ;   is bearing 0, and A adds (always)
 s2Xw:   lda #$02                ; west: 512, and A subtracts
         ldx #$80
         bne s2Ng                ; always
@@ -14834,26 +14834,16 @@ ${s2Log('s2D', 'sbL', 'sbH', 's2LDL', 's2LDH')}
         lda s2BRH
         sbc paqH
         sta s2BRH
-        tax                     ; s2BHp/m: the base a quarter turn either way, for |L| >= D
-        inx
-        stx s2BHp
-        dex
-        dex
-        stx s2BHm
         lda s2Sg                ; s2SgN: the sign A takes at negative L
         eor #$80
         sta s2SgN
-        lda #$00                ; L = k - along: k is whole, so its low byte is the span's, s2Lo =
-        sec                     ;   -along's; its high byte k less s2PHb (along's high, + 1 when
-        sbc s2PL                ;   that borrows); and |L| at negative L is ~(k - s2PHb) + s2Nc
-        sta s2Lo                ;   (1 when along's low byte is 0) : along's own low byte
+        lda #$00                ; for L > 0, where |L| = -(-L): its low byte s2Lo = -along's, and
+        sec                     ;   s2Nc = 1 when along's low byte is 0 (the negation's carry into
+        sbc s2PL                ;   the high byte)
+        sta s2Lo
         lda #$00
         rol
         sta s2Nc
-        eor #$01
-        clc
-        adc s2PH
-        sta s2PHb
 ` : ''}ssLp:${SEAMPW ? (SEAMCNT ? `   inc ssPwN
         bne ssPwNX
         inc ssPwN+1
@@ -14873,48 +14863,76 @@ ssPwOk:
 `) : `   `}
 ${SEAMCNT ? '        inc ssNCnt\n        bne ssNCX\n        inc ssNCnt+1\nssNCX:\n' : ''}seamOne:
 ${SEAMLOG ? `        ; ---- SEAMLOG: the boundary's bearing, then its column (see SEAMLOG) ----
-        lda ssK                 ; L = k - along: the high byte here, the low byte the span's (s2Lo)
+        lda s2PH                ; -L = along - k: k is whole, so -L's low byte is along's own
         sec
-        sbc s2PHb
-        ldx s2Lo
-        ldy s2Sg
-        bcs s2Lp                ; L >= 0
-        eor #$ff                ; |L|: the high byte complemented, +1 when the low byte is 0 ...
-        clc
+        sbc ssK
+        ldx s2PL
+        ldy s2SgN               ;   (the sign t takes at negative L)
+        bcs s2Lp                ; -L >= 0
+        ldx s2Lo                ; L > 0: its low byte -along's, its high byte -L's complemented,
+        ldy s2Sg                ;   + 1 when along's low byte is 0 (s2Nc; C is clear here)
+        eor #$ff
         adc s2Nc
-        ldx s2PL                ;   ... and the low byte negated: along's own
-        ldy s2SgN
 s2Lp:   sty s2S                 ; bit 7: take t from the base, else add it
         stx sbL
-${s2LogA('s2L', 'sbL', 'saH', 's2Z')}
+${s2LogA('s2L', 'sbL', 'saH', `        ldx s2BRH               ; L = 0: straight out along the normal, t = 0 (A is)
+        jmp s2Td`)}
         sec                     ; lambda = log|L| - log D (the log's low byte is in A)
         sbc s2LDL
-        sta saL
+        tay                     ; Y: lambda's low byte
         lda saH
         sbc s2LDH
-        bpl s2Ge
-        sta saH                 ; |L| < D: t(-lambda), on the normal's bearing
-        lda #$00
-        sec
-        sbc saL
-        sta saL
-        lda #$00
-        sbc saH
-        ldx s2BRH
-        jmp s2Ix
-s2Ge:   ldy s2S                 ; |L| >= D: 90 degrees - t(lambda) -- so the base a quarter turn
-        bmi s2Gm                ;   round, the way A would have gone, and t the other way
-        ldx s2BHp
-        ldy #$80
-        bne s2Gs                ; always
-s2Gm:   ldx s2BHm
-        ldy #$00
-s2Gs:   sty s2S
-s2Ix:   stx sbH                 ; the base's high byte (its low byte, s2BRL, the same either way)
-        ldy #$00                ; Y: how many times t is halved
         sta saH
-        cmp #$00
-        beq s2Tb                ; |lambda| < 256: on the page
+        bpl s2Ge
+        ldx s2BRH               ; |L| < D: t(-lambda), on the normal's bearing
+        tya
+        eor #$ff
+        clc
+        adc #$01
+        tay
+        lda saH
+        eor #$ff
+        adc #$00
+        sta saH                 ; (Z: the high byte's)
+        bne s2Hv0               ; |lambda| >= 256: off the page
+s2Tb:   lda s2At,y              ; t
+s2Td:   bit s2S                 ; w = the base (X : s2BRL, which carries qToColT's +128) +/- t
+        bmi s2Sb
+        clc
+        adc s2BRL
+        tay
+        txa
+        adc #$00
+        jmp s2Bg
+s2Sb:   eor #$ff                ; base - t = base + ~t + 1
+        sec
+        adc s2BRL
+        tay
+        txa
+        adc #$ff
+s2Bg:   and #$03                ; on the screen: w within 94 quarter-units of the view's 128
+        bne s2Of
+        cpy #${128 - S2Q}
+        bcc s2Of
+        cpy #${128 + S2Q + 1}
+        bcs s2Of
+        lda qToColT,y           ; the target is the column itself: FH = it - 1 (C is clear, so the
+        sbc #$00                ;   sbc takes the 1), and ssHyR rounds that back up
+        sta ssFH
+        jmp s2Dn
+s2Ge:   ldx s2BRH               ; |L| >= D: 90 degrees - t(lambda) -- so the base a quarter turn
+        lda s2S                 ;   round, the way A would have gone, and t the other way
+        eor #$80
+        sta s2S
+        bmi s2Gp                ; now taken from: it was added, so the base + 1
+        dex
+        dex
+s2Gp:   inx
+        lda saH
+        beq s2Tb
+s2Hv0:  stx sbH                 ; off the page: Y how many times t is halved (X the base's, kept)
+        sty saL
+        ldy #$00
 s2Hv:   iny                     ; an octave nearer the page, and t halves (atan r = r, this far out)
         cpy #$08
         bcs s2T0                ; 8 octaves on: t under a quarter-unit, 0
@@ -14926,45 +14944,16 @@ s2Hv:   iny                     ; an octave nearer the page, and t halves (atan 
         sbc #$00
         sta saH
         bne s2Hv
-s2Tb:   ldx saL
+        ldx saL
         lda s2At,x
-        cpy #$00
-        beq s2Td
 s2Sh:   lsr
         dey
         bne s2Sh
+        ldx sbH
+        jmp s2Td
+s2T0:   ldx sbH
+        lda #$00
         beq s2Td                ; always
-s2Z:    ldx s2BRH               ; L = 0: straight out along the normal, t = 0
-        stx sbH
-s2T0:   lda #$00
-s2Td:   bit s2S                 ; w = the base +/- t: qToColT's index (the base carries its +128)
-        bmi s2Sb
-        clc
-        adc s2BRL
-        tax
-        lda sbH
-        adc #$00
-        jmp s2Bg
-s2Sb:   sta saL
-        sec
-        lda s2BRL
-        sbc saL
-        tax
-        lda sbH
-        sbc #$00
-s2Bg:   and #$03                ; on the screen: w within 94 quarter-units of the view's 128
-        bne s2Of
-        cpx #${128 - S2Q}
-        bcc s2Of
-        cpx #${128 + S2Q + 1}
-        bcs s2Of
-        lda #$80                ; the target is the column itself: FH = it - 1, plo half a column
-        sta plo
-        lda qToColT,x
-        sec
-        sbc #$01
-        sta ssFH
-        jmp s2Dn
 s2Of:   jmp ssOne               ; off the screen: no line
 s2Dn:
 ` : `        lda #$00                ; k as 8.8
@@ -15075,10 +15064,12 @@ ssHyL:  lda sHyP,x
         bcc ssHyH
         dex
         bpl ssHyL
-ssHyR:  lda plo                 ; nothing to hold: round to nearest, as it always did
+ssHyR:  ${SEAMLOG ? `sec                     ; nothing to hold: SEAMLOG's target is FH + 1 itself
+        lda ssFH
+        adc #$00` : `lda plo                 ; nothing to hold: round to nearest, as it always did
         cmp #$80
         lda ssFH
-        adc #$00
+        adc #$00`}
         jmp ssHyD
 ssHyH:  lda sHyP,x              ; inside the band -- last frame's answer stands
 ssHyD:  cmp #${NLOG}
@@ -24284,10 +24275,7 @@ s2BRH:  !byte 0
 s2Sg:   !byte 0
 s2S:    !byte 0
 s2SgN:  !byte 0
-s2BHp:  !byte 0
-s2BHm:  !byte 0
 s2Lo:   !byte 0
-s2PHb:  !byte 0
 s2Nc:   !byte 0
 ` : ''}        * = ${hx16(ORB_VART)}
 orbVarT: !byte ${orbVarT.slice(0, VAR_CLAMP + 1).join(',')}
