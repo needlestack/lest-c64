@@ -721,10 +721,11 @@ const cellOf = (x, y) => y * MAPW + x;
 // ora, which is only right when MAPW is 16: the shift is the multiply and the ora is the add ONLY
 // because y*16 leaves the low four bits clear. Both halves have to follow MAPW.
 // ALWAYS the general form now: the width is the level's, not the build's, so a shift chain for
-// 16 would be wrong the moment a 23-wide level was swapped in. mulW is a table lookup (rowMulT,
-// swapped per level); the asl chain it replaces was worth ~15 cycles a call at a few calls a
-// frame, and the DDA -- the one hot stride user -- steps by a variable it already loaded.
-const MULW  = '        jsr mulW';
+// 16 would be wrong the moment a 23-wide level was swapped in. It is a table lookup, rowMulT (row *
+// MAPW, swapped per level), read in line at every site with whichever index register is free there:
+// ldx/ldy the row, lda rowMulT,x/y -- 7 cycles where the row is in memory. (Until 2026-12-12 it was a
+// subroutine, mulW, that saved Y round the lookup: 24 cycles a call and the load in front of it, at
+// 5-9 calls a frame.) The DDA -- the one hot stride user -- steps by a variable it already loaded.
 // orbProj's per-frame table of |cos| and |sin| multiples (oTmC) is indexed by a cell difference's
 // magnitude, so it needs one entry per cell of the widest or tallest map any level has.
 const MULN = 32;
@@ -10925,7 +10926,7 @@ mxHi    = $7e3c
 ; of the RESIDENT and LATE chain shapes -- went with the hand layout: compact.mjs rehomes every RAM
 ; equate in the image range (the 4-digit addresses in this block are placeholders it replaces).
 bfsLast = $59                   ; frameCnt when the fill last ran; see bfsExp
-mulWY   = $5a                   ; mulW saves Y here
+mulWY   = $5a                   ; Y, kept round stCell's rowMulT read (it promises its callers X and Y)
 ${CULLCNT ? `culTot  = $70d0                 ; CULLCNT: entities orbOne looked at, 16-bit, free-running
 dbgRun  = $70a4                 ; CULLCNT: per entity, the run that let it show through
 dbgCol  = $70ac
@@ -11905,8 +11906,8 @@ sHyCp:  lda sHyC-1,x            ;   ${HYSN}, ~165 cycles a frame for the usual 0
         dex
         bne sHyCp
 sHyCd:  stx sHyN                ; X = 0 both ways here` : ''}
-${PROFILE && !PROFILE1 ? '        jsr pfT1              ; per-frame table clears\n' : ''}        lda py+1                ; the DDA's starting cell, once for the whole frame
-${MULW}
+${PROFILE && !PROFILE1 ? '        jsr pfT1              ; per-frame table clears\n' : ''}        ldx py+1                ; the DDA's starting cell, once for the whole frame
+        lda rowMulT,x           ; row * MAPW (rowMulT: the live level's)
         clc
         adc px+1
         sta cell0
@@ -14375,8 +14376,8 @@ mvFree: sec                     ; cx0 = (nx - r) >> 8
         ; blocking it froze you in place. The exemption is the CURRENT BOX, not your centre cell: the
         ; box reaches COLL_R past the centre, and a centre-only rule stuck you again on the cell edge.
         ; Once you are fully off it, it blocks as usual. Walls never get the exemption.
-        lda cy0
-${MULW}
+        ldx cy0
+        lda rowMulT,x           ; row * MAPW (rowMulT: the live level's)
         sta tmp
 ${ADDX('cx0')}
         tax
@@ -14390,7 +14391,7 @@ ${ADDX('cx0')}
         bcs ${DIE ? "mvEnt" : "mvBlk"}
 mvOw0:
         lda tmp                 ; the row offset again -- ADDX, not ora: this reuses a stored
-${ADDX('cx1')}                  ;   y*MAPW so there is no MULW in front of it to spot
+${ADDX('cx1')}                  ;   y*MAPW so there is no rowMulT read in front of it to spot
         tax
         lda blkT,x
         beq mvOw1
@@ -14401,8 +14402,8 @@ ${ADDX('cx1')}                  ;   y*MAPW so there is no MULW in front of it to
         jsr mvMine
         bcs ${DIE ? "mvEnt" : "mvBlk"}
 mvOw1:
-        lda cy1
-${MULW}
+        ldx cy1
+        lda rowMulT,x           ; row * MAPW (rowMulT: the live level's)
         sta tmp
 ${ADDX('cx0')}
         tax
@@ -14416,7 +14417,7 @@ ${ADDX('cx0')}
         bcs ${DIE ? "mvEnt" : "mvBlk"}
 mvOw2:
         lda tmp                 ; the row offset again -- ADDX, not ora: this reuses a stored
-${ADDX('cx1')}                  ;   y*MAPW so there is no MULW in front of it to spot
+${ADDX('cx1')}                  ;   y*MAPW so there is no rowMulT read in front of it to spot
         tax
         lda blkT,x
         beq mvOw3
@@ -16164,8 +16165,8 @@ ${HAS_SILVER || HAS_CLOSE ? `        pla
         jsr lxSock              ; the door is falling: level 9 closes the wall behind and changes
                                 ;   the cast (stGo); a closer level shuts its closer (clGo)
 ` : ''}` : ''}omNoIco:
-        lda py+1                ; which cell is the player standing in?
-${MULW}
+        ldx py+1                ; which cell is the player standing in?
+        lda rowMulT,x           ; row * MAPW (rowMulT: the live level's)
         clc
         adc px+1
         tax
@@ -17409,8 +17410,8 @@ bhI1:   ${process.env.L10OPEN ? 'jmp bhChk               ; L10OPEN (a test): its
 ; bhChk (from brGo, after a wall goes): its cell and the three west and north of it. ONE open and it
 ; is drawn -- the cells still standing hide what they cover (the user, 2026-11-11: "I do want the
 ; partial hole to be visible when one or more blocks is destroyed"); ALL FOUR and it can be fallen through.
-bhChk:  lda bhCY                ; the corner's own cell (its SE), not the entity's: bhStep moves that
-${MULW}
+bhChk:  ldy bhCY                ; the corner's own cell (its SE), not the entity's: bhStep moves that
+        lda rowMulT,y           ; row * MAPW (rowMulT: the live level's)
 ${ADDX('bhCX')}
         tay
         ldx #$00                ; the blocks GONE (mapT not 0: open)
@@ -17748,7 +17749,8 @@ baTgt:  stx amDir
         clc
         adc orbYCT,y
         sta amY
-${MULW}
+        tay                     ; the row (rowMulT: row * MAPW, the live level's)
+        lda rowMulT,y
 ${ADDX('amX')}
         tay
         rts
@@ -17832,8 +17834,8 @@ bsAb:   sta bsHX,y
 bsAbR:  sta bsHX,y
         rts
 ; bsOpen: is entity X's cell open? C set if so; C clear on a wall. Keeps X.
-bsOpen: lda orbYCT,x
-${MULW}
+bsOpen: ldy orbYCT,x
+        lda rowMulT,y           ; row * MAPW (rowMulT: the live level's)
         sta bsC
         lda orbXCT,x
         clc
@@ -20264,7 +20266,7 @@ tkNext: ldx odD
 ; on the tie the line grazes the corner and either open side will do. ux is px's fraction (toward
 ; -x) or its complement (toward +x, off by 1/256 -- the same on both axes, so it cancels). blkT, so
 ; anything standing in the corner cell blocks the view too, as it blocked the old squeeze test.
-; Keeps X (takePick holds the entity index across it); mulW keeps Y.
+; Keeps X (takePick holds the entity index across it).
 seeDiag:
         lda oix
         beq sdOk                ; orthogonal: nothing between you
@@ -20296,8 +20298,8 @@ sdTie:  jsr sdXc
         beq sdOk
 sdNo:   sec
         rts
-sdXc:   lda py+1                ; (x + dx, y): Z set when open
-        jsr mulW
+sdXc:   ldy py+1                ; (x + dx, y): Z set when open
+        lda rowMulT,y           ; row * MAPW (rowMulT: the live level's)
         clc
         adc px+1
         clc
@@ -20308,7 +20310,8 @@ sdXc:   lda py+1                ; (x + dx, y): Z set when open
 sdYc:   lda py+1                ; (x, y + dy)
         clc
         adc oiy
-        jsr mulW
+        tay                     ; the row (rowMulT: row * MAPW, the live level's)
+        lda rowMulT,y
         clc
         adc px+1
         tay
@@ -20419,8 +20422,8 @@ oiEnt:  lda orbX0T,x            ; then each entity, back at its build-time cell
         bne oiNext              ;   world -- both carried AND blocking its old cell
         sta angAccT,x
 ${ANGSLIDE ? '        sta angSlDT,x           ; and no lunge in progress: a restart lands nothing\n' : ''}        sta orbSeenT,x
-        lda orbY0T,x
-${MULW}
+        ldy orbY0T,x
+        lda rowMulT,y           ; row * MAPW (rowMulT: the live level's)
 ${ADDX('orbX0T,x')}
         tay
 ${HAS_SILVER ? `        cpx svNT                ; a SENTRY is not in blkT: touching one is a HIT, not a wall,
@@ -20774,8 +20777,8 @@ anGo:   inc blkVer              ; the obstacle map changed: the fill has to be r
 ${ANG_REACT ? `        lda #$00                ; ANGREACT: a step taken -- the next one may be re-phased again
         sta angRxT,x
 ` : ''}
-        lda orbYCT,x            ; the cell it is leaving opens
-${MULW}
+        ldy orbYCT,x            ; the cell it is leaving opens
+        lda rowMulT,y           ; row * MAPW (rowMulT: the live level's)
 ${ADDX('orbXCT,x')}
         tay
         lda #$00
@@ -20826,8 +20829,8 @@ ${HAS_IDOL ? `        lda idolHd
         sta markSaw             ; 0, "not seen yet": dieChk, later this same frame, sees whether
                                 ;   you were LOOKING at it (dcTurn) and starts the half second
         sta mvBmp               ; no bump into it yet (mvFree, the move test)
-        lda orbYCT,x            ; its cell, for mvFree to recognise
-${MULW}
+        ldy orbYCT,x            ; its cell, for mvFree to recognise
+        lda rowMulT,y           ; row * MAPW (rowMulT: the live level's)
 ${ADDX('orbXCT,x')}
         sta markC
         inx
@@ -20910,8 +20913,8 @@ anTry:  ldx amIdx
         lda amY
         cmp py+1
         beq anNo
-anT1:   lda amY
-${MULW}
+anT1:   ldy amY
+        lda rowMulT,y           ; row * MAPW (rowMulT: the live level's)
 ${ADDX('amX')}
         sta amCell
         ; ---- the leash: a SPARSE (entity slot, cell) list, $ff-terminated ----
@@ -21113,9 +21116,9 @@ slLand: lda angSlDT,x
         jsr slFwd               ; a lunge that never reached halfway (one long frame): finish it
 slL2:   lda orbXCT,x
         sta amX
-        lda orbYCT,x
-        sta amY
-${MULW}
+        ldy orbYCT,x
+        sty amY
+        lda rowMulT,y           ; row * MAPW (rowMulT: the live level's)
 ${ADDX('amX')}
         sta amCell
         ldx amIdx
@@ -21822,8 +21825,10 @@ stOn:   lda #$00
         sta blkT,y
         rts
 ; stCell: A = entity X's cell. Keeps X and Y.
-stCell: lda orbYCT,x
-${MULW}
+stCell: sty mulWY               ; Y kept, as this routine promises its callers
+        ldy orbYCT,x
+        lda rowMulT,y           ; row * MAPW (rowMulT: the live level's)
+        ldy mulWY
 ${ADDX('orbXCT,x')}
         rts
 stS:    !byte 0                 ; the stage stGo is starting
@@ -22364,8 +22369,8 @@ orbUse: lda carry
 okTake: inc blkVer              ; lifting an orb OPENS its cell -- a path may exist now
         lda #$01                ; out of the world, into the hands
         sta orbHidT,x
-        lda orbYCT,x            ; and the cell it was standing in opens
-${MULW}
+        ldy orbYCT,x            ; and the cell it was standing in opens
+        lda rowMulT,y           ; row * MAPW (rowMulT: the live level's)
 ${ADDX('orbXCT,x')}
         tay
         lda #$00
@@ -23369,16 +23374,9 @@ oabs:   lda #$00
         sta oaH
 oabsD:  rts
 ` : ''}
-; ---- mulW: A = row -> A = row * MAPW ----
+; ---- rowMulT: row * MAPW, read in line at every site that needs a cell (see cellOf) ----
 ; A power-of-two width is four asl and an ora; anything else needs a real multiply, and a table
-; of MAPH entries is both smaller and faster than shift-and-add. Y is saved because the callers
-; are spread across the cast, the collision test, the entity code and the BFS, and several hold
-; a live Y across the call.
-mulW:   sty mulWY
-        tay
-        lda rowMulT,y
-        ldy mulWY
-        rts
+; of MAPH entries is both smaller and faster than shift-and-add.
 ${LD('rowMulT', LVLT('rowMulT').join(','), ': !byte ')}   ; from the MANIFEST: the live level's stride
 
 ${process.env.PAD ? `        !fill ${+process.env.PAD}, $ea   ; PAD=<n>: n inert bytes at the end of the code block, to
@@ -23696,8 +23694,8 @@ bfsD1:  !fill 256, 255            ; A FULL PAGE: the clear loop runs until X wra
 ; and only changes when a fill completes, so paying for it per read would be silly.
 
 anPath: ldx amIdx
-        lda orbYCT,x
-${MULW}
+        ldy orbYCT,x
+        lda rowMulT,y           ; row * MAPW (rowMulT: the live level's)
 ${ADDX('orbXCT,x')}
         sta apC
         tax
@@ -23833,8 +23831,8 @@ bdYes:  sec
 ; one fill old is invisible on something that steps once every two seconds, and restarting
 ; forever would mean the map never completed at all.
 bfsTick:
-        lda py+1                ; where the player is NOW
-${MULW}
+        ldy py+1                ; where the player is NOW
+        lda rowMulT,y           ; row * MAPW (rowMulT: the live level's)
 ${ADDX('px+1')}
         sta bfsWant
 ${ANG_REACT ? '        jsr rxStamp             ; ANGREACT: the tick the player ENTERED this cell\n' : ''}        lda bfsPhase
@@ -23977,8 +23975,8 @@ bfsEnL: lda orbTallT,x
         lda orbHidT,x
         bne bfsEnN              ; not in the world
         stx bfsEnI
-        lda orbYCT,x
-${MULW}
+        ldy orbYCT,x
+        lda rowMulT,y           ; row * MAPW (rowMulT: the live level's)
 ${ADDX('orbXCT,x')}
         tax
 bfsLdE: lda bfsD1,x             ; operand PATCHED to the work map
@@ -25413,8 +25411,8 @@ clPLp:  cpx nOrbT
         lda #$00                ; standing where it lands: a glide under way would carry on from
         sta angSlDT,x           ;   the old cell
         sta angSlFT,x
-        lda orbYCT,x            ; and in blkT at the new cell (the old one becomes wall below)
-${MULW}
+        ldy orbYCT,x            ; and in blkT at the new cell (the old one becomes wall below)
+        lda rowMulT,y           ; row * MAPW (rowMulT: the live level's)
 ${ADDX('orbXCT,x')}
         tay
         lda #$02
@@ -26345,8 +26343,8 @@ ${!HAS_PED ? '' : `        lda idolOnPedT,y        ; UP ON A DRUM? then it does 
 ${!HAS_PED ? '' : `        bpl ipBlk               ; always taken: 2 and 0 are both positive
 ipOpen: lda #$00
 ipBlk:  pha                     ; the cell calculation below needs Y, which is the idol id until
-` }        lda orbYCT,x            ; the cell it stands in
-        jsr mulW
+` }        ldy orbYCT,x            ; the cell it stands in
+        lda rowMulT,y           ; row * MAPW (rowMulT: the live level's)
         clc
         adc orbXCT,x
         tay
@@ -26454,7 +26452,8 @@ dpCand: clc                     ; ---- the eight cells around the player, as a C
         lda py+1
         adc dirYT,x
         sta fcY
-        jsr mulW
+        tax                     ; the row (rowMulT: row * MAPW, the live level's)
+        lda rowMulT,x
         clc
         adc fcX
         sta fcCell
@@ -27789,8 +27788,8 @@ entGate:
         ; because orbOne reads all of them.
 ${HAS_IDOL ? `        lda #$00                ; orbProjC: no idol has been projected yet this frame
 ${[...Array(IDOL_N)].map((_, i) => `        sta pcP+${i}`).join('\n')}
-` : ''}        lda py+1                ; ZONES: the player's cell, and the zones visible from anywhere in it --
-${MULW}
+` : ''}        ldx py+1                ; ZONES: the player's cell, and the zones visible from anywhere in it --
+        lda rowMulT,x           ; row * MAPW (rowMulT: the live level's)
 ${ADDX('px+1')}
         ldx ogPcV               ; GATEFAST: the same cell as when the mask and stmpM were worked out? Then
         beq ogPcN               ;   they still hold -- the cell changes about every ten frames walking,
