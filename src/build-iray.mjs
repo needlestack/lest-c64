@@ -14605,13 +14605,13 @@ ${SEAMCNT ? `        inc ssNear\n        bne ssNearX\n        inc ssNear+1\nssNe
         ; the cast (marchCol, then) -- computing it for all 19 marched columns spent ~2850 cycles a frame
         ; to use about a third of the answer.
 ${SEAMCNT ? `        inc ssCalc\n        bne ssCalcX\n        inc ssCalc+1\nssCalcX:\n` : ''}        ldx spanL               ; now it is worth deriving u
-        jsr calcU               ; -> A = u high byte, Y = low
-        sty uaL
-        sta uaH
+        jsr ${SEAMLOG ? 'cellU               ; -> A = the cell along the wall' : 'calcU               ; -> A = u high byte, Y = low'}
+${SEAMLOG ? '' : `        sty uaL
+`}        sta uaH
         ldx spanR
-        jsr calcU
-        sty ubL
-        sta ubH
+        jsr ${SEAMLOG ? 'cellU' : 'calcU'}
+${SEAMLOG ? '' : `        sty ubL
+`}        sta ubH
         ; Walk the integer coordinates between the two ends. Direction first: the face can
         ; run either way across the screen.
         cmp uaH                 ; (A = ubH)
@@ -15203,7 +15203,53 @@ ssDn:   rts
 ; and down a hall most free cells are exactly that. Asking the weak question, nothing ever
 ; looked exhausted and the pre-test never fired.
 
-
+${SEAMLOG ? `
+; ---- cellU: the cell coordinate ALONG the wall of column X's hit cell -> A (SEAMLOG) ----
+; seamSpan only wants the whole part of u at the span's ends -- which cells they are along the wall
+; -- and idT already says which cell each ray hit: id = row * MAPW + column. Along a y-plane wall that
+; is the column, id - rowMulT[row]; along an x-plane wall it is the row, found by stepping rowMulT
+; from the player's row to id - column (a byte, so MAPW need not be a power of two). The row or
+; column the wall's cells sit in is the plane's, on the far side of it from the player: the plane
+; itself when the player is below it, else one less. (Until 2026-12-13 this was calcU: the ray's
+; angle, a qcosT read and a sideMul, ~330 cycles an end, for the 8.8 u that seamOne interpolated.)
+; Clobbers A, Y and cuP; X is kept.
+cellU:  ldy faceIdT,x
+        lda runPFT,y
+        and #$1f
+        sta cuP                 ; the plane
+        lda runPFT,y
+        and #$40
+        beq cuXp
+        ldy cuP                 ; a y-plane: the wall's row, and along is the column
+        lda py+1
+        cmp cuP
+        bcc cuYr                ; the player is above the plane: the row is the plane's
+        dey                     ;   else the one before it
+cuYr:   lda idT,x
+        sec
+        sbc rowMulT,y
+        rts
+cuXp:   lda px+1                ; an x-plane: id - the wall's column is the row's rowMulT. C, from
+        cmp cuP                 ;   comparing the player's column with the plane, makes the sbc
+        lda idT,x               ;   take one more when the column is the plane's (player before it)
+        sbc cuP                 ;   and none when it is the plane's - 1: id - column - 1 either way
+        clc
+        adc #$01
+        ldy py+1                ; the row: step from the player's to it
+        cmp rowMulT,y
+        beq cuF
+        bcc cuDn
+cuUp:   iny                     ; (bcs, not bne: it stops at the first row past, whatever happens)
+        cmp rowMulT,y
+        beq cuF
+        bcs cuUp
+        bcc cuF                 ; always
+cuDn:   dey                     ; (stops at row 0 at the latest: rowMulT[0] = 0)
+        cmp rowMulT,y
+        bcc cuDn
+cuF:    tya
+        rts
+` : `
 ; u for one marched column (X): where along the wall the ray landed, 8.8 cells -> A = high byte,
 ; Y = low (2026-12-12: it went through uwL/uwH, and its one caller copied them across).
 ; A y-face is a wall of constant y, so the coordinate that varies along it is x, and vice
@@ -15274,7 +15320,7 @@ cuNeg:  sec
         lda px+1,x
         sbc s2
         rts
-
+`}
 
 ` : ''}${HZ_ANY ? `
 ;@@LX-BEGIN haz
