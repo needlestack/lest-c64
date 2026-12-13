@@ -14965,9 +14965,8 @@ s2Bg:   and #$03                ; on the screen: w within 94 quarter-units of th
         bcc s2Of
         cpy #${128 + S2Q + 1}
         bcs s2Of
-        lda qToColT,y           ; the target is the column itself: FH = it - 1 (C is clear, so the
-        sbc #$00                ;   sbc takes the 1), and ssHyR rounds that back up
-        sta ssFH
+        lda qToColT,y           ; the target is the column itself (ssFH is it under SEAMLOG; seamOne's
+        sta ssFH                ;   is the column below a fraction, plo)
         jmp s2Dn
 s2Ge:   ldx s2BRH               ; |L| >= D: 90 degrees - t(lambda) -- so the base a quarter turn
         lda s2S                 ;   round, the way A would have gone, and t the other way
@@ -15107,15 +15106,16 @@ ssOff:  tax                     ; offset = (t * width) >> 8
         beq ssHyR               ; first frame, or nothing placed last frame
         dex
 ssHyL:  lda sHyP,x
-        sec
+${SEAMLOG ? `        clc                     ; SEAMLOG: FH is the column c itself, so the band (c-1, c+1) of the
+        sbc ssFH                ;   interpolation's FH + plo is "c - 1 or c": sHyP - c - 1 is $fe or $ff
+        cmp #$fe
+        bcs ssHyH` : `        sec
         sbc ssFH
         cmp #$02
-        bcc ssHyH
+        bcc ssHyH`}
         dex
         bpl ssHyL
-ssHyR:  ${SEAMLOG ? `sec                     ; nothing to hold: SEAMLOG's target is FH + 1 itself
-        lda ssFH
-        adc #$00` : `lda plo                 ; nothing to hold: round to nearest, as it always did
+ssHyR:  ${SEAMLOG ? `lda ssFH                ; nothing to hold: SEAMLOG's target is the column` : `lda plo                 ; nothing to hold: round to nearest, as it always did
         cmp #$80
         lda ssFH
         adc #$00`}
@@ -15185,38 +15185,58 @@ ${SEAMCUT ? `        ; ---- too short a wall here to carry a line? ----
         sbc #$01
         bcs ssD0
         lda #$00                ; clamped at cell 0; over-reaching right is harmless, the
-ssD0:   sta ssScan              ;   distance test throws it out
-        lda #$03
-        sta ssCnt3
-ssDl:   ldy ssScan
-        cpy #${hx(NCELL)}
-        bcs ssDk                ; past the last cell
-        lda seamT,y
-        cmp #${hx(SOLID)}
-        beq ssDk                ; nothing claimed here
+ssD0:   tay                     ;   distance test throws it out. Y: the first of the three cells
+        ; A line in cell y + j sits at column 4(y+j) + (seamT - SEAM0), within three of ours (c)
+        ; exactly when that less c, + 3, is 0..6 -- mod 256, as the subtract-and-negate this was
+        ; (until 2026-12-13, a loop: ~65 cycles a cell) counted it. That is seamT - (K - 4j), with
+        ; K = c - 4y + SEAM0 - 3: worked out once, the three offsets in ssTmp/ssScan/ssCnt3.
+        asl
+        asl
+        eor #$ff
         sec
-        sbc #${hx(SEAM0)}
-        sta ssTmp
-        tya
-        asl
-        asl
+        adc ssCol               ; c - 4y
         clc
-        adc ssTmp               ; the column that line sits on
+        adc #${hx((SEAM0 - 3) & 255)}
+        sta ssTmp
         sec
-        sbc ssCol
-        bcs ssDp
-        eor #$ff                ; |theirs - ours|
-        adc #$01
-ssDp:   cmp #$04
-${SEAMCNT ? `        bcs ssDk
-        inc ssTaken
+        sbc #$04
+        sta ssScan
+        sec
+        sbc #$04
+        sta ssCnt3
+        lda seamT+0,y
+        cmp #${hx(SOLID)}
+        beq ssD0k               ; nothing claimed here
+        sec
+        sbc ssTmp
+        cmp #$07
+${SEAMCNT ? `        bcc ssTk` : '        bcc ssOne               ; within three columns of a line already drawn'}
+ssD0k:
+        lda seamT+1,y
+        cmp #${hx(SOLID)}
+        beq ssD1k               ; nothing claimed here
+        sec
+        sbc ssScan
+        cmp #$07
+${SEAMCNT ? `        bcc ssTk` : '        bcc ssOne               ; within three columns of a line already drawn'}
+ssD1k:
+        cpy #${hx(NCELL - 2)}
+        bcs ssD2k               ; the third cell is past the last
+        lda seamT+2,y
+        cmp #${hx(SOLID)}
+        beq ssD2k               ; nothing claimed here
+        sec
+        sbc ssCnt3
+        cmp #$07
+${SEAMCNT ? `        bcc ssTk` : '        bcc ssOne               ; within three columns of a line already drawn'}
+ssD2k:
+${SEAMCNT ? `        jmp ssDx
+ssTk:   inc ssTaken
         bne ssOne
         inc ssTaken+1
-        jmp ssOne` : '        bcc ssOne               ; within three columns of a line already drawn'}
-ssDk:   inc ssScan
-        dec ssCnt3
-        bne ssDl
-        ldx ssCell
+        jmp ssOne
+ssDx:
+` : ''}        ldx ssCell
         lda ssCol
         and #$03
         ora #${hx(SEAM0)}
