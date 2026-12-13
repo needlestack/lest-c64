@@ -3961,6 +3961,78 @@ const SEAMFAR = +(process.env.SEAMFAR ?? SEAMCUT);
 // char cells nearly always has one free. The 63% of boundaries that get discarded collide
 // INDIVIDUALLY, mostly with corner seams, so there is no whole-span answer.)
 const SEAMS = process.env.SEAMS !== '0';
+// ---- SEAMLOG: a panel line's column by projecting its boundary through a log table (2026-12-13) ----
+// The boundary is a point on the wall's plane, L cells along it from the player and D cells out to it,
+// so its bearing off the plane's normal is atan(L/D); qToColT (the pivot's) turns a bearing into a
+// column. The division is a log difference and the atan a one-page table on it:
+//   lambda = log|L| - log D            (S steps an octave, from an M-bit mantissa)
+//   t      = s2At[|lambda|]            whole quarter-units; one octave past the page is half as much,
+//                                      since atan r = r for small r, so the page is stepped back and t halved
+//   A      = t below 45 degrees (|L| < D), 256 - t above
+//   column = qToColT[the normal's bearing -/+ A, less the view]
+// against seamOne's interpolation of u between the span's ends -- the 8-bit squeeze of a and b, two
+// mul8s, the normalising loop, a reciprocal and a sideMul a boundary -- whose squeeze lost the small
+// end's precision on long receding walls (up to 7 columns off near the near end). Modelled offline
+// (scratchpad seammodel, 2026-12-13), mean / worst error in columns, spin and walk:
+//   seamOne:          0.44 / 7.6, 0.35 / 4.3     a line stepping against its true motion 4.0 in 1000 walking frames
+//   S=64, M=7 (this): 0.35 / 1.4, 0.36 / 1.6     3.9
+//   S=48, M=7:        0.32 / 1.3, 0.35 / 1.7     2.4
+//   S=64, M=8:        0.35 / 1.4, 0.35 / 1.6     3.0
+// All under seamOne's 4.0, so the choice is cycles against bytes (one a frame is worth about one byte):
+// measured on the eight fixed workloads, S=64/M=7 is 6 cycles a frame slower than S=48/M=7 and 40 bytes
+// smaller -- no exponent table, and its log is a shift -- and S=64/M=8 is 64 bytes of mantissa larger.
+// SEAMLOG=0 builds seamOne's interpolation; SEAMLOGS=48 the S=48 tables, SEAMLOGM=8 an 8-bit mantissa.
+const SEAMLOG = SEAMS && process.env.SEAMLOG !== '0';
+const S2S = +(process.env.SEAMLOGS ?? 64), S2M = +(process.env.SEAMLOGM ?? 7), S2Q = 94;   // S, mantissa bits, half-FOV in quarter-units
+if (SEAMLOG && (![48, 64].includes(S2S) || ![7, 8].includes(S2M))) throw new Error('SEAMLOGS is 48 or 64, SEAMLOGM 7 or 8');
+// At S = 64 the exponent's share x * 64 is a shift: s2LgM holds the mantissa's log * 4 (< 256), and
+// (x : that) shifted right twice is x * 64 + the log. At 48 it is a table, s2EL/s2EH.
+const S2SH = S2S === 64;
+// the mantissa's log: 2^(M-1) entries, each the centre of its bucket of 8-bit mantissas
+const s2LgM = [...Array(1 << (S2M - 1))].map((_, j) => { const w = 1 << (8 - S2M), m = 128 + j * w + (w - 1) / 2;
+  return Math.min(S2S - 1, Math.round(S2S * Math.log2(m / 128))); });
+const s2E = [...Array(16)].map((_, x) => x * S2S);              // the exponent's share: x = 8 + E
+const s2At = [...Array(256)].map((_, i) => Math.round(Math.atan(2 ** (-i / S2S)) / (2 * Math.PI) * 1024));
+// log of the 16-bit value hi:lo (non-zero) -> outL/outH: x = 8 + E counts the normalising shifts and
+// the mantissa's top bits index s2LgM. Only differences of these logs are used, so the 7 in
+// log2(v) = 7 + E + log2(mant / 128) is never added. Clobbers A, X, Y and lo.
+// s2LogA is the core: the high byte comes in A (flags not set from it), the log's low byte goes out in
+// A, its high byte to outH, and a zero value -- hi:lo = 0 -- branches to z.
+const s2LogA = (p, lo, outH, z) => `        ldx #$08
+        cmp #$00
+        beq ${p}Lo
+${p}Hr: inx                     ; shift right until the high byte is empty
+        lsr
+        ror ${lo}
+        cmp #$00
+        bne ${p}Hr
+        lda ${lo}               ; the mantissa, bit 7 set
+        jmp ${p}Ex
+${p}Lo: lda ${lo}
+${z ? `        beq ${z}
+` : ''}        bmi ${p}Ex
+${p}Ll: dex                     ; shift left until bit 7 is set
+        asl
+        bpl ${p}Ll
+${p}Ex:${S2M === 7 ? `  lsr                     ; its top 7 bits
+       ` : ''} tay
+${S2SH ? `        txa                     ; x * 64 + the mantissa's log = (x : its log * 4) >> 2: x's
+        lsr                     ;   bit 0 into C, x >> 1 parked...
+        sta ${outH}
+        lda s2LgM-${1 << (S2M - 1)},y
+        ror                     ;   ...C to the top of the log...
+        lsr ${outH}             ;   ...and x's bit 1 under it: x >> 2 left in the high byte
+        ror` : `        lda s2LgM-${1 << (S2M - 1)},y
+        clc
+        adc s2EL,x
+        pha
+        lda s2EH,x
+        adc #$00
+        sta ${outH}
+        pla`}`;
+const s2Log = (p, lo, hi, outL, outH) => `        lda ${hi}
+${s2LogA(p, lo, outH)}
+        sta ${outL}`;
 // IS_TAIL: subFlush is interpSpan's one caller, and seamSpan always comes next -- so subFlush jumps
 // to interpSpan and interpSpan's exits (isRt, isDx, isDn) jump on to seamSpan: 6 cycles a face
 // where jsr / rts / jmp were 15. Not with PROFSUB, which ticks between the two.
@@ -14691,7 +14763,98 @@ ssPwSDn:
         ; end rays land in, so the outer edges of the wall are never crossed between them. The
         ; corner at the end of a receding wall is marked by subFace instead, which is where it
         ; gets suppressed.
-ssLp:${SEAMPW ? (SEAMCNT ? `   inc ssPwN
+${SEAMLOG ? `        ; ---- SEAMLOG: this span's wall plane, once (see SEAMLOG) ----
+        ; s2PL/H = the player's coordinate ALONG the wall, |D| his distance OUT to its plane and s2LD
+        ; its log, s2BR the plane normal's bearing less the view's (quarter-units), and s2Sg the sign
+        ; that A (the bearing off the normal) takes for a boundary at positive L.
+        ldx spanL
+        ldy faceIdT,x
+        lda runPFT,y
+        tay                     ; Y = runPFT: bit 6 the axis (set: a y-plane), bits 0-4 the plane
+        and #$40
+        bne s2Yp
+        lda py                  ; an x-plane: along is y, out is x
+        sta s2PL
+        lda py+1
+        sta s2PH
+        lda #$00
+        sec
+        sbc px
+        sta sbL
+        tya
+        and #$1f
+        sbc px+1
+        sta sbH                 ; D = plane - px: + east of the player
+        bmi s2Xw
+        lda #$00                ; east: the normal is bearing 0, and A adds
+        ldx #$00
+        beq s2Cm                ; always
+s2Xw:   lda #$02                ; west: 512, and A subtracts
+        ldx #$80
+        bne s2Ng                ; always
+s2Yp:   lda px                  ; a y-plane: along is x, out is y
+        sta s2PL
+        lda px+1
+        sta s2PH
+        lda #$00
+        sec
+        sbc py
+        sta sbL
+        tya
+        and #$1f
+        sbc py+1
+        sta sbH                 ; D = plane - py: + south of the player
+        bmi s2Yn
+        lda #$01                ; south: 256, and A subtracts
+        ldx #$80
+        bne s2Cm                ; always
+s2Yn:   lda #$03                ; north: 768, and A adds
+        ldx #$00
+s2Ng:   pha                     ; |D|
+        lda #$00
+        sec
+        sbc sbL
+        sta sbL
+        lda #$00
+        sbc sbH
+        sta sbH
+        pla
+s2Cm:   sta s2BRH               ; the normal's bearing, high byte (its low byte is 0)
+        stx s2Sg
+        lda sbL
+        ora sbH
+        bne s2Dz
+        jmp ssDn                ; ON the plane: the face is edge-on, and no line can be placed
+s2Dz:
+${s2Log('s2D', 'sbL', 'sbH', 's2LDL', 's2LDH')}
+        lda #$80                ; s2BR = that bearing less the view's (paq), plus 128: qToColT's
+        sec                     ;   index for the bearing is that +128, so the solve need not add it
+        sbc paqL
+        sta s2BRL
+        lda s2BRH
+        sbc paqH
+        sta s2BRH
+        tax                     ; s2BHp/m: the base a quarter turn either way, for |L| >= D
+        inx
+        stx s2BHp
+        dex
+        dex
+        stx s2BHm
+        lda s2Sg                ; s2SgN: the sign A takes at negative L
+        eor #$80
+        sta s2SgN
+        lda #$00                ; L = k - along: k is whole, so its low byte is the span's, s2Lo =
+        sec                     ;   -along's; its high byte k less s2PHb (along's high, + 1 when
+        sbc s2PL                ;   that borrows); and |L| at negative L is ~(k - s2PHb) + s2Nc
+        sta s2Lo                ;   (1 when along's low byte is 0) : along's own low byte
+        lda #$00
+        rol
+        sta s2Nc
+        eor #$01
+        clc
+        adc s2PH
+        sta s2PHb
+` : ''}ssLp:${SEAMPW ? (SEAMCNT ? `   inc ssPwN
         bne ssPwNX
         inc ssPwN+1
 ssPwNX: jsr ssPw
@@ -14709,7 +14872,102 @@ ssPwCk:` : `   lda ssK                 ; a panel at ssK wide enough to place a l
 ssPwOk:
 `) : `   `}
 ${SEAMCNT ? '        inc ssNCnt\n        bne ssNCX\n        inc ssNCnt+1\nssNCX:\n' : ''}seamOne:
-        lda #$00                ; k as 8.8
+${SEAMLOG ? `        ; ---- SEAMLOG: the boundary's bearing, then its column (see SEAMLOG) ----
+        lda ssK                 ; L = k - along: the high byte here, the low byte the span's (s2Lo)
+        sec
+        sbc s2PHb
+        ldx s2Lo
+        ldy s2Sg
+        bcs s2Lp                ; L >= 0
+        eor #$ff                ; |L|: the high byte complemented, +1 when the low byte is 0 ...
+        clc
+        adc s2Nc
+        ldx s2PL                ;   ... and the low byte negated: along's own
+        ldy s2SgN
+s2Lp:   sty s2S                 ; bit 7: take t from the base, else add it
+        stx sbL
+${s2LogA('s2L', 'sbL', 'saH', 's2Z')}
+        sec                     ; lambda = log|L| - log D (the log's low byte is in A)
+        sbc s2LDL
+        sta saL
+        lda saH
+        sbc s2LDH
+        bpl s2Ge
+        sta saH                 ; |L| < D: t(-lambda), on the normal's bearing
+        lda #$00
+        sec
+        sbc saL
+        sta saL
+        lda #$00
+        sbc saH
+        ldx s2BRH
+        jmp s2Ix
+s2Ge:   ldy s2S                 ; |L| >= D: 90 degrees - t(lambda) -- so the base a quarter turn
+        bmi s2Gm                ;   round, the way A would have gone, and t the other way
+        ldx s2BHp
+        ldy #$80
+        bne s2Gs                ; always
+s2Gm:   ldx s2BHm
+        ldy #$00
+s2Gs:   sty s2S
+s2Ix:   stx sbH                 ; the base's high byte (its low byte, s2BRL, the same either way)
+        ldy #$00                ; Y: how many times t is halved
+        sta saH
+        cmp #$00
+        beq s2Tb                ; |lambda| < 256: on the page
+s2Hv:   iny                     ; an octave nearer the page, and t halves (atan r = r, this far out)
+        cpy #$08
+        bcs s2T0                ; 8 octaves on: t under a quarter-unit, 0
+        sec
+        lda saL
+        sbc #${S2S}
+        sta saL
+        lda saH
+        sbc #$00
+        sta saH
+        bne s2Hv
+s2Tb:   ldx saL
+        lda s2At,x
+        cpy #$00
+        beq s2Td
+s2Sh:   lsr
+        dey
+        bne s2Sh
+        beq s2Td                ; always
+s2Z:    ldx s2BRH               ; L = 0: straight out along the normal, t = 0
+        stx sbH
+s2T0:   lda #$00
+s2Td:   bit s2S                 ; w = the base +/- t: qToColT's index (the base carries its +128)
+        bmi s2Sb
+        clc
+        adc s2BRL
+        tax
+        lda sbH
+        adc #$00
+        jmp s2Bg
+s2Sb:   sta saL
+        sec
+        lda s2BRL
+        sbc saL
+        tax
+        lda sbH
+        sbc #$00
+s2Bg:   and #$03                ; on the screen: w within 94 quarter-units of the view's 128
+        bne s2Of
+        cpx #${128 - S2Q}
+        bcc s2Of
+        cpx #${128 + S2Q + 1}
+        bcs s2Of
+        lda #$80                ; the target is the column itself: FH = it - 1, plo half a column
+        sta plo
+        lda qToColT,x
+        sec
+        sbc #$01
+        sta ssFH
+        jmp s2Dn
+s2Of:   jmp ssOne               ; off the screen: no line
+s2Dn:
+` : `        lda #$00                ; k as 8.8
         sta skL
         lda ssK
         sta skH
@@ -14801,7 +15059,7 @@ ssOff:  tax                     ; offset = (t * width) >> 8
         adc spanL               ;   what the band has to be measured against -- rounding is the
                                 ;   step it exists to override, so it cannot come first.
         sta ssFH
-        ; ---- hold last frame's line while the solve stays within one column of it ----
+`}        ; ---- hold last frame's line while the solve stays within one column of it ----
         ; The target is FH + plo/256, so a previous line at c is inside the open band (FH-1, FH+1)
         ; exactly when c - FH is 0 or 1: at c = FH the gap is plo/256 < 1, at c = FH+1 it is
         ; 1 - plo/256 < 1, and at c = FH-1 it is 1 + plo/256, which is not. So the whole test is
@@ -24012,7 +24270,26 @@ bfsSdN: inx
 
 ${[...Array(HGROUPS)].map((_, g) => `        * = ${hx16(HTABLE + g * 256)}
 hTabG${g}: ${chunk(hTab.slice(g * 256, g * 256 + HROWS), 32).trim()}
-`).join('')}        * = ${hx16(ORB_VART)}
+`).join('')}
+${SEAMLOG ? `s2At:   ${chunk(s2At, 32).trim()}
+s2LgM:  ${chunk(S2SH ? s2LgM.map(v => 4 * v) : s2LgM, 32).trim()}
+${S2SH ? '' : `s2EL:   !byte ${s2E.map(v => v & 255).join(',')}
+s2EH:   !byte ${s2E.map(v => v >> 8).join(',')}
+`}s2PL:   !byte 0                 ; SEAMLOG's per-span state (see the setup in front of ssLp)
+s2PH:   !byte 0
+s2LDL:  !byte 0
+s2LDH:  !byte 0
+s2BRL:  !byte 0
+s2BRH:  !byte 0
+s2Sg:   !byte 0
+s2S:    !byte 0
+s2SgN:  !byte 0
+s2BHp:  !byte 0
+s2BHm:  !byte 0
+s2Lo:   !byte 0
+s2PHb:  !byte 0
+s2Nc:   !byte 0
+` : ''}        * = ${hx16(ORB_VART)}
 orbVarT: !byte ${orbVarT.slice(0, VAR_CLAMP + 1).join(',')}
         ; ---- the angel's distance maps, its pathing code, and its queue ----
         ; NOT at $4900 or $6200: those are the fall's screen snapshots, which are runtime-only
@@ -29766,6 +30043,8 @@ const ALIGNED_T = {
     // Since 2026-10-16 each GROUP is its own table (hTabG0..15, HROWS bytes each) and each must
     // start on a page; they no longer need to be contiguous, since hPgT names each one.
     ...Object.fromEntries([...Array(HGROUPS)].map((_, g) => [`hTabG${g}`, 256])),
+    // (SEAMLOG's tables are not listed: everything here starts a page, and a crossing costs a lookup one
+    // cycle -- the page starts cost the arena a kilobyte, measured.)
     // ---- THE ANGEL'S TWO DISTANCE MAPS MUST SHARE A LOW BYTE ----
     // bfsFin promotes the finished fill by swapping the patched HIGH BYTES of the operands and
     // nothing else ("live <-> work, by swapping the patched high bytes"). That is only an address
