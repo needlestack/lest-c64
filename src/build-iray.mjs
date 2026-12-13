@@ -5273,7 +5273,7 @@ const ORBSRCR = LADDER.map(r => r.rt ?? -1), ORBSRCRU = LADDER.map(r => r.rtu ??
 NORBBM = IDOLBM0;               // what still ships AT SPRBASE; the idol is counted separately
 // ---- THE TAIL OF THE ORB LADDER MOVES UNDER THE I/O HOLE, to buy back low RAM ----
 // Krill's resident has to live at $0400-$062c (it refuses to assemble above $d000), and that is
-// exactly where stackLT/stackRT/sideT/idT sit. Something has to give, and a sprite bitmap is the
+// exactly where stackLT/stackRT/sideT/idT sat (sideT is gone since 2026-12-12). Something has to give, and a sprite bitmap is the
 // right thing to move: it is data only the VIC reads, so it is the one kind of thing that does
 // not care about being under the hole, where the CPU cannot reach it. The renderer's scratch
 // then takes the CPU-addressable slots it vacates. Nothing gets slower -- see the scratch
@@ -5290,15 +5290,15 @@ NORBBM = IDOLBM0;               // what still ships AT SPRBASE; the idol is coun
 // low RAM, the orb ladder keeps its tail, and the twelve sprite slots the move cost come
 // back -- which is what makes a chain with both the hub's pedestals and the idol fit at all.
 // ORBHI_N=12 still builds, and is the fallback if the runtime resident ever outgrows $6e00.
-const ORBHI_N = +(process.env.ORBHI_N ?? 0);   // 768 bytes = stackLT + stackRT + sideT + idT
+const ORBHI_N = +(process.env.ORBHI_N ?? 0);   // 768 bytes: stackLT + stackRT + idT, and the page sideT had
 if (ORBHI_N !== 0 && ORBHI_N !== 12) throw new Error(
   `ORBHI_N=${ORBHI_N}: it is 12 (the scratch moves to bank 3) or 0 (it stays in low RAM). ` +
   `Anything between would leave part of $0400-$062c under Krill's resident.`);
 // Where the four moved tables live. Page-aligned either way, and in the same relative layout --
 // including stackRT's half-page offset -- so nothing about the addressing changes with them.
 const SCRATCH_AT = ORBHI_N
-  ? { sideT: 0xee00, idT: 0xef00, stackLT: 0xf000, stackRT: 0xf080 }
-  : { sideT: 0x0500, idT: 0x0600, ...({ stackLT: 0x0400, stackRT: 0x0480 }) };
+  ? { idT: 0xef00, stackLT: 0xf000, stackRT: 0xf080 }
+  : { idT: 0x0600, ...({ stackLT: 0x0400, stackRT: 0x0480 }) };
 const ORBLO_N = NORBBM - ORBHI_N;               // what is left at SPRBASE
 // ORBHI -- where the tail actually lands -- is down beside IDOLBASE, which it follows and which
 // is not known until the hole ladder has been built. So is orbPtrT, which needs it.
@@ -5841,9 +5841,9 @@ Object.assign(RUNTIME_BUFS, {
   svSlT: 8, svLSlT: 8, ...(HAS_SILVER ? { angSlFT: NORB } : {}),   // the sentries' per-slot state: SV_MAX each
   cwA: 40, cwB: 40, cbA: 40, cbB: 40, cstepT: 40, seamT: 40,
   // The renderer's per-column scratch. These were the tool's own blind spot: 1,024 bytes counted
-  // as five, which flattered a packing report by four pages. sideT/idT/colH are 160 entries on a
+  // as five, which flattered a packing report by four pages. idT/colH are 160 entries on a
   // page each; the two stacks are half-pages.
-  sideT: 256, idT: 256, colH: COLH_N, stackLT: 128, stackRT: 128,   // colH: 160 columns, wherever it lives
+  idT: 256, colH: COLH_N, stackLT: 128, stackRT: 128,   // colH: 160 columns, wherever it lives
   // ---- formerly only in SIZES_T, a second size map that RUNTIME_BUFS shadowed ----
   // SIZES_T listed these PLUS stale copies of entries above (faceIdT/remLoT 256 against NLOG,
   // remHiT 256 against 176), and spread RUNTIME_BUFS over them -- twice -- so the copies were dead
@@ -8727,7 +8727,7 @@ console.error(`  hole bitmaps: ${HOLE.BM.length} exit-hole + ${SOCK.BM.length} s
   const blocks = [['orb ladder', SPRBASE, ORBLO_N * 64],
                   // The tail of the ladder, and what took its place. The scratch is in here
                   // because it is the whole point of the split: if a sprite block ever grows
-                  // back over $ee00-$f0ff it would land on sideT/idT/stackLT/stackRT, and the
+                  // back over $ee00-$f0ff it would land on idT/stackLT/stackRT, and the
                   // symptom would be geometry corruption rather than a wrong-looking sprite.
                   ['orb ladder tail', ORBHI, ORBHI_N * 64],
                   ...(ORBHI_N ? [['renderer scratch', 0xee00, ORBHI_N * 64]] : []),
@@ -10878,7 +10878,6 @@ ${ORBHI_N ? 'krillRes = $0400' : '; (ORBHI_N=0: the scratch is back in low RAM a
 ; ALIGNMENT, so a column index never needs a 16-bit add, and the new ones are aligned the same
 ; way -- including stackRT's half-page offset. Same addressing modes, same cycle counts.
 ; colH stays: it has 42 of the 65 accesses between the five, and it sits above the resident.
-sideT   = ${hx16(SCRATCH_AT.sideT)}
 idT     = ${hx16(SCRATCH_AT.idT)}
 stackLT = ${hx16(SCRATCH_AT.stackLT)}
 stackRT = ${hx16(SCRATCH_AT.stackRT)}
@@ -13804,11 +13803,18 @@ plCop:  ldx plCur
         inc plR+${plo('k2L')},x
         bne plCp1
         inc plR+${plo('k2H')},x
-plCp1:  ldx spanL
-        ldy spanR
-        lda sideT,x
-        cmp sideT,y
+plCp1:  ldx spanR                ; the two ends' sides: their runs' axes (runPFT bit 6, see cwallX)
+        ldy faceIdT,x
+        lda runPFT,y
+        and #$40
+        sta plCs
+        ldx spanL
+        ldy faceIdT,x
+        lda runPFT,y
+        and #$40
+        cmp plCs
         bne plCpD
+        ldy spanR
         lda idT,y
         jsr plRow
         sta plCc
@@ -13816,9 +13822,8 @@ plCp1:  ldx spanL
         ldx spanL
         lda idT,x
         jsr plRow               ; A = col, X = row of the left end
-        ldy spanL
         pha
-        lda sideT,y
+        lda plCs                ; both ends' side, equal by the test above
         bne plCpY
         pla
         cmp plCc                ; x-face: same column
@@ -13848,6 +13853,7 @@ plRwD:  lda plCl
         rts
 plCc:   !byte 0
 plCr:   !byte 0
+plCs:   !byte 0
 plCl:   !byte 0
 
 ; CIA2 timer B:A, frozen for the read so the bytes agree, complemented so it counts UP
@@ -14653,8 +14659,10 @@ cuAN:   clc
         lda paqH
         adc #$ff                ; sign-extended: -1 in the high byte
 cuAH:   sta cuQH                ; only bits 0-1 are read from here on
+        ldy faceIdT,x           ; the run: its axis is the face's side (runPFT bit 6, see cwallX)
+        lda runPFT,y
         ldy #py-px              ; side 0, a face across x: u runs along y -- |sin|, from py
-        lda sideT,x
+        and #$40
         beq cuSin
         ldy #$00                ; side 1: along x -- |cos|, from px, and
         inc cuQH                ;   |cos q| = |sin(q + a quarter turn)|, sign and all
@@ -14765,10 +14773,10 @@ hazCur: !byte $ff               ; the cell the run-table patches were applied fo
 ; them. So they are kept around the cast. (Here, where marchCol was: in its place the hot loops
 ; below keep the alignment that lets the RAM buffers fill their padding -- see the arena report.)
 wbCast: tax
-${['colH', 'idT', 'sideT', 'faceIdT', 'remLoT', 'remHiT'].slice(0, SEAMS || PIVOT ? 6 : 4).map(t => `        lda ${t},x\n        pha\n`).join('')}        jsr crCast              ; (past the frame's ray counters: these are not its rays)
+${['colH', 'idT', 'faceIdT', 'remLoT', 'remHiT'].slice(0, SEAMS || PIVOT ? 5 : 3).map(t => `        lda ${t},x\n        pha\n`).join('')}        jsr crCast              ; (past the frame's ray counters: these are not its rays)
         ldx col
         ldy colH,x              ; the height of whatever it reached
-${['colH', 'idT', 'sideT', 'faceIdT', 'remLoT', 'remHiT'].slice(0, SEAMS || PIVOT ? 6 : 4).reverse().map(t => `        pla\n        sta ${t},x\n`).join('')}        tya
+${['colH', 'idT', 'faceIdT', 'remLoT', 'remHiT'].slice(0, SEAMS || PIVOT ? 5 : 3).reverse().map(t => `        pla\n        sta ${t},x\n`).join('')}        tya
         rts
 ` : ''}isRt:   rts                     ; (interpSpan's early out lands here too: an rts in its reach)
 ; interpSpan's ascending rolled tail (fewer than four columns left), AHEAD of the routine so isA8's
@@ -14997,7 +15005,7 @@ isDn:   rts
 
 ; ================= cast one ray (16-bit DDA) =================
 ; ================= castRay: march one column, its results straight into the column's tables =================
-; colH, idT, sideT, faceIdT (and remLoT/remHiT) at col. They went to zero page (pp, cell, side, remL/
+; colH, idT, faceIdT (and remLoT/remHiT) at col. They went to zero page (pp, cell, side, remL/
 ; remH) and a wrapper, marchCol, copied them across: ~40 cycles a ray, ~700 a frame (2026-12-11).
 castRay:
 ${RAYCNT ? '        inc rayN\n' : ''}${PIVLAB ? '        inc plRay\n        bne plMc1\n        inc plRay+1\nplMc1:\n' : ''}crCast: ldx col                 ; (wsBeh enters here: its sample casts are not the frame's rays)
@@ -15211,12 +15219,13 @@ cxInc:  inx                     ; PATCHED to $e8 inx / $ca dex, once per ray
         ; into the column's tables. faceIdT = the connected-wall-run id: "same wall" means the same
         ; contiguous run, not merely the same plane, so a merge cannot span a hallway gap. Which
         ; face of the cell was hit is the step's sign: +x hits a WEST face, -x an EAST one, +y a
-        ; NORTH, -y a SOUTH. sideT is kept apart from the id (no id/side bit collision).
-        ; Both arrive by "lda mapT,x / beq", so A = 0. A run id is below NRUN (${NRUN}), so with
+        ; NORTH, -y a SOUTH. Which AXIS it was is not stored: a run lies in one plane, so it is the
+        ; run's own, bit 6 of runPFT (set: a y-face), and calcU and ssPwS read it there (2026-12-12;
+        ; a sideT store per ray, read at ~0-6 span ends a frame, was ~6 cycles a march for nothing).
+        ; A run id is below NRUN (${NRUN}), so with
         ; NRUN <= 128 the load of one always leaves N clear and bpl reaches cwF a byte shorter than jmp.
 cwallX: sty remH                ; sdxH, which the march kept in Y
         ldy col
-        sta sideT,y             ; side 0: A is still the 0 the beq came in on
         lda sdx                 ; the hit distance: the add for this step never happened
         sta remL
         lda stpX
@@ -15226,8 +15235,6 @@ cwallX: sty remH                ; sdxH, which the march kept in Y
 cwXE:   lda runET,x
         ${NRUN <= 128 ? 'bpl' : 'jmp'} cwF
 cwallY: ldy col
-        lda #$01
-        sta sideT,y
         lda sdy                 ; the hit distance (see cstepY)
         sta remL
         lda sdyH
@@ -23380,7 +23387,7 @@ ${process.env.PAD ? `        !fill ${+process.env.PAD}, $ea   ; PAD=<n>: n inert
                                 ;   branches here and nothing falls into it.
 ` : ''}${EDGCHK ? `ehgLoT: !byte $00,$40,$80,$c0,$00,$40,$80,$c0,$00,$40,$80,$c0,$00
 ehgHiT: !byte $74,$74,$74,$74,$75,$75,$75,$75,$76,$76,$76,$76,$77
-` : ''}; sideT / idT / colH are per-frame mutable arrays in scratch RAM (see their equates)
+` : ''}; idT / colH are per-frame mutable arrays in scratch RAM (see their equates)
 dataEnd:                        ; guard: must clear both screen buffers AND the charset -- see the layout check in build-iray.mjs
 
 ; The charset is NOT in the image. It is its own disk file, ICHR, loaded straight to $c000
@@ -27636,13 +27643,14 @@ ${SEAMPW ? `; ---- ssPwS: dp for this face, and the largest s*s that still leave
 ; ORB_SMALL: that block was down to 41 bytes and this is 60 of them, while the stream has room to
 ; spare. A jsr per walking span, about 65 cycles a frame.
         ; dp is the perpendicular distance from the player to the wall PLANE, and runPFT holds
-        ; that plane per run -- a run lies in one plane by construction. sideT picks the axis the
-        ; same way calcU does, so the two cannot disagree about which coordinate u is.
+        ; that plane per run -- a run lies in one plane by construction -- and its axis (bit 6),
+        ; read the same way calcU reads it, so the two cannot disagree about which coordinate u is.
         ; Once per span, and only here: 65% of spans die on the uaH/ubH test above without ever
         ; reaching the walk, and paying a multiply for those would cost more than this saves.
 ssPwS:  ldx spanL
         ldy faceIdT,x           ; the RUN id. idT holds the CELL id -- that is what seamSpan's
-        lda sideT,x             ;   first test compares -- and runPFT is indexed by run.
+        lda runPFT,y            ;   first test compares -- and runPFT is indexed by run.
+        and #$40                ; the axis: set, a y-face
         bne spwX
         lda py                  ; side 0: u runs along Y, so the plane is an X
         sta ssPUL
