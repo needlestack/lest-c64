@@ -5994,7 +5994,7 @@ Object.assign(RUNTIME_BUFS, {
   // The seam-stability and seam-edge scratch, declared so their two pages stop being written off
   // whole. Between them they are 63 bytes; they were holding down 512.
   ssPU: 1, ssPUL: 1, ssKLo: 1, ssKHi: 1,
-  shD: 2, smLo: 1, smHi: 1, ssDir: 1, sHyP: 12, sHyC: 12, sHyPN: 1, sHyN: 1,
+  shD: 2, smLo: 1, smHi: 1, sHyP: 12, sHyC: 12, sHyPN: 1, sHyN: 1,
   // The per-column and per-char-column tables. Each was reserved as a whole page for want of a
   // declared length; these are their real extents, and they are what the indexing already
   // assumes -- bndT by span index (< NBND), faceIdT/remLoT by logical column, the six caches by
@@ -11026,7 +11026,6 @@ ssKHi   = $9157                 ;   per-boundary test is two compares (see ssPwS
 shD     = $9158                 ;   dp while it is being formed, then dp in quarter cells
 smLo    = $915a                 ;   s_max scaled to 8.8 while the range is formed
 smHi    = $915b
-ssDir   = $915c                 ; which way the boundary walk steps: 0 = up, 1 = down
 ; ---- SEAMHYST: last frame's panel columns, and this frame's being collected ----
 ; Two arrays and not one: a line placed earlier in THIS frame must not become a band centre for a
 ; later one. Only panel lines go in. Corner marks are pinned to a cast column and were already
@@ -14669,8 +14668,8 @@ ${SEAMCNT ? `        inc ssEnt\n        bne ssEntX\n        inc ssEnt+1\nssEntX:
                                 ; the distance rule against its own corners.
                                 ; Not quite free: the height cutoff can drop a corner, and then a
                                 ; narrow face could have held a line after all.
-        sta ssW                 ; span width in columns
-${SEAMCNT ? `        inc ssWid\n        bne ssWidX\n        inc ssWid+1\nssWidX:\n` : ''}${SEAMFAR ? `        ; ---- SEAMFAR: drop the panel line once the wall is too short to show one ----
+${SEAMLOG ? '' : `        sta ssW                 ; span width in columns
+`}${SEAMCNT ? `        inc ssWid\n        bne ssWidX\n        inc ssWid+1\nssWidX:\n` : ''}${SEAMFAR ? `        ; ---- SEAMFAR: drop the panel line once the wall is too short to show one ----
         ; colH is a height in ROWS, so it is 1/z up to a constant and the whole distance test is
         ; one compare -- no arithmetic, and it lands BEFORE calcU and the divide, which is where
         ; the cost actually is. Keep the TALLER end: a span running away from you still has a
@@ -14690,14 +14689,60 @@ ${SEAMCNT ? `        inc ssNear\n        bne ssNearX\n        inc ssNear+1\nssNe
         ; the cast (marchCol, then) -- computing it for all 19 marched columns spent ~2850 cycles a frame
         ; to use about a third of the answer.
 ${SEAMCNT ? `        inc ssCalc\n        bne ssCalcX\n        inc ssCalc+1\nssCalcX:\n` : ''}        ldx spanL               ; now it is worth deriving u
-        jsr ${SEAMLOG ? 'cellU               ; -> A = the cell along the wall' : 'calcU               ; -> A = u high byte, Y = low'}
-${SEAMLOG ? '' : `        sty uaL
-`}        sta uaH
+${SEAMLOG ? `        ; ---- the ends' cells along the wall, from the cells their rays hit ----
+        ; seamSpan only wants the whole part of u at the two ends, and idT holds each ray's cell:
+        ; id = row * MAPW + column. Along a y-plane wall the cell is the column, id - rowMulT[row];
+        ; along an x-plane wall it is the row (cuRow). The wall's row or column is the plane's, on
+        ; the far side of it from the player: the plane when the player is below it, else one less.
+        ; A span is one face, so its run -- the plane and which way it lies -- is read once.
+        ; (Until 2026-12-13 this was calcU, twice: the ray's angle, a qcosT read and a sideMul,
+        ; ~330 cycles an end, for the 8.8 u that seamOne interpolated.)
+        ldy faceIdT,x
+        lda runPFT,y
+        and #$1f
+        sta cuP                 ; the plane
+        lda runPFT,y
+        and #$40
+        beq cuXp
+        ldy cuP                 ; a y-plane: the wall's row
+        lda py+1
+        cmp cuP
+        bcc cuYr
+        dey
+cuYr:   lda idT,x
+        sec
+        sbc rowMulT,y
+        sta uaH
         ldx spanR
-        jsr ${SEAMLOG ? 'cellU' : 'calcU'}
-${SEAMLOG ? '' : `        sty ubL
-`}        sta ubH
-        ; Walk the integer coordinates between the two ends. Direction first: the face can
+        lda idT,x
+        sec
+        sbc rowMulT,y
+        jmp cuEnd
+cuXp:   lda px+1                ; an x-plane: the wall's column
+        cmp cuP
+        lda cuP
+        bcc cuXc
+        sbc #$01                ; (C set)
+cuXc:   sta cuP
+        lda idT,x
+        sec
+        sbc cuP
+        jsr cuRow
+        sta uaH
+        ldx spanR
+        lda idT,x
+        sec
+        sbc cuP
+        jsr cuRow
+cuEnd:  sta ubH
+` : `        jsr calcU               ; -> A = u high byte, Y = low
+        sty uaL
+        sta uaH
+        ldx spanR
+        jsr calcU
+        sty ubL
+        sta ubH
+`}        ; Walk the integer coordinates between the two ends. Direction first: the face can
         ; run either way across the screen.
         cmp uaH                 ; (A = ubH)
         beq ssDn                ; same cell, no boundary crossed -- the common case
@@ -14725,11 +14770,11 @@ ssNc:   bcs ssNp                ; near u > far u: walk DOWN away from the player
         eor #$ff                ; near u < far u: walk UP; carry is clear, so this negates
         adc #$01
         inc ssK                 ;   and the first boundary above the near end is near+1
-        ldx #$00
-        stx ssDir
+        ldx #$e6                ; the walk steps with inc ssK (inc zp) ...
+        stx ssStp
         jmp ssCnt
-ssNp:   ldx #$01
-        stx ssDir
+ssNp:   ldx #$c6                ; ... or dec ssK (dec zp): see ssStp
+        stx ssStp
         ; This USED to reject a span covering more than 16 cells, on the grounds that u must be
         ; junk -- castRay's far/guard exits leave remL/remH meaningless. It was dead in that role:
         ; castRay's old step-guard exit was unreachable with a solid border, and the build asserts a solid
@@ -14788,14 +14833,13 @@ spwA:   sta shD+1
         cmp #$40                ;   threw this away long ago
         bcs spwNo
         lda shD                 ; dp in QUARTER cells, ROUNDED: (dp8.8 + 32) >> 6, which is the
-        clc                     ;   top byte once it has been shifted left twice
-        adc #$20
-        sta shD
+        clc                     ;   top byte once it has been shifted left twice (the low byte
+        adc #$20                ;   in A, the high byte in shD+1)
         bcc shDc                ; the carry into shD+1 (the asl below sets its own)
         inc shD+1
-shDc:   asl shD
+shDc:   asl
         rol shD+1
-        asl shD
+        asl
         rol shD+1
         lda shD+1
         bne spwNz
@@ -14805,18 +14849,17 @@ spwNz:  cmp #$80                ; dp_q past 127 is a plane 32 cells to the side,
         tay
         lda sMaxT,y             ; the largest s that still leaves a placeable panel, quarter cells
         beq spwNo
-        sta smHi                ; s_max as 8.8 cells is q*64, so take (q,0) down two bits
+        lsr                     ; s_max as 8.8 cells is q*64, so take (q,0) down two bits: q's
+        sta smHi                ;   bit 0 through C into the low byte...
         lda #$00
-        sta smLo
-        lsr smHi
-        ror smLo
-        lsr smHi
-        ror smLo
-        lda smLo                ; +half a quarter cell. The test this replaces ROUNDED s to quarter
-        clc                     ;   cells before squaring, so an s of 5.859 rounded down to 5.75
-        adc #$20                ;   and passed; comparing against an exact s_max is half a quarter
-        sta smLo                ;   tighter and dropped a seam the old rule kept. The low six bits
-                                ;   of q*64 are clear, so this can never carry.
+        ror
+        lsr smHi                ;   ...and its bit 1 under it
+        ror
+        ora #$20                ; +half a quarter cell. The test this replaces ROUNDED s to quarter
+        sta smLo                ;   cells before squaring, so an s of 5.859 rounded down to 5.75
+                                ;   and passed; comparing against an exact s_max is half a quarter
+                                ;   tighter and dropped a seam the old rule kept. The low six bits
+                                ;   of q*64 are clear, so an ora adds it.
         clc                     ; kHi = floor(p_along + s_max)
         lda ${SEAMLOG ? 's2PL' : 'ssPUL'}
         adc smLo
@@ -15187,12 +15230,8 @@ ssDk:   inc ssScan
 ssOne:                          ; (seamOne, in line: its one exit falls into the walk)
         dec ssN
         beq ssDn
-        lda ssDir               ; step k toward the far end, in the order chosen at setup
-        bne ssKdn
-        inc ssK
-        jmp ssLp
-ssKdn:  dec ssK
-        jmp ssLp
+ssStp:  inc ssK                 ; SELF-MODIFIED: inc or dec, k toward the far end, as the setup
+        jmp ssLp                ;   chose (until 2026-12-13 a flag, read and branched on each step)
 ssDn:   rts
 
 
@@ -15210,47 +15249,20 @@ ssDn:   rts
 ; looked exhausted and the pre-test never fired.
 
 ${SEAMLOG ? `
-; ---- cellU: the cell coordinate ALONG the wall of column X's hit cell -> A (SEAMLOG) ----
-; seamSpan only wants the whole part of u at the span's ends -- which cells they are along the wall
-; -- and idT already says which cell each ray hit: id = row * MAPW + column. Along a y-plane wall that
-; is the column, id - rowMulT[row]; along an x-plane wall it is the row, found by stepping rowMulT
-; from the player's row to id - column (a byte, so MAPW need not be a power of two). The row or
-; column the wall's cells sit in is the plane's, on the far side of it from the player: the plane
-; itself when the player is below it, else one less. (Until 2026-12-13 this was calcU: the ray's
-; angle, a qcosT read and a sideMul, ~330 cycles an end, for the 8.8 u that seamOne interpolated.)
-; Clobbers A, Y and cuP; X is kept.
-cellU:  ldy faceIdT,x
-        lda runPFT,y
-        and #$1f
-        sta cuP                 ; the plane
-        lda runPFT,y
-        and #$40
-        beq cuXp
-        ldy cuP                 ; a y-plane: the wall's row, and along is the column
-        lda py+1
-        cmp cuP
-        bcc cuYr                ; the player is above the plane: the row is the plane's
-        dey                     ;   else the one before it
-cuYr:   lda idT,x
-        sec
-        sbc rowMulT,y
-        rts
-cuXp:   lda px+1                ; an x-plane: id - the wall's column is the row's rowMulT. C, from
-        cmp cuP                 ;   comparing the player's column with the plane, makes the sbc
-        lda idT,x               ;   take one more when the column is the plane's (player before it)
-        sbc cuP                 ;   and none when it is the plane's - 1: id - column - 1 either way
-        clc
-        adc #$01
-        ldy py+1                ; the row: step from the player's to it
+; ---- cuRow: the row whose rowMulT is A -> A (seamSpan's end cells along an x-plane wall) ----
+; Stepped from the player's row (cell ids are bytes, so MAPW need not be a power of two). It stops
+; at the first row past, whatever happens (bcs, not bne), and at row 0 going down: no hang on a
+; mismatch. Clobbers Y.
+cuRow:  ldy py+1
         cmp rowMulT,y
         beq cuF
         bcc cuDn
-cuUp:   iny                     ; (bcs, not bne: it stops at the first row past, whatever happens)
+cuUp:   iny
         cmp rowMulT,y
         beq cuF
         bcs cuUp
         bcc cuF                 ; always
-cuDn:   dey                     ; (stops at row 0 at the latest: rowMulT[0] = 0)
+cuDn:   dey
         cmp rowMulT,y
         bcc cuDn
 cuF:    tya
