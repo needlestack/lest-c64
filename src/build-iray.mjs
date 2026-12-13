@@ -3952,8 +3952,8 @@ const SEAMCUTC = SEAMPIXC ? SEAMPIXC + 7 : 0;
 // So n=4 is free by construction. Past that it is a judgement, and the fixed 2px width is the
 // argument for culling EARLIER rather than later: on a wall 16px tall a panel line is not
 // panelling, it is a speck with the same weight as one on a wall five times the size.
-// Derived from SEAMPIX, not set: it is the both-ends-too-short case of the same crossing ssCutS
-// solves, and having it as its own number is how the two used to drift apart.
+// Derived from SEAMPIX, not set: it is the both-ends-too-short case of the same height the cut test
+// asks of every line, and having it as its own number is how the two used to drift apart.
 const SEAMFAR = +(process.env.SEAMFAR ?? SEAMCUT);
 
 // (SEAMPRE, deleted: rejecting a span before deriving u when none of its char cells is still free.
@@ -5835,7 +5835,7 @@ Object.assign(RUNTIME_BUFS, {
   arcMap: CELLCODES,    // the fall's cell code -> arc code map, built at runtime by arcBld
   // The seam-stability and seam-edge scratch, declared so their two pages stop being written off
   // whole. Between them they are 63 bytes; they were holding down 512.
-  ssCut: 1, ssCutD: 1, ssHL: 1, ssHR: 1, ssPU: 1, ssPUL: 1, ssKLo: 1, ssKHi: 1,
+  ssPU: 1, ssPUL: 1, ssKLo: 1, ssKHi: 1,
   shD: 2, smLo: 1, smHi: 1, ssDir: 1, sHyP: 12, sHyC: 12, sHyPN: 1, sHyN: 1,
   // The per-column and per-char-column tables. Each was reserved as a whole page for want of a
   // declared length; these are their real extents, and they are what the indexing already
@@ -10861,10 +10861,6 @@ sSlo    = $9f                   ;   workspace. Everything else LOAD needs ($ac-$
 ssK     = $95                   ; current boundary coordinate, and how many are left
 ssN     = $96
 ssW     = $97                   ; span width in columns
-ssCut   = $9150                 ; the column where the wall crosses the height a line needs,
-ssCutD  = $9151                 ;   and which side of it is too short ($00 = to the right)
-ssHL    = $9152                 ; the two end heights, while that is being worked out
-ssHR    = $9153
 ssPU    = $9154                 ; SEAMPW: the player's position on THIS face's running axis, the
 ssPUL   = $9155                 ;   two bytes of it, worked out once per span
 ssKLo   = $9156                 ;   ...and the FIRST and LAST cell boundary worth a line, so the
@@ -14580,76 +14576,11 @@ ssNp:   ldx #$01
         ; junk -- castRay's far/guard exits leave remL/remH meaningless. It was dead in that role:
         ; castRay's old step-guard exit was unreachable with a solid border, and the build asserts a solid
         ; border. What it actually did was silently deny seams to any wall longer than 16 cells,
-        ; near part included, because it rejects before ssCutS could clip the far end.
+        ; near part included, because it rejected before the cut test could clip the far end.
         ; The only real requirement is that the count fit the byte the walk counts down, and that
         ; is proved at build time from the map's dimensions.
 ssCnt:  sta ssN
-${SEAMCUT ? `; ---- where does this wall stop being tall enough to carry a line? ----
-; colH is LINEAR in screen column -- that is what the rectilinear projection buys -- so the two
-; end heights give the crossing exactly, once per span, with no per-boundary height lookup:
-;
-;     H  = ${SEAMCUT} = 8M-4, the height at which the solid run is M chars tall
-;     c* = spanL + W * (h_L - H) / (h_L - h_R)
-;
-; and every boundary past c* is shorter still, because a planar wall recedes one way. This is
-; one rule doing the work of the two it replaces: both ends below H means c* falls outside the
-; span and nothing is drawn (what SEAMFAR did), and a seam past c* is too short (what SEAMNEAR
-; did, but without reading colH for every boundary).
-;
-; SEAMFAR has already thrown out the both-ends-short case, so exactly one end is above H here.
-ssCutS: ldx spanL
-        lda colH,x
-        sta ssHL
-        ldx spanR
-        lda colH,x
-        sta ssHR
-        lda #$00
-        sta ssCutD
-        lda ssHL
-        cmp #${hx(SEAMCUT)}
-        bcc ssCtR               ; left end short -> the wall recedes LEFT
-        lda ssHR
-        cmp #${hx(SEAMCUT)}
-        bcs ssCtN               ; both ends tall enough: no cut anywhere
-        sec                     ; receding right: t = (h_L - H) / (h_L - h_R)
-        lda ssHL
-        sbc #${hx(SEAMCUT)}
-        sta fr
-        sec
-        lda ssHL
-        sbc ssHR
-        jmp ssCtT
-ssCtR:  lda #$ff
-        sta ssCutD              ; receding left: t = (H - h_L) / (h_R - h_L)
-        sec
-        lda #${hx(SEAMCUT)}
-        sbc ssHL
-        sta fr
-        sec
-        lda ssHR
-        sbc ssHL
-ssCtT:  tax                     ; X = the height difference across the span
-        ldy recipLoT,x
-        lda recipHiT,x
-        ldx fr
-        jsr sideMul             ; s1 = fr * 256 / difference, the fraction along the span; A = s2
-        beq ssCtF
-        lda #$ff                ; saturated: the crossing is at the far end
-        bne ssCtG               ; always
-ssCtF:  lda s1                  ; NOT s2 -- reading the high byte here made t zero every time,
-ssCtG:  tax                     ;   so c* collapsed to spanL: a right-receding wall lost every
-                                ;   seam past its first column while a left-receding one lost
-                                ;   none. The user spotted it as exactly that asymmetry.
-        ldy ssW
-        jsr mul8
-        clc
-        adc spanL
-        sta ssCut
-        jmp ssCutSDn            ; (ssCutS's exit: in line, it carries on below)
-ssCtN:  lda #${hx(NLOG - 1)}    ; nothing on screen is past this
-        sta ssCut
-ssCutSDn:
-` : ''}${SEAMPW ? `; ---- ssPwS: dp for this face, and the largest s*s that still leaves a placeable panel ----
+${SEAMPW ? `; ---- ssPwS: dp for this face, and the largest s*s that still leaves a placeable panel ----
 ; In line here since 2026-12-12. It was a jsr out to the free run, from when the block below
 ; ORB_SMALL was down to 41 bytes; compaction places this code now, and the jsr/rts was 12 cycles a span.
         ; dp is the perpendicular distance from the player to the wall PLANE, and runPFT holds
@@ -14927,18 +14858,14 @@ ${SEAMDBG ? `        sty sdbgC
         adc #$08
         sta sdbgN
 sdbgX:  ldy sdbgC` : ''}
-${SEAMCUT ? `        ; ---- past the point where this wall is too short to carry a line? ----
-        ; One compare. ssCutS worked out the column where the wall crosses the height a line
-        ; needs, so nothing here has to look at colH again.
-        lda ssCutD
-        bne ssCtL
-        cpy ssCut
-        beq ssCtK
-        bcs ssOne               ; receding to the RIGHT: past the cut is too short
-        bcc ssCtK
-ssCtL:  cpy ssCut
-        bcc ssOne               ; receding to the LEFT: before the cut is too short
-ssCtK:
+${SEAMCUT ? `        ; ---- too short a wall here to carry a line? ----
+        ; colH at the line's own column: interpSpan has filled every column of this face before
+        ; seamSpan runs (subFlush), so the height the line would be drawn against is just there.
+        ; (Until 2026-12-13 ssCutS worked it out once a span -- a sideMul and a mul8 -- as the column
+        ; where the wall crosses SEAMCUT, from the end heights, and this compared the column with it.)
+        lda colH,y
+        cmp #${hx(SEAMCUT)}
+        bcc ssOne
 ` : ''}        ; ---- keep at least four columns between any two lines ----
         ; This was "the cell and both its neighbours must be unmarked" -- the same blunt instrument
         ; the corner rule used to be, and it fails the same way. It is quantised to CELLS, so the
@@ -27967,9 +27894,7 @@ sdQT:   !byte ${[...Array(8)].map((_, h) => { const off = SEAMMASK - (((h - 100)
 ; collapsing anything closer than 4 makes the same-cell case unreachable, and the pair glyphs with
 ; it. Scanning cell-1..cell+1 covers the rule -- a line within 3 columns cannot be further away
 ; than that -- and the distance test discards whatever the scan over-reaches into.
-${SEAMCUT ? `; (ssCutS is in line at its one call site: seamSpan's ssCnt)
-
-` : ''}; ---- moved out of the main code block ----
+; ---- moved out of the main code block ----
 ; jsr-entered from the boundary walk, so its address is free, and the block below
 ; ORB_SMALL had 26 bytes when the effective-column basis needed 135.
 ; One boundary, at world coordinate ssK. Leaves seamT marked if it lands on a free cell.
