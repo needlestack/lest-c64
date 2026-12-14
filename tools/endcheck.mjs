@@ -61,7 +61,18 @@ async function run(medium, machine, test, n) {
     // in: the test then read a hold that was never set -- "the hold is 255 s", "held 47.7 s" -- now and
     // then, on a disk run (found 2026-11-30, when a capture broke on ITRE's gnew at $09fc mid-boot).
     // endGo is the game's, and runs once, just before IEND's entry: past it, every address is theirs.
-    await go(R.endGo);
+    // ...AND THE STOP AT endGo HAS TO BE THE GAME'S. endGo moves with every change to the engine, and
+    // during the boot the loader runs code before the image is in -- at whatever address it likes, so
+    // now and then at endGo's (2026-12-14: "IEND read palF = 255" in most runs, the trap above one step
+    // earlier). So a stop counts only when endGo's own code is there: sei, lda #.
+    let early = 0;
+    for (;;) {
+      await go(R.endGo);
+      const [op0, op1] = await m.mem(R.endGo, 2);
+      if (op0 === 0x78 && op1 === 0xa9) break;
+      early++;
+    }
+    if (early) console.log(`    (endGo: ${early} stop${early > 1 ? 's' : ''} in boot code at its address, skipped)`);
     await go(Q.qhL);                                  // the hold has begun (IEND, ITRE loaded behind it)
     check(await b(Q.qPal) === (pal ? 1 : 0), `IEND read palF = ${await b(Q.qPal)}`);
     check(await b(Q.qSec) === holdS, `the hold is ${await b(Q.qSec)} s (wants ${holdS})`);
