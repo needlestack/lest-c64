@@ -12022,39 +12022,29 @@ swLp:   ldx sp
         cmp spanL
         beq swLp                ; at or behind the sweep (overtaken by a march): nothing to look for
         bcc swLp
-        sta pvP                 ; the prediction being followed (see subMid)
-        adc #$00                ; ---- its bracket, p and p+1, marched as a pair ---- (+1: past the
-                                ;   bcc, p > spanL left C set.) p+1 first, so that p ends up on top: the sweep compares the face
-        cmp spanR               ;   with p, then p with p+1. (Taking p alone and the next
-        bcs swH1                ;   prediction before p+1 turned every bracket into a bisection.)
-        sta col                 ; p+1 is short of spanR (else it is spanR, marched already)
-${MARCHCNT ? `${PROFILE ? '        lda pfDone\n        bne mcP3\n' : ''}        inc mcPiv
-        bne mcP3
-        inc mcPiv+1
-mcP3:
-` : ''}${PROFILE && !PROFILE1 ? '        jsr pfT2\n' : ''}${PROFSUB ? '        jsr pfT14\n' : ''}        jsr castRay
-${PROFSUB ? '        jsr pfT12              ; ray: hit + height + the stores\n' : ''}        ldx sp
-        tya                     ; castRay hands back Y = col: p+1 (a build check holds it)
-        sta stackLT,x
-        inc sp
-swH1:   lda pvP
-        sta col
+        sta pvP                 ; ---- the prediction, p, marched ALONE ----
+                                ; It stays pending (pvP) until a boundary is pinned within a column of
+                                ;   it. What p shows decides the next ray: spanL's face, and the merge
+                                ;   that reaches p marches p+1 (swHp); another face, and subMid
+                                ;   marches p-1 (spanR IS the prediction), then bisects. So a hint
+                                ;   costs 2 rays exact or one off to the left, 3 one off to the right.
 ${MARCHCNT ? `${PROFILE ? '        lda pfDone\n        bne mcP1\n' : ''}        inc mcPiv
         bne mcP1
         inc mcPiv+1
 mcP1:
-` : ''}${PROFILE && !PROFILE1 ? '        jsr pfT2\n' : ''}${PROFSUB ? '        jsr pfT14\n' : ''}        jsr castRay
-${PROFSUB ? '        jsr pfT12              ; ray: hit + height + the stores\n' : ''}        ldx sp
+` : ''}${PROFSUB ? `${PROFILE && !PROFILE1 ? '        jsr pfT2\n' : ''}        jsr pfT14
+        jsr castRay
+        jsr pfT12              ; ray: hit + height + the stores
+        ldx sp
         tya                     ; Y = col = p, from castRay
-        sta stackLT,x           ; the nearest marched column to the right now
+        sta stackLT,x
         inc sp
-        lda faceIdT,y           ; did the bracket catch its boundary? Then there is nothing next
-        cmp faceIdT+1,y         ;   door to look at: the prediction is done with. (p+1 is marched:
-                                ;   just now, or it is spanR.) If it missed, subMid follows it.
-        beq swLp
-        lda #$fe
-        sta pvP
         jmp swLp
+` : `        jmp smMr                ; cast and push, as a subdivision's
+`}        ; (Until 2026-12-13 every hint marched p+1 and p as a pair before anything was compared, so
+        ; a boundary one left of its prediction cost three rays; and a pin anywhere dropped the
+        ; prediction being followed, so a boundary found between the sweep and a hint cost the
+        ; hint.)
 swCmp:  ldy spanL               ; the face and saturation tests take Y = spanL, X = spanR
         ldx spanR
         lda faceIdT,x
@@ -12072,12 +12062,38 @@ swCmp:  ldy spanL               ; the face and saturation tests take Y = spanL, 
         lda colH,x
         cmp #254
         bcs subSp               ; only the right end saturated: split
+        cpx pvP                 ; merged up to the pending prediction? Then p+1 next (swHp)
+        beq swHp
         jmp subLp               ; merged: the interpolation happens once per FACE, at subDn
 subSL:  lda colH,x
         cmp #254
         bcc subSp               ; only the left end saturated: split
+        cpx pvP
+        beq swHp
         jmp subLp               ; both saturated: merged
-        ; The face changes somewhere in this span. Once the span is a single column wide the
+swHp:   stx spanL               ; ---- merged up to the pending prediction p, so on p's face ----
+        dec sp                  ; Settled as subLp settles a span, then p+1 at once: the boundary is
+        inx                     ;   to the right, and [p, spanR] must not merge across a face between
+        txa                     ;   them (a pillar against the wall behind it). Only a merge can
+        ldx sp                  ;   reach p with the prediction still pending: a pin within a column
+        cmp stackLT-1,x         ;   of it has consumed it.
+        bne swHq
+        jmp swLp                ; p+1 is marched already
+swHq:
+${MARCHCNT ? `${PROFILE ? '        lda pfDone\n        bne mcP3\n' : ''}        inc mcPiv
+        bne mcP3
+        inc mcPiv+1
+mcP3:
+` : ''}${PROFSUB ? `${PROFILE && !PROFILE1 ? '        jsr pfT2\n' : ''}        jsr pfT14
+        jsr castRay
+        jsr pfT12              ; ray: hit + height + the stores
+        ldx sp
+        tya                     ; Y = col = p+1, from castRay
+        sta stackLT,x
+        inc sp
+        jmp swLp
+` : `        jmp smMr                ; cast and push, as a subdivision's
+`}        ; The face changes somewhere in this span. Once the span is a single column wide the
         ; boundary is pinned, and THIS is the only place in the frame it can be discovered --
         ; so record it straight into cstepT. The old route was to write a face id into all
         ; 160 columns of faceIdT and have prepCells rediscover the ~2 transitions by
@@ -12092,6 +12108,15 @@ ${PIVLAB ? `        bcc sfNar
         jmp subMid
 sfNar:
 ` : `        bcs subMid              ; still wide -> split further
+        lda pvP                 ; (C clear, from the bcs.) The pending prediction's boundary? If p-1, p
+        adc #$01                ;   or p+1 is spanL (pvP + 1 - spanL is 0..2), it has found it. A
+        sec                     ;   boundary further off is another one, and the prediction stays.
+        sbc spanL
+        cmp #$03
+        bcs sfKp
+        lda #$fe
+        sta pvP
+sfKp:
 `}${BNDCNT ? `${PROFILE ? '        lda pfDone              ; BNDCNT: stop with the profiler, so the two share a window\n        bne bcSkip\n' : ''}        inc bcN                 ; a boundary was pinned between spanL and spanR
         bne bcN1
         inc bcN+1
@@ -12112,8 +12137,6 @@ bcSkip:
 ` : ''}${SEAMS ? `        ; (The corner's seam line is placed after the sweep, from the hint list -- see swDn.)
 ` : ''}
         jsr subBnd              ; a face starts here: remember it as a span delimiter
-        lda #$fe                ; ...and whatever prediction the sweep was following has found it
-        sta pvP
 ${PIVOT ? `        ; ---- and remember it as NEXT frame's hint ----
         ; Recorded HERE rather than from bndT afterwards, because bndT also holds saturation
         ; splits and only real face boundaries are worth predicting. Three bytes: the column,
@@ -12252,7 +12275,7 @@ subMid: lda spanL               ; ---- the next column to march, strictly inside
         bcs smNb                ; always: p-1 > spanL
 smNx:   lda spanL
         adc #$01                ; (carry clear, from the cmp) spanL+1
-smNb:   sta col
+smNb:
 ${MARCHCNT ? `${PROFILE ? '        lda pfDone\n        bne mcP2\n' : ''}        inc mcPiv
         bne mcP2
         inc mcPiv+1
@@ -12263,7 +12286,7 @@ smMid:  lda spanL
         adc spanR
         ror                     ; ROR not LSR: at 160 columns spanL+spanR reaches 318, so the
                                 ; sum is 9 bits and the carry IS bit 8 of the midpoint
-        sta col                 ; mid = (L+R)/2
+                                ; mid = (L+R)/2, in A for castRay
 ${MARCHCNT ? `${PROFILE ? '        lda pfDone\n        bne mcM1\n' : ''}        inc mcMid
         bne mcM1
         inc mcMid+1
@@ -12636,33 +12659,28 @@ ${PIVLAB ? '        ldx plPN                ; PIVLAB: remember the bracket\n    
         cpx pvN
         bcs pivEnd
         jmp pivLp
-pivEnd: lda #$00
-        sta pvN                 ; this frame records its own boundaries from scratch
-        sta pvI                 ; the sweep's next prediction
-        lda #$ff
+pivEnd: lda #$ff
         ldx pvNb
-        sta stackRT,x           ; ...and a sentinel past the last: no column is ever at or past $ff
+        sta stackRT,x           ; a sentinel past the last prediction: no column is ever at or past $ff
         lda #$fe
         sta pvP                 ; no prediction followed yet ($fe: spanL - $fe is never 0 or 1)
+        lda #$01
+        sta sp                  ; the sweep starts with the face at column 0 and 159 pending...
         ; ---- the two screen edges, as always ----
         ; Ticked like every other march. Without these the profiler credited pivPrep's rays to
         ; whatever phase happened to be open and reported "ray: hit + height + marchCol stores"
         ; at 0.0% -- which is impossible, and was the tell that the numbers were describing a
         ; tick layout the code no longer had.
+        ; castRay leaves the sweep's state alone, so each constant is stored with the cast that
+        ; loads it: 0 is column 0 and the empty hint list, 159 is column 159 and the stack's entry.
         lda #$00
-        sta col
-${PROFSUB ? '        jsr pfT14\n' : ''}        jsr castRay
-${PROFSUB ? '        jsr pfT12              ; ray: hit + height + the stores\n' : ''}        lda #${NLOG - 1}
-        sta col
-${PROFSUB ? '        jsr pfT14\n' : ''}        jsr castRay
-${PROFSUB ? '        jsr pfT12              ; ray: hit + height + the stores\n' : ''}        lda #${NLOG - 1}
-        sta stackLT             ; the sweep starts with the face at column 0 and 159 pending
-        lda #$01
-        sta sp
-        lda #$00
+        sta pvN                 ; this frame records its own boundaries from scratch
+        sta pvI                 ; the sweep's next prediction
         sta spanL
-        rts
-
+${PROFSUB ? '        jsr pfT14\n' : ''}        jsr castRay
+${PROFSUB ? '        jsr pfT12              ; ray: hit + height + the stores\n' : ''}        lda #${NLOG - 1}
+        sta stackLT             ; ...on the stack
+${PROFSUB ? '        jsr pfT14\n        jsr castRay\n        jsr pfT12              ; ray: hit + height + the stores\n        rts\n' : '        jmp castRay             ; (a tail call: the sweep reloads everything it reads)\n'}
 ; pvC63: signed A -> clamped to +-63, so the step's length doubled (pvR2) fits a byte
 pvC63:  cmp #$80
         bcs pc63n
@@ -15152,7 +15170,8 @@ hazCur: !byte $ff               ; the cell the run-table patches were applied fo
 ; them. So they are kept around the cast. (Here, where marchCol was: in its place the hot loops
 ; below keep the alignment that lets the RAM buffers fill their padding -- see the arena report.)
 wbCast: tax
-${['colH', 'idT', 'faceIdT', 'remLoT', 'remHiT'].slice(0, SEAMS || PIVOT ? 5 : 3).map(t => `        lda ${t},x\n        pha\n`).join('')}        jsr crCast              ; (past the frame's ray counters: these are not its rays)
+${['colH', 'idT', 'faceIdT', 'remLoT', 'remHiT'].slice(0, SEAMS || PIVOT ? 5 : 3).map(t => `        lda ${t},x\n        pha\n`).join('')}        txa                     ; the column, for crCast
+        jsr crCast              ; (past the frame's ray counters: these are not its rays)
         ldx col
         ldy colH,x              ; the height of whatever it reached
 ${['colH', 'idT', 'faceIdT', 'remLoT', 'remHiT'].slice(0, SEAMS || PIVOT ? 5 : 3).reverse().map(t => `        pla\n        sta ${t},x\n`).join('')}        tya
@@ -15387,7 +15406,8 @@ isDn:   ${IS_EXIT()}
 ; colH, idT, faceIdT (and remLoT/remHiT) at col. They went to zero page (pp, cell, side, remL/
 ; remH) and a wrapper, marchCol, copied them across: ~40 cycles a ray, ~700 a frame (2026-12-11).
 castRay:
-${RAYCNT ? '        inc rayN\n' : ''}${PIVLAB ? '        inc plRay\n        bne plMc1\n        inc plRay+1\nplMc1:\n' : ''}crCast: ldx col                 ; (wsBeh enters here: its sample casts are not the frame's rays)
+${RAYCNT ? '        inc rayN\n' : ''}${PIVLAB ? '        inc plRay\n        bne plMc1\n        inc plRay+1\nplMc1:\n' : ''}crCast: sta col                 ; A = the column (wsBeh enters here: its sample casts are not the
+        tax                     ;   frame's rays). col is castRay's own copy, for the hit's ldy col.
         ; The coarse angle is gone: the step signs now come from the fine angle's quarter.
         ; ---- 10-bit ray angle for the DDA deltas ----
         ; Dispatch on the quarter rather than patching four operands: rqH is 0..3, so four load
@@ -21366,11 +21386,11 @@ anSqN:
         sta orbYCT,x
         ldx amIdx
         stx oidx
-        lda #$00
-        sta ovVis
-        sta ovOcc
-        lda #$01
-        sta ovProbe
+        ldx #$00                ; (orbOne loads its own X)
+        stx ovVis
+        stx ovOcc
+        inx
+        stx ovProbe
         jsr orbOne
         lda #$00
         sta ovProbe
@@ -23346,11 +23366,11 @@ hlBXR:  lda holeBoxRT,x         ; PATCHED by hlSet: ...and right of it
 ${emitBox('hlB', 'o2', 'o2r', 'ocl2', 'ocmax', 'orbNo', { afterLo: '        sta hbL', afterHi: '        sta hbR' })}
         txa
         pha                     ; occWalk clobbers X, and the rung indexes every table below
-        lda #$00
-        sta ovVis
-        sta ovOcc
-        lda #$01
-        sta ovProbe             ; probe: the walk returns instead of drawing or rejecting
+        ldx #$00
+        stx ovVis
+        stx ovOcc
+        inx
+        stx ovProbe             ; probe: the walk returns instead of drawing or rejecting
         jsr occWalk
         lda #$00
         sta ovProbe
@@ -24246,10 +24266,10 @@ bfsGo:  lda bfsWant
         sta bfsFor
         lda blkVer
         sta bfsBVF              ; remember what this fill is for, not what is current when it ends
-        lda #$00
-        sta bfsCl
-        lda #$01
-        sta bfsPhase
+        ldx #$00
+        stx bfsCl
+        inx
+        stx bfsPhase
         ldx #${hx(NORB - 1)}
         lda #$00
 bfsLSc: sta angLabT,x           ; reached on the first frame keeps 0: the lead is then the clear alone
@@ -24278,14 +24298,13 @@ bfsClS: sta bfsD1,y             ; operand PATCHED to the work map
         ldx bfsFor              ; seed the queue with the player's own cell at distance 0
         lda #$00
 bfsSd:  sta bfsD1,x             ; operand PATCHED to the work map
-        lda bfsFor
-        sta bfsQ
-        lda #$00
-        sta bfsHead
-        lda #$01
-        sta bfsTail
-        lda #$02
-        sta bfsPhase
+        stx bfsQ                ; (X = bfsFor)
+        sta bfsHead             ; (A = 0)
+        tay
+        iny
+        sty bfsTail
+        iny
+        sty bfsPhase
         rts
         ; ---- phase 2: expand cells at a rate set by TIME, not by frames ----
         ; It used to be ${hx(BFS_RATE)} cells a FRAME, which tied the angel's route freshness to the frame
@@ -27671,8 +27690,7 @@ wbL:    stx wsK
         cmp #$a0
         bcc wbIn
         lda #$9f                ; past the right edge: the edge column
-wbIn:   sta col
-        jsr wbCast
+wbIn:   jsr wbCast              ; A = the column
         ldx wsK
         sta wsBT,x
         lda wsC
