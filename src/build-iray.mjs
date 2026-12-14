@@ -3996,25 +3996,28 @@ const s2At = [...Array(256)].map((_, i) => Math.round(Math.atan(2 ** (-i / S2S))
 // log of the 16-bit value hi:lo (non-zero) -> outL/outH: x = 8 + E counts the normalising shifts and
 // the mantissa's top bits index s2LgM. Only differences of these logs are used, so the 7 in
 // log2(v) = 7 + E + log2(mant / 128) is never added. Clobbers A, X, Y and lo.
-// s2LogA is the core: the high byte comes in A (flags not set from it), the log's low byte goes out in
-// A, its high byte to outH; z is the code for a zero value (hi:lo = 0), which must not fall through.
-const s2LogA = (p, lo, outH, z) => `        ldx #$08
-        cmp #$00
-        beq ${p}Lo
-${p}Hr: inx                     ; shift right until the high byte is empty
-        lsr
-        ror ${lo}
-        cmp #$00
-        bne ${p}Hr
-        lda ${lo}               ; the mantissa, bit 7 set
-        jmp ${p}Ex
-${p}Lo: lda ${lo}
+// s2LogA is the core: the high byte comes in A WITH Z SET FROM IT (each caller's last flag-setting
+// instruction made it), the log's low byte goes out in A, its high byte to outH; z is the code for a
+// zero value (hi:lo = 0), which must not fall through.
+const s2LogA = (p, lo, outH, z) => `        bne ${p}Hi
+        ldx #$08                ; under 256: shift left until bit 7 is set
+        lda ${lo}
         bmi ${p}Ex
 ${z ? `        bne ${p}Ll
 ${z}
-` : ''}${p}Ll: dex                     ; shift left until bit 7 is set
+` : ''}${p}Ll: dex
         asl
         bpl ${p}Ll
+        bmi ${p}Ex              ; always
+${p}Hi: ldx #$09                ; 256 or more: shift right until the high byte is empty. The first
+        lsr                     ;   shift is here (x counts it), and the low byte takes each one's
+        beq ${p}H1              ;   carry at the top of the next...
+${p}Hr: ror ${lo}
+        inx
+        lsr
+        bne ${p}Hr
+${p}H1: lda ${lo}               ; ...the last one's in A: the mantissa, bit 7 set (the bit that
+        ror                     ;   emptied the high byte was a 1)
 ${p}Ex:${S2M === 7 ? `  lsr                     ; its top 7 bits
        ` : ''} tay
 ${S2SH ? `        txa                     ; x * 64 + the mantissa's log = (x : its log * 4) >> 2: x's
@@ -12467,25 +12470,20 @@ subDn:${PROFILE && !PROFILE1 ? `
         lda nbnd
         beq subOne              ; no delimiters: the whole screen is one face
                                 ; (bndT is in column order: the sweep finds them left to right)
-subEmt: ldx bcur
-        lda bndT,x
-        sec
-        sbc #$01
-        sta spanR               ; this face runs up to the column before the delimiter
-        jsr subFlush
+subEmt: ldy bndT,x              ; this face runs up to the column before the delimiter
+        dey
+        tya
+        jsr subFlush            ; (A = spanR)
         ldx bcur
         lda bndT,x
         sta spanL
-        inc bcur
-        lda bcur
-        cmp nbnd
+        inx
+        stx bcur
+        cpx nbnd
         bcc subEmt
-subOne: lda #${NLOG - 1}
+subOne: lda #${NLOG - 1}        ; the last face, to the right edge: subFlush's rts is rayAll's
+subFlush:                       ; interpolate + seam one maximal face: A = spanR
         sta spanR
-        jmp subFlush            ; a tail call: rayAll returns to its caller through subFlush's rts
-
-subFlush:                       ; interpolate + seam one maximal face
-        lda spanR
         cmp spanL
         bcc subFDn              ; empty
 ${PROFILE && !PROFILE1 ? '        jsr pfT2\n' : ''}        ${IS_TAIL() ? 'jmp interpSpan          ; a tail call: its exits go on to seamSpan (IS_TAIL)' : 'jsr interpSpan'}
@@ -14912,18 +14910,18 @@ ssPwOk:
 `) : `   `}
 ${SEAMCNT ? '        inc ssNCnt\n        bne ssNCX\n        inc ssNCnt+1\nssNCX:\n' : ''}seamOne:
 ${SEAMLOG ? `        ; ---- SEAMLOG: the boundary's bearing, then its column (see SEAMLOG) ----
-        lda s2PH                ; -L = along - k: k is whole, so -L's low byte is along's own
+        ldx s2PL                ; -L = along - k: k is whole, so -L's low byte is along's own
+        ldy s2SgN               ;   (the sign t takes at negative L)
+        lda s2PH
         sec
         sbc ssK
-        ldx s2PL
-        ldy s2SgN               ;   (the sign t takes at negative L)
         bcs s2Lp                ; -L >= 0
         ldx s2Lo                ; L > 0: its low byte -along's, its high byte -L's complemented,
         ldy s2Sg                ;   + 1 when along's low byte is 0 (s2Nc; C is clear here)
         eor #$ff
         adc s2Nc
-s2Lp:   sty s2S                 ; bit 7: take t from the base, else add it
-        stx sbL
+s2Lp:   sty s2S                 ; bit 7: take t from the base, else add it (the stores leave Z
+        stx sbL                 ;   the high byte's, from the sbc or the adc, for the log)
 ${s2LogA('s2L', 'sbL', 'saH', `        ldx s2BRH               ; L = 0: straight out along the normal, t = 0 (A is)
         jmp s2Td`)}
         sec                     ; lambda = log|L| - log D (the log's low byte is in A)
