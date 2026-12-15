@@ -37,6 +37,11 @@
 //   dietest    1: the DIETEST build's scenario, its defaults included: the boot level's first angel
 //              has cornered you (die), every angel at cell 3,4 (angat), the pose 0480,0480 facing
 //              east, angfreeze -- each still overridable. Pair with mode=spinf, as DIETEST=1 SPINF=1.
+//   step       walkf only: ticks of movement per rendered frame, 1-255 (3 by default; 1 is the slow
+//              strafe the shimmer test uses). 2026-12-15.
+//   move       walkf only: fwd (default) | right | left -- right and left STRAFE: the mover steps
+//              sideways at `step` per rendered frame, facing pa. Patched into walkf's own operands
+//              (see walkFrm in build-iray.mjs), so it needs a rig built since 2026-12-15.
 //   (FALLEXIT is not carried: nothing used it, and the rig's image had no bytes to spare.)
 //
 // SAFETY: the bytes at every offset must still hold the json's defaults before anything is written,
@@ -54,11 +59,12 @@ const hex = (v, what) => {
 };
 const MODES = { idle: 0, spin: 1, walk: 2, walkb: 3, spinf: 4, walkf: 5 };
 const KNOWN = new Set(['level', 'mode', 'at', 'for', 'legs', 'inset', 'px', 'py', 'pa', 'paf', 'noshock',
-  'bench', 'fallnow', 'fallhold', 'angfreeze', 'svfreeze', 'angat', 'die', 'dietest', 'wallat']);
+  'bench', 'fallnow', 'fallhold', 'angfreeze', 'svfreeze', 'angat', 'die', 'dietest', 'wallat', 'step', 'move']);
 
 // params -> { field key: [bytes] }. Only what was given; the rest keep the disk's defaults.
-// `rig` (the json) is needed only for dietest, whose angel is the build's own.
-export function encode(p, rig = null) {
+// `rig` (the json) is needed only for dietest, whose angel is the build's own; `syms` (the rig's
+// labels) only for move, whose value is an address.
+export function encode(p, rig = null, syms = null) {
   p = { ...p };
   const bad = Object.keys(p).filter(k => !KNOWN.has(k));
   if (bad.length) throw new Error(`rig: unknown parameter(s) ${bad.join(', ')} -- known: ${[...KNOWN].join(' ')}`);
@@ -122,6 +128,18 @@ export function encode(p, rig = null) {
     if (!(n >= 8 && n <= 256 && (n & (n - 1)) === 0)) throw new Error(`rig: wallat=${p.wallat}: want n a power of two, 8..256 (a collapse takes 4 frames)`);
     out.wallat = [(n - 1) & 255, (n - 1) & 255, w];
   }
+  if ((p.step !== undefined || p.move !== undefined) && p.mode !== 'walkf')
+    throw new Error('rig: step and move steer walkf: give mode=walkf with them');
+  if (p.step !== undefined) byte('step', +p.step, 1, 255);
+  if (p.move !== undefined) {
+    const lbl = { fwd: 'moveFwd', right: 'strafeR', left: 'strafeL' }[p.move];
+    if (!lbl) throw new Error(`rig: move=${p.move}: want fwd | right | left`);
+    const f = rig?.fields?.find(x => x.key === 'move');
+    if (!f || !syms) throw new Error('rig: move needs a rig built since 2026-12-15 (its walkf operands are fields)');
+    // The guard: the field's default must be moveFwd's address, or it is not walkf's jmp operand.
+    if (f.default[0] + 256 * f.default[1] !== syms.moveFwd) throw new Error('rig: the move field does not hold moveFwd -- not walkf\'s jmp');
+    out.move = [syms[lbl] & 255, syms[lbl] >> 8];
+  }
   return out;
 }
 
@@ -164,7 +182,7 @@ export function buildRig(flags = {}, root = fileURLToPath(new URL('..', import.m
 // A dst ending .crt patches the CARTRIDGE the build wrote beside the disk (2026-11-15): the same
 // fields at their .crt offsets, so a segment runs from the cart and every load goes through its loader.
 export function patchRig(jsonPath, dst, params) {
-  const { rig, d64, crt } = rigFiles(jsonPath);
+  const { rig, d64, crt, syms } = rigFiles(jsonPath);
   const cart = /\.crt$/i.test(dst);
   if (cart && !crt) throw new Error(`rig: ${jsonPath} has no cartridge (a rig built before 2026-11-15?)`);
   const disk = readFileSync(cart ? crt : d64), offs = f => cart ? f.crtOffsets : f.offsets;
@@ -172,7 +190,7 @@ export function patchRig(jsonPath, dst, params) {
     if (disk[o] !== f.default[i]) throw new Error(`rig: ${cart ? rig.crt : rig.d64} byte ${o} (${f.label}+${i}) is ${disk[o]}, ` +
       `${jsonPath} says ${f.default[i]} -- the json and the disk are from different builds`);
   });
-  const enc = encode({ ...params }, rig);
+  const enc = encode({ ...params }, rig, params.move !== undefined ? JSON.parse(readFileSync(syms, 'utf8')) : null);
   for (const [k, bytes] of Object.entries(enc)) {
     const f = rig.fields.find(x => x.key === k);
     if (!f) throw new Error(`rig: this rig has no ${k} field`);

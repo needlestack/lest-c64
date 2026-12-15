@@ -14,7 +14,7 @@
 # Each workload is a rig PARAMETER SET (rig.mjs's keys); a level other than 1 is entered by a real fall
 # from level 1, and frame 0 is the first frame of play on it.
 #   FRAMES  frames.mjs records the displayed screen after every rendered frame of a fixed mover
-#           (walkf: forward a fixed step per rendered frame), compared by framecmp.mjs. Six
+#           (walkf: forward a fixed step per rendered frame), compared by framecmp.mjs. Seven
 #           workloads: a level-1 walk; level 1 with forced falls (fallnow), which is the drop, the
 #           level load and level 2; the hub, level 4; and falls OUT of level 4 (4->5->4) and level 8
 #           (8->9). Those two since 2026-11-13, when level 4's wall mark and level 8's orb shadow
@@ -25,13 +25,21 @@
 #           behind it. No other workload ever opens a door: PR #6 changed those casts (wbCast) and
 #           regress could not see them. angfreeze because the open door re-routes the angel, which
 #           corners the player by frame ~145 otherwise.
+#           And a STRAFE (2026-12-15): level 4's room, facing east at its walls (several depths), a
+#           slow sideways step a frame (move=right step=2) from the north wall to the south, 6.2 cells.
+#           Strafing parallel to a wall keeps its distance, so ideally its edges never change: what
+#           does change and comes back is SHIMMER. When a workload's frames differ, regress prints
+#           its "returns" (frames.mjs: a cell that changes and comes back within 8 frames), base ->
+#           new, and flags MORE. PR #7's height lookup: 797 -> 1024 here, which the user saw in play
+#           before any test did. A base REV from before 2026-12-15 has no move field: that workload
+#           FAILS there.
 #   STILLS  a screenshot at a fixed cycle count, compared pixel for pixel: levels 5, 6, 7, 8 and 9 at
 #           their starts, a fall held mid-drop (fallhold), and the death scene's picture (dietest:
 #           already cornered, then spin to face the angel). Level 8 since 2026-10-14, when its
 #           flicker became LEVEL CODE (loaded with the level, reached through lxTick): the tube's
 #           random sequence advances once per raster-locked tick, so the inks at a cycle count are
 #           the same in any two rigs that reach the level in the same time.
-# 2 builds and 26 emulator runs, each capped. Level 9 (2026-10-15) with svfreeze: its sentries glide and
+# 2 builds and 28 emulator runs, each capped. Level 9 (2026-10-15) with svfreeze: its sentries glide and
 # spark on the 60Hz clock, so its still is only comparable with them held. Exit 1 if anything differs.
 # It never writes lest-c64.d64 (2026-11-14): its last step used to be a plain build "to leave the tree
 # as a plain build leaves it", which overwrote the disk the user plays. The rigs are build/regress-rig.*.
@@ -87,6 +95,7 @@ FRAMES=(
   "level=4 mode=walkf bench=400 fallnow=128"
   "level=8 mode=walkf bench=200 fallnow=128"
   "level=8 mode=spinf bench=300 px=0c80 py=0580 pa=00 angfreeze=1 wallat=0,8"
+  "level=4 mode=walkf move=right step=2 bench=200 px=0380 py=0350 pa=00 angfreeze=1"
 )
 for w in $FRAMES; do
   t=${w//[^A-Za-z0-9]/_}
@@ -99,6 +108,13 @@ for w in $FRAMES; do
   r=$(node $TOOLS/framecmp.mjs $OUT/base-$t/frames.bin $OUT/new-$t/frames.bin) || bad=1
   echo "${r%%$'\n'*}  -- frames: $w"
   [[ $r == *$'\n'* ]] && echo "${r#*$'\n'}"
+  # SHIMMER (2026-12-15): when the frames differ, say whether edges now wobble more -- cells that
+  # change and come back within 8 frames (frames.mjs's "returns"). A picture change can be fine and
+  # still add shimmer, which no single frame shows; the strafe workload above is the one built for it.
+  if [[ $r != IDENTICAL* ]]; then
+    rb=$(grep -o '^[0-9]* returns' $OUT/base-$t/report.txt) rn=$(grep -o '^[0-9]* returns' $OUT/new-$t/report.txt)
+    echo "           shimmer: ${rb% returns} -> ${rn% returns} returns within 8 frames$( (( ${rn% returns} > ${rb% returns} )) && echo '  *** MORE ***')"
+  fi
 done
 # The forced falls start on frame n-1 of fallnow=n, never frame 0 (nothing rendered yet: the drop would
 # snapshot boot's leftovers), hence fallnow=2 for the parked one.

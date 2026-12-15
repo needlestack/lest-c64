@@ -6,7 +6,7 @@ not a workload made up for the occasion, not fps timed from the host, not a sing
 "it looked fine". Each of those has produced a wrong answer at least once. The tools exist because
 the obvious way to check something was misleading.
 
-Eight questions, eight tools:
+Nine questions, nine tools:
 
 | question | tool | when |
 |---|---|---|
@@ -17,6 +17,7 @@ Eight questions, eight tools:
 | Did this routine get faster or slower, by how many cycles? | `tools/vprof.mjs "level=n mode=spinf bench=N" --until benchEnd` (a rig parameter set) | optimisation A/B, below fpsr's 1-frame resolution |
 | Does the ray search (subdivision, pivot prediction) cast fewer rays, per kind of motion? | `node tools/pivlab.mjs "" "FLAG=x"` | any change to where rays are cast |
 | Did the SLOW frames get slower -- the ones near walls and corners that a player feels? | `node tools/tailbench.mjs BASE_RIG NEW_RIG` (3 hard views a level, `tools/tail-poses.txt`) | renderer speed changes, beside fpsr: a mean can rise while the worst frames get worse |
+| Do edges SHIMMER more -- flip a row and come back while the player moves? | `RIG=... node tools/frames.mjs "level=4 mode=walkf move=right step=2 bench=200 px=0380 py=0350 pa=00 angfreeze=1" --out DIR [--cmp OTHERDIR]` (its "returns" line; regress prints it whenever frames differ) | any change that alters the picture on purpose: heights, rounding, glyph choice |
 | Where did one slow frame's cycles go? | `RIG=... node tools/frameprof.mjs "<rig set>" FRAME` | after frametime/tailbench names a slow frame |
 
 ## The ending: `endcheck.mjs`
@@ -172,7 +173,7 @@ entered by a real fall from level 1, and **frame 0 is the first frame of play on
 
 - **Frames**: `frames.mjs` records the displayed screen after every rendered frame of a mover
   that steps a fixed amount per rendered frame (`mode=walkf`), from frame 0 to `bench`, and
-  `framecmp.mjs` compares the runs. Six workloads:
+  `framecmp.mjs` compares the runs. Seven workloads:
   - a level-1 walk (`level=1 mode=walkf bench=300`)
   - levels 1→2 with two forced falls (`fallnow=128`): the drop, the level load, and level 2
   - the hub, level 4
@@ -185,6 +186,9 @@ entered by a real fall from level 1, and **frame 0 is the first frame of play on
     those casts was invisible to regress. `angfreeze=1`: the open door re-routes the angel, which
     otherwise corners the player around frame 145. (A profile of this run shows a root context
     `fce2`: no code runs there -- a breakpoint never fires -- it is VICE's profiler naming.)
+  - a strafe (2026-12-15), the **shimmer** test: level 4's room facing east, where the walls ahead
+    stand at several depths, stepping sideways from the north wall to the south (`mode=walkf
+    move=right step=2 bench=200 px=0380 py=0350 pa=00 angfreeze=1`, 6.2 cells). See below.
 - **Stills**: a patched rig disk run to a fixed cycle count (`vicerun.mjs -limitcycles -exitscreenshot`),
   compared pixel for pixel:
   - levels 5, 6, 7, 8 and 9 at their starts (`angfreeze=1`; level 9 with `svfreeze=1`: its sentries
@@ -199,8 +203,25 @@ build can show them in a different number of frames. A reference frame that is w
 in the new run fails. A frame the new run draws EXTRA is not checked at all: IN ORDER cannot tell a
 legitimate in-between frame of a faster fall from a corrupt one (the outside review, 2026-11-16,
 inserted a garbage frame and it passed). So IN ORDER is a weaker pass than IDENTICAL; for the changes
-regress is for, which should not alter timing, expect IDENTICAL and look into an IN ORDER. It takes 2 builds and 26 emulator runs, about 5 minutes (2026-11-14,
+regress is for, which should not alter timing, expect IDENTICAL and look into an IN ORDER. It takes 2 builds and 28 emulator runs, about 5 minutes (2026-11-14,
 the tree against itself: 272 s, the two rig builds at once about half of it).
+
+**Shimmer (2026-12-15).** A change that alters the picture on purpose can make every single frame
+as good or better and still look worse in motion: edges that flip a row and come back. No still and
+no frame comparison shows that. PR #7's height lookup had a smaller mean height error and a smaller
+worst error, and the user saw edges flicker while strafing on level 4: about 8 flips on one wall in
+v1.0.1, about 20 with it. So:
+- `frames.mjs` counts **returns**: a cell that changes and comes back to its old code within 8
+  frames, binned by how long the excursion lasted (1, 2-3, 4-8 frames). A-B-A counts only the
+  one-frame case, and the user: "it isn't always per frame, sometimes it's every few frames, but
+  still reads as flickering edge". A steady change (an edge sliding one way) never returns.
+- The strafe workload is built for it: strafing parallel to a wall keeps its distance, so ideally
+  nothing on it changes at all.
+- When a workload's frames differ, regress prints `shimmer: base -> new returns`, flagged `MORE`
+  when it rose. On the strafe, main 797 (416 of them one frame), the height lookup 1024 (590).
+- The strafe is the rig's walkf with its own operands patched (`step`, `move`: see walkFrm in
+  build-iray.mjs and rig.mjs), so it costs the rig no code. A base REV from before 2026-12-15 has no
+  `move` field, so that workload FAILS against it.
 
 It never writes `lest-c64.d64`. Until 2026-11-14 its last step was a plain build "to leave the tree
 as a plain build leaves it", which overwrote the disk the user plays.

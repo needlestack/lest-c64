@@ -110,9 +110,28 @@ const aba = fr => { const hits = [];
   return hits; };
 const load = d => { const b = readFileSync(join(d, 'frames.bin')), n = b.length / 1000;
   return [...Array(n)].map((_, k) => b.subarray(k * 1000, k * 1000 + 1000)); };
-const mine = aba(frames);
+// ---- RETURNS (2026-12-15): X, then Y for 1-8 frames, then X again ----
+// A-B-A counts only a one-frame excursion. A wall edge that wobbles while the player moves steadily
+// often holds the wrong row for a few frames before it comes back -- the user: "it isn't always per
+// frame, sometimes it's every few frames, but still reads as flickering edge". So count every run of
+// a cell that is bracketed by the same code on both sides, by how long it lasted. A steady change
+// (an edge sliding one way) never comes back, so it is not counted. RET_W is the longest run counted.
+const RET_W = 8;
+const returns = fr => { const by = [0, 0, 0];   // run length 1, 2-3, 4-8
+  for (let i = 0; i < 1000; i++) {
+    let prev = -1, cur = fr[0][i], len = 1;
+    for (let k = 1; k < fr.length; k++) {
+      const v = fr[k][i];
+      if (v === cur) { len++; continue; }
+      if (prev === v && len <= RET_W) by[len === 1 ? 0 : len <= 3 ? 1 : 2]++;
+      prev = cur; cur = v; len = 1;
+    }
+  }
+  return by; };
+const retLine = by => `${by[0] + by[1] + by[2]} returns within ${RET_W} frames (held 1: ${by[0]}, 2-3: ${by[1]}, 4-${RET_W}: ${by[2]})`;
+const mine = aba(frames), myRet = returns(frames);
 const changed = frames.slice(1).reduce((n, f, k) => n + f.reduce((m, v, i) => m + (v !== frames[k][i]), 0), 0);
-let rep = `${SET}${FLAGS ? `  [rig flags: ${FLAGS}]` : ''}\n${frames.length} displayed frames; ${changed} cell changes; ${mine.length} A-B-A flips\n`;
+let rep = `${SET}${FLAGS ? `  [rig flags: ${FLAGS}]` : ''}\n${frames.length} displayed frames; ${changed} cell changes; ${mine.length} A-B-A flips\n${retLine(myRet)}\n`;
 if (CMP) {
   const other = load(CMP), theirs = new Set(aba(other).map(([k, i]) => `${k}:${i}`));
   const only = mine.filter(([k, i]) => !theirs.has(`${k}:${i}`));
@@ -120,6 +139,7 @@ if (CMP) {
   const gone = [...theirs].filter(s => !mineS.has(s)).length;
   const sameN = Math.min(other.length, frames.length);
   let diffFrames = 0; for (let k = 0; k < sameN; k++) if (Buffer.compare(other[k], frames[k])) diffFrames++;
+  rep += `vs ${CMP}: ${retLine(returns(other))} there\n`;
   rep += `vs ${CMP}: ${theirs.size} flips there; ${only.length} flips ONLY here, ${gone} only there; ` +
          `${diffFrames} of ${sameN} frames differ\n`;
   for (const [k, i] of only.slice(0, 20)) rep += `  frame ${k} row ${Math.floor(i / 40)} col ${i % 40}: ` +

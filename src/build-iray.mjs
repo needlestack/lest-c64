@@ -10530,9 +10530,15 @@ spinFrm:lda pa                  ; SPINF: a fixed turn per RENDERED frame, whatev
         sta pa
 maNo:   rts
 rgFmW:  jmp walkFrm
-${RG_FL}walkFrm:lda #$03                ; WALKF: a fixed step per RENDERED frame (see WALKF)
+${RG_FL}; ---- walkFrm: WALKF, and the STRAFE (2026-12-15) ----
+; The rig's per-frame mover. Its two operands are RIG FIELDS (see RIG_FIELDS): 'step' patches the
+; immediate (ticks of movement per rendered frame, 3 by default) and 'move' the jump's target
+; (moveFwd, or strafeR / strafeL). So a slow strafe -- the wall-height shimmer test, see TESTING.md --
+; costs no code bytes: the rig had none to spare, and a dispatch here broke the image's layout.
+; The build checks both bytes are where the fields point (the lda # and jmp opcodes).
+walkFrm:lda #$03                ; WALKF: a fixed step per RENDERED frame (see WALKF); operand = 'step'
         sta dtm
-        jmp moveFwd
+rgWkJ:  jmp moveFwd             ; operand = 'move'
 ${RG_FL}; ---- rgAgS / rgDiS: ANGAT and DIETEST, on the first frame of play (from maOn) ----
 ; ANGAT: every angel's START moved to cell (rgAgX, rgAgY), then objInit again, so it stands there as a
 ; build's ANGAT stood it -- with blkT, and a death restart, agreeing. The objInit the arrival already
@@ -31344,10 +31350,18 @@ try {
       ['angat', 'rgAgX', 2, 'ANGAT: every angel starts at cell [x, y] ($ff in x: where the level puts it)'],
       // 2026-12-15: a door's collapse, for regress (wlTest)
       ...(WALL_MECH ? [['wallat', 'rgWlM', 3, 'WALLAT: [n-1, n-1, w] -- toggle wall w on frame n-1, 2n-1, ... of play, n a power of two ([0, $ff, 0]: none)']] : []),
+      // 2026-12-15: walkf's own operands, so the mover can strafe (see walkFrm). LABEL+N: a byte inside
+      // an instruction, which only works because the guard below checks the opcode in front of it.
+      ['step', 'walkFrm+1', 1, 'walkf/strafe: ticks of movement per rendered frame (the lda # operand; 3)'],
+      ['move', 'rgWkJ+1', 2, 'walkf/strafe: where the mover jumps -- moveFwd, strafeR or strafeL (the jmp operand)'],
     ];
+    // The guard for 'step' and 'move': each must sit just after the opcode it patches.
+    for (const [lbl, op, what] of [['walkFrm', 0xa9, 'lda #'], ['rgWkJ', 0x4c, 'jmp']])
+      if (r.bytes[r.labels[lbl] - r.org] !== op) throw new Error(`TESTRIG: ${lbl} is not a ${what} -- the rig's step/move fields would patch the wrong byte`);
     const fields = RIG_FIELDS.map(([key, label, size, what]) => {
-      const addr = r.labels[label];
-      if (addr === undefined) throw new Error(`TESTRIG: ${label} is not in this build`);
+      const [lname, plus] = label.split('+');            // LABEL or LABEL+N (a byte inside an instruction)
+      const addr = r.labels[lname] === undefined ? undefined : r.labels[lname] + +(plus ?? 0);
+      if (addr === undefined) throw new Error(`TESTRIG: ${lname} is not in this build`);
       const offsets = [...Array(size).keys()].map(i => offOf(addr + i));
       const dflt = offsets.map(o => diskBytes[o]);
       offsets.forEach((o, i) => { if (diskBytes[o] !== r.bytes[addr + i - r.org]) throw new Error(
