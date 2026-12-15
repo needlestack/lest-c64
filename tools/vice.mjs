@@ -92,9 +92,16 @@ export const portHeld = port => IS_WIN
 // A port for one run's monitor, from the OS: listen on port 0, read the port it handed out, close.
 // Every tool used a FIXED port (6510, or one derived from the pid), so a run could start while the
 // last run's emulator was still letting go of it -- three of one suite's recordings failed with
-// "port 6510 is held" on 2026-12-11 -- and none could run beside another, or beside a VICE of the
-// user's with a monitor on. Each run asks for its own now. (Between the close and VICE's bind a
-// port could in principle be taken again; the OS hands them out in rotation, so not in practice.)
+// "port 6510 is held" on 2026-12-11 -- and none could run beside another, or beside an interactive
+// VICE with its monitor on. Each run asks for its own now. (Between the close and VICE's bind the
+// port could in principle be handed to someone else. The OS picks from a range of thousands --
+// roughly in rotation on Windows, at random on macOS -- so a reuse within those milliseconds is not a
+// practical worry on either.)
+//
+// What this gives up: a FIXED port, refused while held, also caught an emulator LEAKED by an earlier
+// run (probe.mjs: one cost an afternoon of reads from the wrong machine). A fresh port can never
+// connect to a leaked emulator, which was the harm; but leaked ones no longer stop the next run
+// either. If runs slow down or the machine fills up: pgrep -fl x64sc.
 export const freePort = () => new Promise((res, rej) => {
   const s = net.createServer();
   s.unref();

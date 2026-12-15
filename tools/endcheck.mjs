@@ -29,9 +29,16 @@ import { ROOT, buildDisk, launch, textMonitor, LAUNCH_FLAGS, freePort } from './
 const D64 = 'build/zz-end.d64', CRT = 'build/zz-end.crt';
 const asmPath = join(ROOT, 'build/iray.asm');
 const asmKeep = existsSync(asmPath) ? readFileSync(asmPath) : null;
-let R, Q, T, cartHold;
+let R, Q, T, cartHold, endSig;
+const END_SIG = 8;   // bytes compared: sei, then IEND's name going in (lda #c / sta nILV+n): boot code that
+                     // happens to sit at endGo's address will not match all eight
 try {
   R = buildDisk(`${process.argv[2] ?? ''} ENDTEST=1 FALLNOW=64 ENDAUTO=120`, D64).syms;   // fire 2 s after the flute's clock runs out (10 s after the tree): past the first gust
+  // endGo's first bytes as THIS build emitted them (build/iray.prg: load address, then the image), for
+  // telling the game's endGo from boot code that runs at the same address (see run()).
+  const prg = readFileSync(join(ROOT, 'build/iray.prg')), org = prg[0] | prg[1] << 8, o = R.endGo - org + 2;
+  if (o < 2 || o + END_SIG > prg.length) throw new Error(`endGo $${R.endGo.toString(16)} is not in build/iray.prg`);
+  endSig = [...prg.subarray(o, o + END_SIG)];
   Q = JSON.parse(readFileSync(join(ROOT, 'build/end.syms.json'), 'utf8'));
   T = JSON.parse(readFileSync(join(ROOT, 'build/itre.syms.json'), 'utf8'));
   cartHold = (await import('../src/cart-src.mjs')).CART_END_HOLD_S;
@@ -64,13 +71,16 @@ async function run(medium, machine, test, n) {
     // ...AND THE STOP AT endGo HAS TO BE THE GAME'S. endGo moves with every change to the engine, and
     // during the boot the loader runs code before the image is in -- at whatever address it likes, so
     // now and then at endGo's (2026-12-14: "IEND read palF = 255" in most runs, the trap above one step
-    // earlier). So a stop counts only when endGo's own code is there: sei, lda #.
+    // earlier). So a stop counts only when the bytes there are endGo's as this build emitted them
+    // (endSig, from build/iray.prg): not a hardcoded opcode pair, which would go stale -- and loop
+    // until the cap -- the day endGo's first instructions change. The image is loaded once, so a few
+    // early stops at most; more than 50 means something else is wrong, and says so.
     let early = 0;
     for (;;) {
       await go(R.endGo);
-      const [op0, op1] = await m.mem(R.endGo, 2);
-      if (op0 === 0x78 && op1 === 0xa9) break;
-      early++;
+      const got = await m.mem(R.endGo, END_SIG);
+      if (endSig.every((x, i) => got[i] === x)) break;
+      if (++early > 50) throw new Error(`endGo ${h(R.endGo)}: 50 stops and never the build's code there`);
     }
     if (early) console.log(`    (endGo: ${early} stop${early > 1 ? 's' : ''} in boot code at its address, skipped)`);
     await go(Q.qhL);                                  // the hold has begun (IEND, ITRE loaded behind it)
