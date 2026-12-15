@@ -3831,7 +3831,7 @@ const RELOC = 0x8600;   // a hand-layout origin; compaction (compact.mjs) rewrit
 // wrong on purpose -- it exists only to price the selection, which cannot be isolated any
 // other way (the cell COUNTS are unchanged, only the per-cell work).
 const NOEDGE = flag('NOEDGE');
-// RAYCNT=1 shows the number of marchCol calls this frame as two hex digits on row 3. The one
+// RAYCNT=1 shows the number of rays the frame cast (castRay's entry, not wsBeh's crCast) as two hex digits on row 3. The one
 // number that says whether a change to the SUBDIVISION did what it claimed -- fps cannot, since
 // it is raster-quantised and mixes in every other phase.
 // CULLCNT=1: how many entities orbMove projects in full and then throws away. The projection is
@@ -11064,7 +11064,7 @@ pvMode  = $802a                 ; 0 = predict in full, 1 = turned in place (the 
 ; baseline half of the comparison, and gating these on PIVOT made that build fail to assemble --
 ; which left lest-c64.d64 holding the PREVIOUS disk and reported the default viewpoint as if it
 ; were the one asked for. Silent, and exactly the trap the RELOC comment warns about.
-rayN    = $8014                 ; marchCol calls this frame
+rayN    = $8014                 ; rays cast this frame (castRay entries; wsBeh's enter at crCast, uncounted)
 edgN    = $801a                 ; edge cells drawn this frame -- the part of renderSym the run
 edgAcc  = $801b                 ;   cache cannot skip, and so the part worth optimising
 edgMean = $801d
@@ -14556,7 +14556,7 @@ ssTall: cmp #${hx(SEAMFAR)}
 ${SEAMCNT ? `        inc ssNear\n        bne ssNearX\n        inc ssNear+1\nssNearX:\n` : ''}        ; Cheap reject FIRST. idT already holds the hit cell at both ends, and the cell
         ; coordinate along the face is the whole question: same cell, no boundary. 65% of
         ; spans stop on this test, which is exactly why u is derived here instead of in
-        ; marchCol -- computing it for all 19 marched columns spent ~2850 cycles a frame
+        ; the cast (marchCol, then) -- computing it for all 19 marched columns spent ~2850 cycles a frame
         ; to use about a third of the answer.
 ${SEAMCNT ? `        inc ssCalc\n        bne ssCalcX\n        inc ssCalc+1\nssCalcX:\n` : ''}        ldx spanL               ; now it is worth deriving u
         jsr calcU
