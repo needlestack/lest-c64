@@ -1083,7 +1083,11 @@ const rcpD = [...Array(256)].map((_, i) =>
 // Not 12: its layout put level 9's walk (frames on the 20 fps edge) 5 frames slower in the fps
 // suite, though a fixed-frame vprof walk showed the render code within ~30 cy/frame -- a
 // quantisation edge, not a cost. 10 runs the suite frame-for-frame with 16.
-const HGROUPS = +(process.env.HGROUPS ?? 10), HSPAN = 768;
+// PLANEH (2026-12-15, see PLANEH below with its tables): faces are drawn from their planes, so castRay's
+// heights only steer the search (saturation, the step cells' jump) and feed edge-on slivers and the
+// door's sample casts. Six groups do that, and the four pages they free pay for planeSpan's tables.
+const PLANEH = process.env.PLANEH !== '0';
+const HGROUPS = +(process.env.HGROUPS ?? (PLANEH ? 6 : 10)), HSPAN = 768;
 const ccLo = Math.min(...cosCorr), ccHi = Math.max(...cosCorr);
 const hGrpOf = cosCorr.map(v => Math.min(HGROUPS - 1, Math.floor((v - ccLo) / (ccHi - ccLo + 1e-9) * HGROUPS)));
 const hRep = [...Array(HGROUPS)].map((_, g) => { const m = cosCorr.filter((_, i) => hGrpOf[i] === g);
@@ -8859,6 +8863,36 @@ const QCOSBASE = +(process.env.QCOSBASE ?? 0xbf00);   // above the image, below 
 const recipLo = [], recipHi = [];       // recip[n] = 65536/n, so (P * recip[n]) >> 8 = P*256/n
 for (let n = 0; n < 256; n++) { const v = n === 0 ? 65535 : Math.min(65535, Math.round(65536 / n));
   recipLo.push(v & 255); recipHi.push(v >> 8); }
+// ---- PLANEH (2026-12-15): wall heights from the wall's PLANE, not from the rays' distances ----
+// A face's height on screen is exactly linear across columns: for a wall in the plane x = X0,
+//     h(c) = 88 * (cos a - camX(c) * sin a) / (X0 - px)          camX(c) = (c - CTR) * TANHALF / CTR
+// (a y-plane: sin a + camX * cos a over Y0 - py). interpSpan drew it from the two end columns'
+// castRay heights -- each an 8-bit DDA distance through a cos-group table, rounded to a whole row --
+// so as the player moved the ends' rounding shifted, the end columns moved, and every column
+// between them came up or down a row and back: the wobble the user saw strafing on level 4
+// (~8 flips on one wall in v1.0.1; PR #7's log-add lookup made it ~20). planeSpan takes the
+// height from the PLANE (runPFT) and the pose alone, so a column's height can only change when
+// the pose does, and it changes one way while the pose moves one way.
+// Modelled first (2026-12-15, a JS replay of captured frames, the engine's own tables): returns on
+// colH (a height that leaves and comes back within 8 frames) over level 4's strafe, 1568 -> 0;
+// level 4's walk 496 -> 0; level 1's 215 -> 1; mean error against exact 0.27-0.32 rows.
+// The arithmetic (dp = |plane - player| = n * 2^e, n normalised to 128..255):
+//     H(c0)   = T1[n] * dir(c0) >> e       8.16, T1[n] = 88 * 2^16 / n, dir in 1/256
+//     slope   = T2[n] * |across| >> (7+e)  8.16 per column, T2[n] = 88 * k * 2^23 / n, k = TANHALF/CTR
+// and then each column adds the slope. PLANEH=0 builds interpSpan instead (the A/B).
+const PH_SAFE = 240;   // castRay end heights at or over this take the clamped fill: castRay's height is
+                       // within a few rows of the plane's, so under it no column can reach 254
+const PH_K = TANHALF / CTR;
+const phT1 = [...Array(128)].map((_, i) => Math.round(88 * 65536 / (128 + i)));
+const phT2 = [...Array(128)].map((_, i) => Math.round(88 * PH_K * 65536 * 128 / (128 + i)));
+if (Math.max(...phT1, ...phT2) > 65535) throw new Error('PLANEH: a T1/T2 entry does not fit 16 bits');
+const phCam = [...Array(NLOG)].map((_, c) => Math.min(255, Math.round(Math.abs(c - CTR) * PH_K * 256)));
+// The two tables, each one page: entry n's LOW byte at +n-128 and HIGH byte at +n (n = 128..255),
+// so "lda pnT1-128,y" / "lda pnT1,y" with Y = n both stay inside the page.
+const PH_TABLES = `pnT1:   !byte ${[...phT1.map(v => v & 255), ...phT1.map(v => v >> 8)].join(',')}
+pnT2:   !byte ${[...phT2.map(v => v & 255), ...phT2.map(v => v >> 8)].join(',')}
+pnCam:  !byte ${phCam.join(',')}   ; |camX(c)| * 256 -- the column's offset from the view axis
+`;
 const HTABLE = 0x4d00;                  // page-aligned: 16 height tables x 3 pages
                                         // (was $4800, then $4d00; the edge stubs, clmp16 and
                                         // then the three-level step tables grew the data
@@ -12306,7 +12340,7 @@ subFlush:                       ; interpolate + seam one maximal face
         lda spanR
         cmp spanL
         bcc subFDn              ; empty
-${PROFILE && !PROFILE1 ? '        jsr pfT2\n' : ''}        jsr interpSpan
+${PROFILE && !PROFILE1 ? '        jsr pfT2\n' : ''}        jsr ${PLANEH ? 'planeSpan' : 'interpSpan'}
 ${PROFSUB ? '        jsr pfT8              ; interpSpan\n' : ''}${SEAMS && !PROFSUB ? '        jmp seamSpan            ; a tail call\n' : SEAMS ? '        jsr seamSpan\n        jsr pfT9              ; seamSpan\n' : ''}subFDn: rts
 
 subBnd: ldx nbnd                ; remember a column where a new face/saturation state begins
@@ -14753,7 +14787,505 @@ ${['colH', 'idT', 'faceIdT', 'remLoT', 'remHiT'].slice(0, SEAMS || PIVOT ? 5 : 3
 ${['colH', 'idT', 'faceIdT', 'remLoT', 'remHiT'].slice(0, SEAMS || PIVOT ? 5 : 3).reverse().map(t => `        pla\n        sta ${t},x\n`).join('')}        tya
         rts
 ` : ''}isRt:   rts                     ; (interpSpan's early out lands here too: an rts in its reach)
-; interpSpan's ascending rolled tail (fewer than four columns left), AHEAD of the routine so isA8's
+${PLANEH ? `; ===== planeSpan: colH across a same-face span [spanL, spanR] from the face's PLANE (PLANEH) =====
+; See PLANEH (with the tables). Every column of the span, its two marched ends included, is set from
+; the plane and the pose, so castRay's rounded end heights no longer leak into the face.
+; Which fill, from those castRay end heights: both saturated (254: nearer than 0.35 cells) -> 254
+; across, as before; either at ${hx(PH_SAFE)} or more -> the clamped fill (a height can pass 254 or,
+; at a grazing end, dip under 0); otherwise the fast fill. The search splits a face where exactly one
+; end is saturated, so a span is all of one kind.
+planeSpan:
+        ldx spanL
+        ldy spanR
+        lda colH,x
+        cmp #254
+        bcc psNs
+        lda colH,y
+        cmp #254
+        bcc psNs
+        lda #254                ; both ends saturated: all of it is off-screen tall
+psSat:  sta colH,x
+        inx
+        cpx spanR
+        bcc psSat
+        beq psSat
+        rts
+psNs:   lda #$00
+        sta psSf
+        lda colH,x
+        cmp #${hx(PH_SAFE)}
+        bcs psSf1
+        lda colH,y
+        cmp #${hx(PH_SAFE)}
+        bcc psPl
+psSf1:  inc psSf
+        ; ---- the plane, and dp = |plane - player| (8.8 cells) ----
+psPl:   ldy faceIdT,x           ; the run (X = spanL: a marched column, so its entry is this frame's)
+        lda runPFT,y
+        sta psPF
+        and #$40                ; set: a y-plane (an N/S face)
+        bne psPY
+        lda #$00
+        sec
+        sbc px
+        sta psD
+        lda psPF
+        and #$1f                ; the plane's coordinate, whole cells (AND keeps the borrow)
+        sbc px+1
+        jmp psPD
+psPY:   lda #$00
+        sec
+        sbc py
+        sta psD
+        lda psPF
+        and #$1f
+        sbc py+1
+psPD:   sta psD+1
+        ldx #$00                ; psSg: $80 when the plane is at a SMALLER coordinate than the player
+        tay
+        bpl psPP
+        lda #$00
+        sec
+        sbc psD
+        sta psD
+        lda #$00
+        sbc psD+1
+        sta psD+1
+        ldx #$80
+psPP:   stx psSg
+        ; ---- normalise: dp = n * 2^e, n in 128..255 (psD becomes n) ----
+        ldx #$00                ; e
+        lda psD+1
+        beq psNL
+psNR:   inx                     ; a cell or more: shift right until the high byte is gone, which
+        lsr psD+1               ;   leaves bit 7 of n set
+        ror psD
+        lda psD+1
+        bne psNR
+        bcc psNd                ; ROUND, not truncate: the last bit out is in C. Truncated, dp read
+        lda psD                 ;   up to 1/128 short and every height that far tall (+0.15 rows
+        cmp #$ff                ;   on average, level 4's strafe)
+        beq psNd
+        inc psD
+        bne psNd                ; always
+psNL:   lda psD                 ; under a cell
+        cmp #$40
+        bcs psNL1
+        jmp psEdge              ; under a quarter cell and not saturated: an edge-on sliver (below)
+psNL1:  cmp #$80
+        bcs psNd2
+        asl
+        dex                     ; e = -1
+psNd2:  sta psD
+psNd:   stx psE
+        ; ---- |cos| and |sin| of the view angle (paqH:paqL, 10 bits) and their signs ----
+        lda paqH
+        and #$01
+        bne psC2
+        ldx paqL                ; the angle mod 512 is under 256: |cos| reads straight...
+        lda qcosT,x
+        sta psCA
+        lda #$00                ; ...and |sin| = |cos(a - 256)| folds: 256 - paqL (256 itself: 0)
+        sec
+        sbc paqL
+        beq psSz
+        tax
+        lda qcosT,x
+psSz:   sta psSA
+        jmp psTS
+psC2:   ldx paqL                ; 256..511: |sin| reads straight, |cos| folds
+        lda qcosT,x
+        sta psSA
+        lda #$00
+        sec
+        sbc paqL
+        beq psC0
+        tax
+        lda qcosT,x
+psC0:   sta psCA
+psTS:   ldx #$00
+        lda paqH
+        clc
+        adc #$01
+        and #$02                ; cos < 0 for angles 256..767
+        beq psCp
+        ldx #$80
+psCp:   stx psCN
+        ldx #$00
+        lda paqH
+        and #$02                ; sin < 0 for angles 512..1023 (y runs south)
+        beq psSp
+        ldx #$80
+psSp:   stx psSN
+        ; ---- along and across: an x-plane (cos, -sin), a y-plane (sin, cos); both times the side ----
+        lda psPF
+        and #$40
+        bne psAY
+        lda psCA
+        sta psAl
+        lda psCN
+        eor psSg
+        sta psAlN
+        lda psSA
+        sta psAc
+        lda psSN
+        eor #$80
+        eor psSg
+        sta psAcN
+        jmp psDir
+psAY:   lda psSA
+        sta psAl
+        lda psSN
+        eor psSg
+        sta psAlN
+        lda psCA
+        sta psAc
+        lda psCN
+        eor psSg
+        sta psAcN
+        ; ---- dir(spanL) = along + camX(spanL) * across, signed, in 1/65536 (24 bits) ----
+        ; 16 bits of fraction, not 8: dp can be small for a face seen at a slant, and h = 88 dir/dp
+        ; turns each unit of dir's error into 88/dp/65536 of a row instead of 88/dp/256.
+psDir:  ldx spanL
+        lda pnCam,x
+        tax                     ; |camX| * 256, the shared operand
+        ldy psAc
+        jsr mul8                ; A:plo = |camX * across| in 1/65536
+        sta psT+1
+        lda plo
+        sta psT
+        lda spanL
+        cmp #${hx(NLOG / 2)}             ; columns left of the axis have camX < 0
+        lda psAcN
+        bcs psTp
+        eor #$80
+psTp:   sta psTN
+        lda #$00                ; along * 256: |cos| and |sin| top out at 255, and 255 there is 1.0
+        sta psDr                ;   (qcosT caps it) -- read as 255/256 it drew every wall dead
+        sta psDr+2              ;   ahead 0.4% short (level 4's far wall 13.49 rows, not 13.54)
+        lda psAl
+        cmp #$ff
+        bne psDa1
+        lda #$00
+        inc psDr+2
+psDa1:  sta psDr+1
+        lda psAlN
+        bpl psDT
+        lda #$00                ; negate the 24 bits
+        sec
+        sbc psDr
+        sta psDr
+        lda #$00
+        sbc psDr+1
+        sta psDr+1
+        lda #$00
+        sbc psDr+2
+        sta psDr+2
+psDT:   lda psTN
+        bmi psDTm
+        lda psDr
+        clc
+        adc psT
+        sta psDr
+        lda psDr+1
+        adc psT+1
+        sta psDr+1
+        lda psDr+2
+        adc #$00
+        sta psDr+2
+        jmp psDC
+psDTm:  lda psDr
+        sec
+        sbc psT
+        sta psDr
+        lda psDr+1
+        sbc psT+1
+        sta psDr+1
+        lda psDr+2
+        sbc #$00
+        sta psDr+2
+psDC:   bmi psDz                ; at or past grazing (rounding): edge-on here, height ~0
+        ora psDr+1
+        ora psDr
+        bne psDok
+psDz:   lda #$01
+        sta psDr
+        lda #$00
+        sta psDr+1
+        sta psDr+2
+        ; ---- H(spanL) = T1[n] * dir >> (8+e), 8.16 (a fourth byte for the clamped fill) ----
+        ; T1 * dir is 16 x 17 bits: psP+0..3 = T1 * dir's low byte, then T1 * its middle byte one
+        ; byte up, then T1 two bytes up if the 17th bit is set. psP+0 is dropped (the >> 8).
+psDok:  ldy psD
+        lda pnT1-128,y
+        tay
+        ldx psDr
+        jsr mul8                ; T1 low * dir low
+        sta psP+1
+        lda plo
+        sta psP
+        ldy psD
+        lda pnT1,y
+        tay
+        jsr mul8_samex          ; T1 high * dir low
+        sta psP+2
+        lda plo
+        clc
+        adc psP+1
+        sta psP+1
+        bcc psM1
+        inc psP+2
+psM1:   lda #$00
+        sta psP+3
+        sta psP+4
+        ldy psD
+        lda pnT1-128,y
+        tay
+        ldx psDr+1
+        jsr mul8                ; T1 low * dir middle, one byte up
+        pha
+        lda plo
+        clc
+        adc psP+1
+        sta psP+1
+        pla
+        adc psP+2
+        sta psP+2
+        bcc psM2
+        inc psP+3
+psM2:   ldy psD
+        lda pnT1,y
+        tay
+        jsr mul8_samex          ; T1 high * dir middle, two bytes up
+        pha
+        lda plo
+        clc
+        adc psP+2
+        sta psP+2
+        pla
+        adc psP+3
+        sta psP+3
+        lda psDr+2              ; the 17th bit: T1 two bytes up
+        beq psH1
+        ldy psD
+        lda pnT1-128,y
+        clc
+        adc psP+2
+        sta psP+2
+        lda pnT1,y
+        adc psP+3
+        sta psP+3
+        bcc psH1
+        inc psP+4
+psH1:   ldx psE                 ; psP+1..4 is now T1 * dir >> 8; then >> e (e = -1: << 1)
+        beq psH3
+        bmi psHL
+psHR:   lsr psP+4
+        ror psP+3
+        ror psP+2
+        ror psP+1
+        dex
+        bne psHR
+        beq psH3                ; always
+psHL:   asl psP+1
+        rol psP+2
+        rol psP+3
+        rol psP+4
+psH3:   lda psP+1               ; + 0.5, so the integer part rounds
+        sta errv
+        lda psP+2
+        clc
+        adc #$80
+        sta syNeg
+        lda psP+3
+        adc #$00
+        sta psI
+        lda psP+4
+        adc #$00
+        sta psP+3               ; (the clamped fill's fourth byte)
+        ; ---- the slope = T2[n] * |across| >> (7+e), 8.16 per column, signed ----
+        ldy psD
+        lda pnT2-128,y
+        tay
+        ldx psAc
+        jsr mul8                ; T2 low * |across|
+        sta psQ+1
+        lda plo
+        sta psQ
+        ldy psD
+        lda pnT2,y
+        tay
+        jsr mul8_samex          ; T2 high * |across|
+        sta psQ+2
+        lda plo
+        clc
+        adc psQ+1
+        sta psQ+1
+        bcc psQa
+        inc psQ+2
+psQa:   lda psAc                ; 255 is 1.0 (see along): T2 * 256 = T2 * 255 + T2
+        cmp #$ff
+        bne psQb
+        ldy psD
+        lda pnT2-128,y
+        clc
+        adc psQ
+        sta psQ
+        lda pnT2,y
+        adc psQ+1
+        sta psQ+1
+        bcc psQb
+        inc psQ+2
+psQb:   lda psQ+1
+        sta psS0                ; >> 8 now (the low byte goes), then << (1-e) or >> (e-1)
+        lda psQ+2
+        sta psS1
+        lda #$00
+        sta psS2
+        lda #$01
+        sec
+        sbc psE
+        beq psQ3
+        bmi psQR
+        tax
+psQL:   asl psS0
+        rol psS1
+        rol psS2
+        dex
+        bne psQL
+        beq psQ3                ; always
+psQR:   eor #$ff
+        clc
+        adc #$01
+        tax
+psQRl:  lsr psS2
+        ror psS1
+        ror psS0
+        dex
+        bne psQRl
+psQ3:   lda psAcN               ; the slope's sign is the across term's (times the side, in psAcN)
+        bpl psQ4
+        lda #$00
+        sec
+        sbc psS0
+        sta psS0
+        lda #$00
+        sbc psS1
+        sta psS1
+        lda #$00
+        sbc psS2
+        sta psS2
+psQ4:   ldx #$00
+        lda psS2
+        bpl psQ5
+        dex
+psQ5:   stx psS3
+        lda psSf
+        bne psCl
+        ; ---- the fast fill: no column can pass 254 or go under 0 ----
+        lda psS0
+        sta psF0+1
+        lda psS1
+        sta psF1+1
+        lda psS2
+        sta psF2+1
+        ldx spanR
+        inx
+        stx psFE+1
+        ldx spanL
+        ldy psI
+        clc                     ; (the loop's cpx leaves it clear for every later add)
+psF:
+${SHYCOL ? STY_COLH_X : `        tya
+        sta colH,x`}
+        inx
+        lda errv
+psF0:   adc #$00                ; PATCHED: the slope, low byte
+        sta errv
+        lda syNeg
+psF1:   adc #$00                ; PATCHED: middle
+        sta syNeg
+        tya
+psF2:   adc #$00                ; PATCHED: high (the whole rows)
+        tay
+psFE:   cpx #$00                ; PATCHED: spanR + 1
+        bcc psF
+        rts
+        ; ---- the clamped fill: a fourth byte, and 0..254 ----
+psCl:   ldx spanL
+        ldy psI
+psCL:   lda psP+3
+        beq psCLn
+        bmi psCL0
+        lda #254
+        bne psCLs               ; always
+psCL0:  lda #$00
+        beq psCLs               ; always
+psCLn:  tya
+        cmp #254
+        bcc psCLs
+        lda #254
+psCLs:  sta colH,x
+        cpx spanR
+        bcs psCDn
+        inx
+        lda errv
+        clc
+        adc psS0
+        sta errv
+        lda syNeg
+        adc psS1
+        sta syNeg
+        tya
+        adc psS2
+        tay
+        lda psP+3
+        adc psS3
+        sta psP+3
+        jmp psCL
+psCDn:  rts
+        ; ---- an edge-on sliver (dp under a quarter cell, not saturated): castRay's heights ----
+        ; h = 88 dir/dp with both near 0 is beyond 8-bit trig. These are a face lined up with the
+        ; player, seen on its edge: on level 4's strafe never more than 3 columns. The ends keep
+        ; castRay's heights (as interpSpan did) and any column between takes their average.
+psEdge: ldx spanL
+        ldy spanR
+        lda colH,x
+        clc
+        adc colH,y
+        ror                     ; (L + R) / 2, the carry is the ninth bit
+psEd1:  inx
+        stx tmp
+        cpy tmp                 ; spanR > X: an interior column
+        bcc psEd2
+        beq psEd2
+        sta colH,x
+        jmp psEd1
+psEd2:  rts
+psSf:   !byte 0                 ; nonzero: the clamped fill
+psPF:   !byte 0                 ; the run's runPFT byte
+psD:    !byte 0,0               ; dp, then n
+psSg:   !byte 0                 ; $80: the plane is at a smaller coordinate than the player
+psE:    !byte 0                 ; the exponent e
+psCA:   !byte 0
+psCN:   !byte 0
+psSA:   !byte 0
+psSN:   !byte 0
+psAl:   !byte 0
+psAlN:  !byte 0
+psAc:   !byte 0
+psAcN:  !byte 0
+psT:    !byte 0,0
+psTN:   !byte 0
+psDr:   !byte 0,0,0
+psP:    !byte 0,0,0,0,0
+psI:    !byte 0
+psQ:    !byte 0,0,0
+psS0:   !byte 0
+psS1:   !byte 0
+psS2:   !byte 0
+psS3:   !byte 0
+` : `; interpSpan's ascending rolled tail (fewer than four columns left), AHEAD of the routine so isA8's
 ; bounds test reaches it backwards; it exits to isRt above. Entered only from isA8.
 isA1:${SHYCOL ? '' : `   lda errv
        `} inx
@@ -14976,6 +15508,7 @@ ${ispanHi('d2','dey')}
 ${ispanHi('d3','dey')}
 ${ispanHi('d4','dey')}`}
 isDn:   rts
+`}
 
 ; ================= cast one ray (16-bit DDA) =================
 ; ================= castRay: march one column, its results straight into the column's tables =================
@@ -23557,7 +24090,7 @@ hxLvT:  !byte 18,14,19,14,18   ; L E V E L as glyph indices -- 14 is the hex dig
 ` : ''}` : ''}        * = ${hx16(NEWTABLES)}  ; VIC bank 0 is full -- these live above it
 recipLoT: ${chunk(recipLo).trim()}
 recipHiT: ${chunk(recipHi).trim()}
-; the unsigned clamp tables (see ECOFF): here among the data, NOT beside the code that reads
+${PLANEH ? PH_TABLES : ''}; the unsigned clamp tables (see ECOFF): here among the data, NOT beside the code that reads
 ; them -- an aligned table opens a run, and the code after it would be classed as data.
 ecMS:   !byte ${ecMS.join(',')}
 ecM8:   !byte ${ecM8.join(',')}
@@ -29789,6 +30322,8 @@ const ALIGNED_T = {
     // 2026-11-02, which no build emits, so 42% of rays paid a crossing here.
     ddxLoTQ: 256, ddxHiTQ: 256, qcosT: 256,
     rayOffT: 256, hPgT: 256, ecMS: 256, ecM8: 256,   // 256 = START ON A PAGE (see the guard)
+    // PLANEH's two value tables are read at n-128 and n (n = 128..255): each must be one page.
+    ...(PLANEH ? { pnT1: 256, pnT2: 256, pnCam: 160 } : {}),
     // ---- THE CELL CHOOSER'S BYTE-INDEXED TABLES (2026-10-05) ----
     // Their source puts each at a `* = RELOC+$xx00` origin with a comment saying why ("a page
     // crossing here would tax the hottest lookup in the renderer") -- but compaction strips
@@ -29874,7 +30409,7 @@ writeFileSync('./build/iray.aligned.json', JSON.stringify(ALIGNED_T));
 // (vprof, per instruction), and a 4-byte one in the generic chooser cost 24 cy/frame. Short spans, so
 // the run's pad stays small: rfCol..rfEdgeL whole (181 bytes) wanted 116.
 writeFileSync('./build/iray.hotloops.json', JSON.stringify(['cdda', 'asLp', 'obKLp', 'ogEnL', 'irq..irqTk', 'pmCl..ecJ', 'rfSt3..edP1',
-  ...(SLBR ? ['slA0..rfNext'] : []), ...(ISCASC ? ['isFTa..isDx', 'isFTd..isDn'] : [])]));
+  ...(SLBR ? ['slA0..rfNext'] : []), ...(PLANEH ? ['psF..psFE'] : ISCASC ? ['isFTa..isDx', 'isFTd..isDn'] : [])]));
 writeFileSync('./build/iray.bufsizes.json', JSON.stringify(Object.fromEntries(
   [...asm.matchAll(/^([a-zA-Z][a-zA-Z0-9_]*)\s*=\s*\$([0-9a-fA-F]+)\s*(?:;.*)?$/gm)]
     .map(m => [m[1], parseInt(m[2], 16)]).filter(([, a]) => a >= 0x0200)
@@ -30538,7 +31073,7 @@ try {
   // interpSpan's per-column bodies (ISCASC's two cascades and the 9th-bit handlers between them) are
   // laid out so every branch reaches; a promoted one would cost a cycle on every column that passes
   // it. (The once-a-span setup may promote: ~2 spans a frame.)
-  for (const e of r.listing.filter(e => e.len && e.at >= r.labels.isA1 && e.at < r.labels.isDn &&
+  if (!PLANEH) for (const e of r.listing.filter(e => e.len && e.at >= r.labels.isA1 && e.at < r.labels.isDn &&
                                      !(e.at >= r.labels.interpSpan && e.at < r.labels.isHdE)))
     if (/^\s*(?:\w+:\s*)?b(?:cc|cs|eq|ne|mi|pl|vc|vs)\s/i.test(e.src ?? '') && e.len !== 2)
       throw new Error(`interpSpan: "${e.src.trim()}" at ${hx16(e.at)} was promoted to a jmp: out of a branch's reach`);
