@@ -6,7 +6,7 @@ not a workload made up for the occasion, not fps timed from the host, not a sing
 "it looked fine". Each of those has produced a wrong answer at least once. The tools exist because
 the obvious way to check something was misleading.
 
-Six questions, six tools:
+Eight questions, eight tools:
 
 | question | tool | when |
 |---|---|---|
@@ -16,6 +16,8 @@ Six questions, six tools:
 | Are the shipped bytes unchanged? | `tools/ship.sh save`, then `tools/ship.sh` | cleanups that must emit the identical program |
 | Did this routine get faster or slower, by how many cycles? | `tools/vprof.mjs "level=n mode=spinf bench=N" --until benchEnd` (a rig parameter set) | optimisation A/B, below fpsr's 1-frame resolution |
 | Does the ray search (subdivision, pivot prediction) cast fewer rays, per kind of motion? | `node tools/pivlab.mjs "" "FLAG=x"` | any change to where rays are cast |
+| Did the SLOW frames get slower -- the ones near walls and corners that a player feels? | `node tools/tailbench.mjs BASE_RIG NEW_RIG` (3 hard views a level, `tools/tail-poses.txt`) | renderer speed changes, beside fpsr: a mean can rise while the worst frames get worse |
+| Where did one slow frame's cycles go? | `RIG=... node tools/frameprof.mjs "<rig set>" FRAME` | after frametime/tailbench names a slow frame |
 
 ## The ending: `endcheck.mjs`
 
@@ -30,7 +32,11 @@ THE SWAY (src/end-warp.mjs, 2026-11-30) loses no frame while that gust crosses -
 stopwatch, with the canopy's updates a second printed beside it -- then follows REBOOT to the game's
 entry with the PAL flag intact. It waits for the game's `endGo` before setting any breakpoint on IEND
 or ITRE: they load over memory the game runs code in, and until 2026-11-30 a breakpoint on one of
-their addresses was now and then hit by the game first ("the hold is 255 s" on a disk run). (Until 2026-11-16 gusts ran during the dissolve, and one at its
+their addresses was now and then hit by the game first ("the hold is 255 s" on a disk run). And the
+stop at `endGo` must itself be the game's: during the boot the loader runs code at whatever address it
+likes, endGo's now and then, which gave "IEND read palF = 255" in most runs on 2026-12-14 (found by
+tfisher98). A stop there counts only when the bytes at `endGo` are the ones this build emitted (read
+from `build/iray.prg`); 50 stops without them fails the run. (Until 2026-11-16 gusts ran during the dissolve, and one at its
 full-speed end overran frames: 2-8 of 387 lost on NTSC, 0-16 of 322 on PAL. The gusts now wait.) About 20-40 s; exit 1 on any failure.
 
 ## 1. Functionality and fps: `fpsr.mjs suite`
@@ -287,10 +293,49 @@ on CIA2's timers.
   every segment; cast cycles moved by up to 0.3k and one segment's fps by 0.5 (layout, and no
   music IRQ). It writes `build/pivlab.d64`, never `lest-c64.d64`.
 
+## 6. Frame-time tails: `frametime.mjs`, `tailbench.mjs`, `frameprof.mjs`
+
+(Contributed by tfisher98, 2026-12.) fpsr counts frames, and a count is a mean: a change can save 50
+cycles on most frames and add 2,000 on the few near a corner, raise the fps, and still feel worse.
+These tools time EACH frame.
+
+```
+RIG=build/rig.json node tools/frametime.mjs "level=1 mode=walkf bench=300" [--out a.json] [--cmp b.json]
+node tools/tailbench.mjs ../base/build/rig.json build/rig.json       # base -> new, ~5 minutes
+RIG=build/rig.json node tools/frameprof.mjs "level=4 mode=spinf bench=100 angfreeze=1 px=044d py=0a80 pa=b6" 5
+```
+
+- **frametime** times a fixed workload (`mode=spinf`/`walkf`, `bench=n`) frame by frame with VICE's
+  stopwatch, from `rgGo`: per frame the **work** (CPU cycles the frame needed: the interval between
+  frames minus the time spent in subFin's `flipWait`) and **shown** (whole raster frames each picture
+  stayed up, read at `flShown` in the IRQ). It prints p50/p95/p98/max. Shown's spread is the stutter:
+  2,2,2,4,2 reads worse than 3,3,3,3 at a better mean. Leave `fallnow` out: a fall runs at `fwait`'s
+  fixed rate and says nothing about the renderer.
+- **tailbench** runs frametime on both rigs at each line of `tools/tail-poses.txt`: three hard views a
+  level, each a 100-frame spin through its worst angle. It pools the frames per level and overall.
+  Deterministic: a build against itself gives the same numbers to the cycle. A pose is counted only
+  if both sides recorded it; any dropped pose is printed and the run exits 1.
+- **frameprof** profiles ONE frame (mnext to mnext, frame numbers as frametime counts them): VICE's
+  flat profile by self cycles, named from the rig's symbols. For the frame a tails run says is slow;
+  vprof's window profile loses one bad frame among the easy ones.
+- **Where the poses come from:** `poses.mjs` lists candidates from the maps (0.3 cells off walls, in
+  inside corners, past convex corners: as close as the collision radius lets play get);
+  `viewscan.mjs` times a full turn at every candidate in one rig boot per level (~25 minutes for all
+  ten); `tailpick.mjs` keeps the 3 worst per level, each spin starting 15 frames before its worst
+  angle. The worst ANGLE was found on the renderer of 2026-12 and moves when the renderer changes;
+  the poses themselves come from the maps. Rescan after a large renderer change, not every time.
+
 ## Rules
 
 - **Cap every emulator run.** The tools carry their own caps. A run you start by hand gets
   `perl -e 'alarm 60; exec @ARGV' ...`. Never `pkill` VICE: the user may have one open.
+- **Monitor ports come from the OS (2026-12, `freePort` in vice.mjs).** No tool uses a fixed port, so
+  two runs can go side by side, and beside an interactive VICE with its monitor on. The price: an
+  emulator leaked by an earlier run no longer blocks the next one, so nothing announces it. If runs
+  slow down, `pgrep -fl x64sc`, and kill only the pids you started.
+- **Windows: test VICEs run on a hidden desktop** (`tools/deskspawn.cs`, built on first use with
+  .NET Framework 4's compiler) so they can't take the keyboard focus mid-suite. `VICESHOW=1` shows
+  them. Elsewhere, VICE starts as before.
 - **Build the reference, don't remember it.** A baseline is a run of the same tool on the
   reference revision, made now: a worktree for regress.sh, a save for ship.sh, a suite run for
   fpsr.

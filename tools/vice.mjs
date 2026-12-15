@@ -15,6 +15,7 @@
 //   buildDisk(envStr, d64)         run build-iray.mjs to d64; returns { out, syms, addrOf } or exits.
 //                                  syms comes from iray.syms.json only if it was written BY THIS build.
 //   portHeld(port)                 pids listening on a TCP port ('' if none)
+//   freePort()                     a TCP port no one is listening on, from the OS, for VICE's monitor
 //   LAUNCH_FLAGS                   the drive/loader flag set every warp run needs (see the note)
 //   launch(args, opts)             spawn x64sc in its own process group; returns { pid, kill }.
 //                                  The group is killed on normal exit, Ctrl-C, SIGTERM, an uncaught
@@ -24,7 +25,7 @@
 //   session(port, cmds)            one-shot: connect (stops the CPU), run cmds, resume
 import { fileURLToPath } from 'url';   // a FILE path: .pathname is URL-encoded (a space is %20)
 import { execSync, spawn } from 'child_process';
-import { readFileSync, statSync, writeFileSync, mkdtempSync, openSync, existsSync } from 'fs';
+import { readFileSync, statSync, writeFileSync, mkdtempSync, openSync, existsSync, mkdirSync, readdirSync } from 'fs';
 import net from 'net';
 import { tmpdir, homedir } from 'os';
 import { join } from 'path';
@@ -88,6 +89,26 @@ export const portHeld = port => IS_WIN
       .filter(f => f[3] === 'LISTENING' && f[1]?.endsWith(':' + port)).map(f => f[4]))].join('\n')
   : execSync(`lsof -nP -iTCP:${port} -sTCP:LISTEN -t 2>/dev/null || true`).toString().trim();
 
+// A port for one run's monitor, from the OS: listen on port 0, read the port it handed out, close.
+// Every tool used a FIXED port (6510, or one derived from the pid), so a run could start while the
+// last run's emulator was still letting go of it -- three of one suite's recordings failed with
+// "port 6510 is held" on 2026-12-11 -- and none could run beside another, or beside an interactive
+// VICE with its monitor on. Each run asks for its own now. (Between the close and VICE's bind the
+// port could in principle be handed to someone else. The OS picks from a range of thousands --
+// roughly in rotation on Windows, at random on macOS -- so a reuse within those milliseconds is not a
+// practical worry on either.)
+//
+// What this gives up: a FIXED port, refused while held, also caught an emulator LEAKED by an earlier
+// run (probe.mjs: one cost an afternoon of reads from the wrong machine). A fresh port can never
+// connect to a leaked emulator, which was the harm; but leaked ones no longer stop the next run
+// either. If runs slow down or the machine fills up: pgrep -fl x64sc.
+export const freePort = () => new Promise((res, rej) => {
+  const s = net.createServer();
+  s.unref();
+  s.on('error', rej);
+  s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => res(port)); });
+});
+
 // THE DRIVE FLAGS (see probe.mjs's 2026-09-25 note): Krill's loader talks to a REAL 1541, so the true
 // drive is ON and the kernal-trap loader OFF -- with the trap loader the boot stalls after the quote
 // screen. -autostart-handle-tde makes autostart use that drive. Passed explicitly every time because
@@ -110,6 +131,38 @@ const hookExit = () => {
     process.on(sig, () => { killAll(); process.exit(sig === 'SIGINT' ? 130 : 143); });
   process.on('uncaughtException', e => { killAll(); console.error(e?.stack ?? e); process.exit(1); });
   process.on('unhandledRejection', e => { killAll(); console.error(e?.stack ?? e); process.exit(1); });
+};
+
+// ---- Windows: the emulator on a desktop of its own ----
+// A test VICE took the keyboard focus for its whole run even with -minimized (and windowsHide did not
+// stop it: GTK activates the window after its first ShowWindow), so a key typed elsewhere during a
+// suite went into the emulated C64 -- into the run. deskspawn.exe starts it on a separate desktop that
+// is never displayed: nothing there can take this one's focus or input. It waits for VICE and exits
+// with its code, hands VICE its stdout/stderr, and VICE is its child, so lifetimes, logs and the
+// taskkill /T below are unchanged. The monitor, warp and screenshots work from VICE's own frame
+// buffer: a still taken there is byte-identical to one taken on screen (2026-12-11).
+// Built here on first use with the C# compiler in every Windows' .NET Framework 4; if that fails the
+// launch falls back to the plain one, with a warning. VICESHOW=1 shows the emulator as before.
+let deskExe;
+const deskSpawn = () => {
+  if (deskExe !== undefined) return deskExe;
+  deskExe = null;
+  if (!IS_WIN || process.env.VICESHOW === '1') return deskExe;
+  try {
+    const src = join(ROOT, 'tools', 'deskspawn.cs'), exe = join(ROOT, 'build', 'tmp', 'deskspawn.exe');
+    let fresh = false;
+    try { fresh = statSync(exe).mtimeMs >= statSync(src).mtimeMs; } catch {}
+    if (!fresh) {
+      mkdirSync(join(ROOT, 'build', 'tmp'), { recursive: true });
+      const fw = join(process.env.WINDIR ?? 'C:\\Windows', 'Microsoft.NET', 'Framework64');
+      const v4 = readdirSync(fw).filter(d => /^v4\./.test(d)).sort().pop();
+      execSync(`"${join(fw, v4, 'csc.exe')}" /nologo /out:"${exe}" "${src}"`, { stdio: 'pipe' });
+    }
+    deskExe = exe;
+  } catch (e) {
+    console.error(`vice.mjs: no deskspawn (${String(e.message).split('\n')[0]}): VICE will open on this desktop and may take the focus`);
+  }
+  return deskExe;
 };
 
 // opts: { config: path|true (a private empty vicerc; default true), log: path, hardCapMs, label }
@@ -137,7 +190,10 @@ export const launch = (args, opts = {}) => {
   // ~/.config/vice/vicerc -- and if that says SaveResourcesOnExit=1, SAVES each run's
   // test flags into it. 2026-12-11: a wrapper that put -directory first left the user's VICE with 3.10's
   // ROM directory, no sound and a PAL video chip.
-  const proc = spawn(X64, [...cfgArgs, ...romArgs, ...args], { stdio: ['ignore', out, out], detached: true });
+  // (deskspawn passes its arguments through in order, so -config stays first.)
+  const desk = deskSpawn();
+  const proc = desk ? spawn(desk, ['lestvice', X64, ...cfgArgs, ...romArgs, ...args], { stdio: ['ignore', out, out], detached: true })
+    : spawn(X64, [...cfgArgs, ...romArgs, ...args], { stdio: ['ignore', out, out], detached: true });
   let dead = false, cap = null;
   const kill = () => {
     if (dead) return; dead = true; live.delete(kill);

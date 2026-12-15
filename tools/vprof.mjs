@@ -44,7 +44,7 @@
 import { writeFileSync, mkdtempSync, unlinkSync, existsSync, readFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { ROOT, buildDisk, portHeld, launch, LAUNCH_FLAGS, textMonitor, session } from './vice.mjs';
+import { ROOT, buildDisk, freePort, launch, LAUNCH_FLAGS, textMonitor, session } from './vice.mjs';
 import { buildRig, patchRig, rigFiles, parseSet } from './rig.mjs';
 
 const args = process.argv.slice(2);
@@ -62,7 +62,7 @@ const UNTIL = opt('--until', '');
 const DUMP = opt('--dump', '');
 // --shot file.png (with --until): a PNG of the parked frame, for eyeballing a change that is not byte-identical.
 const SHOT = opt('--shot', '');
-const PORT = 6510;
+const PORT = await freePort();   // this run's own monitor port (see freePort)
 
 // ---- the disk: a patched rig (a rig parameter set), or a build of its own (build flags) ----
 // Either way lest-c64.d64 is never touched.
@@ -95,8 +95,6 @@ writeFileSync(lbl, Object.entries(SYMS).filter(([n, a]) => typeof a === 'number'
   .map(([n, a]) => `al C:${a.toString(16).padStart(4, '0')} .${n}`).join('\n') + '\n'
   + (RIGMODE && UNTIL ? `break ${addrOf('rgGo').toString(16)}\n` : ''));
 
-const held = portHeld(PORT);
-if (held) { console.error(`port ${PORT} is held by pid ${held} -- kill that process (not every x64sc)`); process.exit(2); }
 // launch() owns the emulator: its whole process group dies on exit, Ctrl-C, an error, or the cap.
 // The cap covers the whole run: --until mode waits for an event, not a wall-clock window.
 const CAP = (UNTIL ? 240 : SECS + 60) * 1000;
@@ -119,8 +117,11 @@ if (UNTIL) {
   if (RIGMODE) {                        // the rig: from the first frame of play on the level (rgGo)
     const go = addrOf('rgGo');          // (its checkpoint is already set, by -moncommands, so the
     let o = await m.cmd('r');           //   CPU may be parked on it already when this connects)
+    // Each x can come back short of rgGo with the boot still under way (a stop in the KERNAL's RAM
+    // test, $fd6e/$fd81), and how many it takes varies with the build: 20 was too few for some
+    // from 2026-12-11 on, and the run failed every time. The 240 s cap still ends a real hang.
     for (let k = 0; m.pcOf(o) !== go; k++) {
-      if (k > 20) throw new Error('never reached rgGo');
+      if (k > 5000) throw new Error('never reached rgGo');
       o = await m.cmd('x');
     }
     await m.cmd('delete');
