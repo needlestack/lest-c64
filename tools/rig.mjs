@@ -30,6 +30,9 @@
 //   angfreeze  1: the angels never step (ANGFREEZE).  svfreeze  1: level 9's sentries stand and
 //              never spark (SVFREEZE).
 //   angat      x,y: every angel starts in cell (x, y) (ANGAT, whole cells: ANGAT=3.5,4.5 is 3,4).
+//   wallat     w,n: the level's wall w toggles on frame n-1, 2n-1, ... of play (n a power of two, 8 or
+//              more: the collapse takes 4 frames), out with its collapse, then back (2026-12-15:
+//              regress's door workload; nothing else opens a door).
 //   die        n: entity n (an angel) has already cornered you (DIETEST's mark).
 //   dietest    1: the DIETEST build's scenario, its defaults included: the boot level's first angel
 //              has cornered you (die), every angel at cell 3,4 (angat), the pose 0480,0480 facing
@@ -51,7 +54,7 @@ const hex = (v, what) => {
 };
 const MODES = { idle: 0, spin: 1, walk: 2, walkb: 3, spinf: 4, walkf: 5 };
 const KNOWN = new Set(['level', 'mode', 'at', 'for', 'legs', 'inset', 'px', 'py', 'pa', 'paf', 'noshock',
-  'bench', 'fallnow', 'fallhold', 'angfreeze', 'svfreeze', 'angat', 'die', 'dietest']);
+  'bench', 'fallnow', 'fallhold', 'angfreeze', 'svfreeze', 'angat', 'die', 'dietest', 'wallat']);
 
 // params -> { field key: [bytes] }. Only what was given; the rest keep the disk's defaults.
 // `rig` (the json) is needed only for dietest, whose angel is the build's own.
@@ -113,6 +116,12 @@ export function encode(p, rig = null) {
     out.angat = [x, y];
   }
   if (p.die !== undefined) byte('die', +p.die, 0, 127);
+  if (p.wallat !== undefined) {
+    const [w, n] = String(p.wallat).split(',').map(Number);
+    if (!(Number.isInteger(w) && w >= 0 && w < 16)) throw new Error(`rig: wallat=${p.wallat}: want w,n with w a wall id`);
+    if (!(n >= 8 && n <= 256 && (n & (n - 1)) === 0)) throw new Error(`rig: wallat=${p.wallat}: want n a power of two, 8..256 (a collapse takes 4 frames)`);
+    out.wallat = [(n - 1) & 255, (n - 1) & 255, w];
+  }
   return out;
 }
 

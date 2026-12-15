@@ -172,13 +172,19 @@ entered by a real fall from level 1, and **frame 0 is the first frame of play on
 
 - **Frames**: `frames.mjs` records the displayed screen after every rendered frame of a mover
   that steps a fixed amount per rendered frame (`mode=walkf`), from frame 0 to `bench`, and
-  `framecmp.mjs` compares the runs. Five workloads:
+  `framecmp.mjs` compares the runs. Six workloads:
   - a level-1 walk (`level=1 mode=walkf bench=300`)
   - levels 1→2 with two forced falls (`fallnow=128`): the drop, the level load, and level 2
   - the hub, level 4
   - falls out of level 4 (4→5→4) and out of level 8 (8→9): their wall mark and orb shadow are
     level code that restores the shared charset and orb ladder on the way out (`lxBye`), and no
     other workload leaves either level
+  - a door (2026-12-15): level 8's wall 0 toggled every 8 frames (`wallat=0,8`, a rig parameter
+    added for this) while spinning in front of it, so it collapses at many angles: `wallSink` and
+    `wsBeh`'s casts of what stands behind it. No other workload opens a door, so PR #6's change to
+    those casts was invisible to regress. `angfreeze=1`: the open door re-routes the angel, which
+    otherwise corners the player around frame 145. (A profile of this run shows a root context
+    `fce2`: no code runs there -- a breakpoint never fires -- it is VICE's profiler naming.)
 - **Stills**: a patched rig disk run to a fixed cycle count (`vicerun.mjs -limitcycles -exitscreenshot`),
   compared pixel for pixel:
   - levels 5, 6, 7, 8 and 9 at their starts (`angfreeze=1`; level 9 with `svfreeze=1`: its sentries
@@ -193,7 +199,7 @@ build can show them in a different number of frames. A reference frame that is w
 in the new run fails. A frame the new run draws EXTRA is not checked at all: IN ORDER cannot tell a
 legitimate in-between frame of a faster fall from a corrupt one (the outside review, 2026-11-16,
 inserted a garbage frame and it passed). So IN ORDER is a weaker pass than IDENTICAL; for the changes
-regress is for, which should not alter timing, expect IDENTICAL and look into an IN ORDER. It takes 2 builds and 24 emulator runs, about 5 minutes (2026-11-14,
+regress is for, which should not alter timing, expect IDENTICAL and look into an IN ORDER. It takes 2 builds and 26 emulator runs, about 5 minutes (2026-11-14,
 the tree against itself: 272 s, the two rig builds at once about half of it).
 
 It never writes `lest-c64.d64`. Until 2026-11-14 its last step was a plain build "to leave the tree

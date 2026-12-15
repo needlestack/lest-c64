@@ -10595,8 +10595,30 @@ ${RG_FL}; ---- rgFrm / fnTest: the frame loop's \`jsr maStep\` is \`jsr rgFrm\` 
 ; always takes exit 0, because hlv IS 0 whenever it can fire (boot and every drop's end clear it,
 ; and only a fall in progress sets it) -- so it ends in lkGo's tail, which stands us on exit 0.
 rgFrm:  jsr maStep
-        jmp fnTest
-${RG_FL}fnTest: lda iterLo              ; FALLNOW=n: on frame n-1, 2n-1, ... of play: rgFnM = rgFnC = n-1.
+${WALL_MECH ? '        jsr wlTest              ; WALLAT first: a wall toggle never lands on a forced fall\'s frame anyway\n' : ''}        jmp fnTest
+${WALL_MECH ? `${RG_FL}; ---- wlTest: WALLAT=w,n (2026-12-15) -- wall w toggled on frame n-1, 2n-1, ... of play ----
+; What seating its orbs does, minus the level's own reaction (lxSock): wallTog, so the door
+; collapses over WS_N frames (wallSink, and wsBeh casting what stands behind it) and the next
+; toggle puts it back. It exists for regress: no other workload ever opens a door, so a change to
+; the collapse's casts was untested (PR #6, wbCast). Off: rgWlC = $ff with rgWlM = 0, as FALLNOW.
+; Only on the rig's level (rgSt), and never mid-collapse (wsN), so a toggle can't cut one short.
+; Three short runs, jmp to jmp (RG_SPLIT).
+wlTest: lda iterLo
+        and rgWlM
+        cmp rgWlC
+        bne wlNo
+        jmp wlT2
+wlNo:   rts
+${RG_FL}wlT2:   lda rgSt                ; 0: still on level 1, before the fall to the rig's level
+        beq wlN2
+        lda wsN                 ; a collapse still running: let it finish
+        bne wlN2
+        jmp wlT3
+wlN2:   rts
+${RG_FL}wlT3:   lda rgWlW
+        sta wsWall
+        jmp wallTog             ; tail call: out (the collapse), or back if it is already out
+` : ''}${RG_FL}fnTest: lda iterLo              ; FALLNOW=n: on frame n-1, 2n-1, ... of play: rgFnM = rgFnC = n-1.
         and rgFnM               ;   Off: rgFnC = $ff with rgFnM = 0, which no masked frame matches.
         cmp rgFnC               ;   Not before the rig's level: frame 0 is its landing (rgGo), and
         bne fnDone              ;   rig.mjs refuses n < 4 off level 1, whose frames 0-1 come first.
@@ -10666,7 +10688,10 @@ ${RG_DL}rgFrz:  !byte 0                 ; bit 6 ANGFREEZE (rgAng), bit 7 SVFREEZ
 rgDie:  !byte $ff               ; DIETEST: the angel that has cornered you from frame 0 ($ff: none)
 rgAgX:  !byte $ff               ; ANGAT: every angel starts at cell (x, y) ($ff: where it stands)
 rgAgY:  !byte 0
-`;
+${WALL_MECH ? `${RG_DL}rgWlM:  !byte 0                 ; WALLAT=w,n: n-1, and the frame it must match...
+rgWlC:  !byte $ff               ;   ...also n-1 ($ff: never -- no wall toggled)
+rgWlW:  !byte 0                 ;   ...and w, the level's local wall id
+` : ''}`;
 let asm = `
 ; ---- THE LEVEL IS NOT IN THIS IMAGE ----
 ; Every per-level table is an EQUATE into the slot at ${hx16(SLOT_AT)}, in manifest order, mapT first
@@ -31429,6 +31454,8 @@ try {
       ['freeze', 'rgFrz', 1, 'bit 6: ANGFREEZE (the angels never step); bit 7: SVFREEZE (level 9\'s sentries stand, never spark)'],
       ['die', 'rgDie', 1, 'DIETEST: this entity (an angel) has cornered the player from frame 0 of play ($ff: none)'],
       ['angat', 'rgAgX', 2, 'ANGAT: every angel starts at cell [x, y] ($ff in x: where the level puts it)'],
+      // 2026-12-15: a door's collapse, for regress (wlTest)
+      ...(WALL_MECH ? [['wallat', 'rgWlM', 3, 'WALLAT: [n-1, n-1, w] -- toggle wall w on frame n-1, 2n-1, ... of play, n a power of two ([0, $ff, 0]: none)']] : []),
     ];
     const fields = RIG_FIELDS.map(([key, label, size, what]) => {
       const addr = r.labels[label];

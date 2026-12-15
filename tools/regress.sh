@@ -14,19 +14,24 @@
 # Each workload is a rig PARAMETER SET (rig.mjs's keys); a level other than 1 is entered by a real fall
 # from level 1, and frame 0 is the first frame of play on it.
 #   FRAMES  frames.mjs records the displayed screen after every rendered frame of a fixed mover
-#           (walkf: forward a fixed step per rendered frame), compared by framecmp.mjs. Five
+#           (walkf: forward a fixed step per rendered frame), compared by framecmp.mjs. Six
 #           workloads: a level-1 walk; level 1 with forced falls (fallnow), which is the drop, the
 #           level load and level 2; the hub, level 4; and falls OUT of level 4 (4->5->4) and level 8
 #           (8->9). Those two since 2026-11-13, when level 4's wall mark and level 8's orb shadow
 #           became level code that puts the shared art back on the way out (lxBye): nothing else
 #           leaves either level.
+#           And a DOOR (2026-12-15): level 8's wall 0 toggled every 8 frames (wallat) while spinning in
+#           front of it, so it collapses at many angles -- wallSink, and wsBeh's casts of what stands
+#           behind it. No other workload ever opens a door: PR #6 changed those casts (wbCast) and
+#           regress could not see them. angfreeze because the open door re-routes the angel, which
+#           corners the player by frame ~145 otherwise.
 #   STILLS  a screenshot at a fixed cycle count, compared pixel for pixel: levels 5, 6, 7, 8 and 9 at
 #           their starts, a fall held mid-drop (fallhold), and the death scene's picture (dietest:
 #           already cornered, then spin to face the angel). Level 8 since 2026-10-14, when its
 #           flicker became LEVEL CODE (loaded with the level, reached through lxTick): the tube's
 #           random sequence advances once per raster-locked tick, so the inks at a cycle count are
 #           the same in any two rigs that reach the level in the same time.
-# 2 builds and 24 emulator runs, each capped. Level 9 (2026-10-15) with svfreeze: its sentries glide and
+# 2 builds and 26 emulator runs, each capped. Level 9 (2026-10-15) with svfreeze: its sentries glide and
 # spark on the 60Hz clock, so its still is only comparable with them held. Exit 1 if anything differs.
 # It never writes lest-c64.d64 (2026-11-14): its last step used to be a plain build "to leave the tree
 # as a plain build leaves it", which overwrote the disk the user plays. The rigs are build/regress-rig.*.
@@ -81,6 +86,7 @@ FRAMES=(
   "level=4 mode=walkf bench=300"
   "level=4 mode=walkf bench=400 fallnow=128"
   "level=8 mode=walkf bench=200 fallnow=128"
+  "level=8 mode=spinf bench=300 px=0c80 py=0580 pa=00 angfreeze=1 wallat=0,8"
 )
 for w in $FRAMES; do
   t=${w//[^A-Za-z0-9]/_}
