@@ -14839,8 +14839,8 @@ psPl:   ldy faceIdT,x           ; the run (X = spanL: a marched column, so its e
         tya
         and #$1f                ; the plane's coordinate, whole cells (AND keeps the borrow)
         ldy #$00                ; axis 0: x
-        ldx #$00                ; e = 0, and psSg's 0 (both loads keep the borrow, and they go
-        sbc px+1                ;   BEFORE the sbc so its flags reach psPD: the high byte stays in A)
+        ldx #$00                ; e = 0 (both loads keep the borrow, and they go BEFORE the sbc
+        sbc px+1                ;   so its flags reach psPD: the high byte stays in A)
         jmp psPD
 psPY:   lda #$00
         sec
@@ -14851,9 +14851,8 @@ psPY:   lda #$00
         ldy #$01                ; axis 1: y
         ldx #$00
         sbc py+1
-psPD:   sty psAx                ; (A = dp's high byte, the flags its own)
-        bmi psNeg               ; the plane at a smaller coordinate than the player: negate (below)
-        stx psSg                ; psSg: $80 when the plane is at a SMALLER coordinate than the player
+psPD:   bmi psNeg               ; the plane at a smaller coordinate than the player: negate (below)
+        sty psK                 ; k = the axis (the near side; sty keeps the flags)
         ; ---- normalise: dp = n * 2^e, n in 128..255 (psD becomes n), ROUNDED ----
 psNorm: beq psNL                ; (X = e = 0; the high byte in A, Z its own)
 psNR:   inx                     ; a cell or more: shift right until the high byte is gone, which
@@ -14867,10 +14866,11 @@ psNR:   inx                     ; a cell or more: shift right until the high byt
         bcs psNd                ; ...unless n is 255 already
         sta psD
         bcc psNd                ; always
-psNeg:  eor #$ff                ; -dp: the high byte's complement, plus 1 if the low byte is 0
+psNeg:  iny
+        iny
+        sty psK                 ; k = the axis + 2: the plane at a smaller coordinate than the player
+        eor #$ff                ; -dp: the high byte's complement, plus 1 if the low byte is 0
         tay
-        lda #$80
-        sta psSg
         lda #$00
         sec
         sbc psD
@@ -14888,29 +14888,75 @@ psNL1:  cmp #$80
         dex                     ; e = -1
 psNd2:  sta psD
 psNd:   stx psE
-        ; ---- along and across for this axis (phFrame), each times the side ----
-        ldx psAx
-        lda phAl,x
-        sta psAl
-        lda phAlN,x
-        eor psSg
-        sta psAlN
-        lda phAc,x
-        sta psAc
-        lda phAcN,x
-        eor psSg
-        sta psAcN
         ; ---- |camX(spanL) * across| in 1/256 (rounded); across is the shared operand from here ----
+        ldx psK                 ; k = axis + 2 * side: phFrame's per-frame tables, by k
         ldy spanL
         lda pnCam,y
         tay
-        ldx psAc
+        lda phAc,x
+        sta psAc
+        tax
         jsr mul8
         asl plo                 ; round on the low byte's top bit
+        adc #$00                ; = |camX(spanL) * across|
+        ; ---- dir(spanL) = along + camX(spanL) * across, signed, in 1/256 ----
+        ; With sa and st the along and across terms' signs (each times the side), dir = sa |along|
+        ; + st T = sa (|along| + sa st T): the sum on the magnitudes, then negated if sa is (rare).
+        tay                     ; T
+        ldx psK
+        lda spanL
+        cmp #${hx(NLOG / 2)}             ; columns left of the axis have camX < 0
+        lda phAcN,x             ; the across term's sign, times the side
+        sta psAcN
+        bcs psDc
+        eor #$80
+psDc:   eor phAlN,x             ; ...relative to the along term's
+        bmi psDm
+        tya
+        clc
+        adc phAl,x
+        sta psDr
+        lda #$00
+        rol                     ; the high byte: the carry (and C clear again)
+        bcc psDs                ; always
+psDm:   tya                     ; |along| - T: + ~T + 1 is - T, with the same carry
+        eor #$ff
+        sec
+        adc phAl,x
+        sta psDr
+        lda #$00
+        sbc #$00                ; the high byte: 0, or $ff on a borrow
+psDs:   ldy phAl,x
+        iny
+        beq psD1                ; |along| 255 is 1.0: one more (rare, below)
+psD2:   ldy phAlN,x
+        bmi psDn                ; the along term negative: negate the lot (rare, below)
+psDe:   sta psDr+1
+        tay                     ; (the flags on the high byte: the paths in arrive with others)
+        bmi psDz                ; at or past grazing (rounding): edge-on here, height ~0
+        ora psDr
+        bne psSl
+psDz:   lda #$01
+        sta psDr
+        lda #$00
+        sta psDr+1
+        beq psSl                ; always
+psD1:   inc psDr                ; (255 read as 256: the sum is one short)
+        bne psD2
+        clc
+        adc #$01
+        bcc psD2                ; always (the high byte is 0..2 here)
+psDn:   tay                     ; -(high:psDr): the complement, plus 1 if the low byte is 0
+        lda #$00
+        sec
+        sbc psDr
+        sta psDr
+        tya
+        eor #$ff
         adc #$00
-        sta psT
+        jmp psDe
         ; ---- the slope, 8.8 per column: T2[n] * |across| >> (15+e), signed ----
-        ldy psD
+psSl:   ldy psD
         lda pnT2-128,y
         tay
         jsr mul8_samex          ; T2 low * |across|
@@ -14982,53 +15028,7 @@ psQs:   lda psAcN               ; the slope's sign is the across term's (times t
         lda #$00
         sbc psS2
         sta psS2
-psQ4:   ; ---- dir(spanL) = along + camX(spanL) * across, signed, in 1/256 ----
-        ldx #$00
-        lda psAl
-        cmp #$ff                ; 255 is 1.0 (see above)
-        bne psDa
-        inx
-        lda #$00
-psDa:   sta psDr
-        stx psDr+1
-        lda psAlN
-        bpl psDb
-        lda #$00
-        sec
-        sbc psDr
-        sta psDr
-        lda #$00
-        sbc psDr+1
-        sta psDr+1
-psDb:   lda spanL
-        cmp #${hx(NLOG / 2)}             ; columns left of the axis have camX < 0
-        lda psAcN
-        bcs psDc
-        eor #$80
-psDc:   ora #$00
-        bmi psDm
-        lda psDr
-        clc
-        adc psT
-        sta psDr
-        lda psDr+1
-        adc #$00
-        sta psDr+1
-        jmp psDe
-psDm:   lda psDr
-        sec
-        sbc psT
-        sta psDr
-        lda psDr+1
-        sbc #$00
-        sta psDr+1
-psDe:   bmi psDz                ; at or past grazing (rounding): edge-on here, height ~0
-        ora psDr
-        bne psDok
-psDz:   lda #$01
-        sta psDr
-        lda #$00
-        sta psDr+1
+psQ4:
         ; ---- H(spanL) = (T1[n] >> e) * dir, 8.16 (e = -1: dir * 2 instead) ----
 psDok:  ldy psD
         lda pnT1-128,y
@@ -15261,7 +15261,9 @@ phFrame:lda paqH
         ldx paqL                ; the angle mod 512 is under 256: |cos| reads straight...
         lda qcosT,x
         sta phAl                ; (x: along = |cos|)
+        sta phAl+2              ;   (each magnitude for both sides, k and k + 2)
         sta phAc+1              ; (y: across = |cos|)
+        sta phAc+3
         lda #$00                ; ...and |sin| = |cos(a - 256)| folds: 256 - paqL (256 itself: 0)
         sec
         sbc paqL
@@ -15269,12 +15271,16 @@ phFrame:lda paqH
         tax
         lda qcosT,x
 pfSz:   sta phAl+1
+        sta phAl+3
         sta phAc
+        sta phAc+2
         jmp pfTS
 pfC2:   ldx paqL                ; 256..511: |sin| reads straight, |cos| folds
         lda qcosT,x
         sta phAl+1
+        sta phAl+3
         sta phAc
+        sta phAc+2
         lda #$00
         sec
         sbc paqL
@@ -15282,7 +15288,9 @@ pfC2:   ldx paqL                ; 256..511: |sin| reads straight, |cos| folds
         tax
         lda qcosT,x
 pfC0:   sta phAl
+        sta phAl+2
         sta phAc+1
+        sta phAc+3
 pfTS:   ldx #$00
         lda paqH
         clc
@@ -15292,29 +15300,31 @@ pfTS:   ldx #$00
         ldx #$80
 pfCp:   stx phAlN
         stx phAcN+1
+        txa                     ; the far side (k + 2): each sign flipped
+        eor #$80
+        sta phAlN+2
+        sta phAcN+3
         ldx #$80
         lda paqH
         and #$02                ; sin < 0 for angles 512..1023 (y runs south)
         bne pfSp
         ldx #$00
 pfSp:   stx phAlN+1
+        stx phAcN+2
         txa
         eor #$80                ; x's across is -sin
         sta phAcN
+        sta phAlN+3
         rts
-phAl:   !byte 0,0               ; per axis (x, y): |along|, and its sign ($80 negative)
-phAlN:  !byte 0,0
-phAc:   !byte 0,0               ; |across| and its sign
-phAcN:  !byte 0,0
+phAl:   !byte 0,0,0,0           ; by k = axis (0 x, 1 y) + 2 * side: |along|, and its sign ($80
+phAlN:  !byte 0,0,0,0           ;   negative) times the side's
+phAc:   !byte 0,0,0,0           ; |across| and its sign, the same way
+phAcN:  !byte 0,0,0,0
 psD:    !byte 0,0               ; dp, then n
-psAx:   !byte 0                 ; 0 an x-plane, 1 a y-plane
-psSg:   !byte 0                 ; $80: the plane is at a smaller coordinate than the player
+psK:    !byte 0                 ; k = axis (0 x-plane, 1 y-plane) + 2 if the plane is at a smaller coordinate
 psE:    !byte 0                 ; the exponent e
-psAl:   !byte 0
-psAlN:  !byte 0
 psAc:   !byte 0
 psAcN:  !byte 0
-psT:    !byte 0
 psDr:   !byte 0,0
 psU:    !byte 0,0
 psH:    !byte 0,0,0,0
