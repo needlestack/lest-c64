@@ -8949,6 +8949,11 @@ const SPLITLINE = 150;
 const HUDROW = 1;
 const hx = n => '$' + n.toString(16).padStart(2, '0');
 const hx16 = n => '$' + n.toString(16).padStart(4, '0');
+// A VICE LABEL FILE beside each syms.json: `ll "build/iray.lbl"` in the monitor, or x64sc -moncommands.
+// One "al C:xxxx .name" per label, by address. The engine, the ending's two modules and the cart boot
+// each get their own: they run at overlapping addresses, so load only the one being debugged.
+const writeLbl = (path, labels) => writeFileSync(path, Object.entries(labels).sort((a, b) => a[1] - b[1])
+  .map(([n, v]) => `al C:${v.toString(16).padStart(4, '0')} .${n}\n`).join(''));
 
 // ---- THE PER-LEVEL TABLES, IN ONE PLACE ----
 // Everything whose CONTENT depends on the map. Established by diffing every data label between a
@@ -12295,9 +12300,9 @@ ${PROFSUB ? '        jsr pfT12              ; ray: hit + height + the stores\n' 
         ; span setup happens once per face instead of once per interval.
 subDn:${PROFILE && !PROFILE1 ? `
         jsr pfT2                ; closes subLp's span-stack machine before the sort` : ''}
-        lda #$00                ; the first face always starts at column 0
-        sta spanL
-        sta bcur
+        ldx #$00                ; the first face always starts at column 0 (X = bcur, for subEmt)
+        stx spanL
+        stx bcur
         lda nbnd
         beq subOne              ; no delimiters: the whole screen is one face
                                 ; (bndT is in column order: the sweep finds them left to right)
@@ -12711,7 +12716,15 @@ pvcD:   rts
 
 ` : ''}
 subFin:
-${PROFILE && !PROFILE1 ? '        jsr pfT2              ; cast + interpolate + seams (prepCells is folded in here)\n' : ''}        jsr flipWait            ; THE PIPELINE'S ONE WAIT (see flSub): everything from here on draws
+${PROFILE && !PROFILE1 ? '        jsr pfT2              ; cast + interpolate + seams (prepCells is folded in here)\n' : ''}        ; ---- ahead of the wait: work that only reads this frame's cast and the game state ----
+        ; None of these writes what the flip publishes (pd11, the splits, pCh0-2, colT/colF, dieSt,
+        ; the sprite shadows osFlush copies) or the buffer still on show, and none reads the
+        ; projection, so they can run while the last frame waits to go up rather than after: the
+        ; time spent in flipWait is what they come out of. (Until 2026-12-14 they ran after
+        ; angStep.) The order between them is kept: the sink takes idT after lxDot.
+${SPRITES ? `        jsr bfsTick             ; a few cells of the angel distance map (see anPath): it sees a
+                                ;   carried orb put down a frame later than it did (orbKey is after)
+${ENTPROF ? '        jsr pfT11              ; bfsTick: the distance fill\n' : ''}` : ''}${LX_VECS.includes('lxDot') ? '        jsr lxDot               ; LEVEL CODE: brStr, new faces marked and a broken wall taken out (before the sink takes idT)\n' : ''}${WALL_DELTA ? '        jsr wallSink            ; a vanishing wall, mid-collapse: the projection now sees its heights\n' : ''}        jsr flipWait            ; THE PIPELINE'S ONE WAIT (see flSub): everything from here on draws
                                 ;   into, or publishes for, the buffer the LAST frame is still in
 ${SPRITES ? '' + (ENTPROF ? '        jsr pfT8              ; orbOccAll: every entity mask, every frame\n' : '') + (ANYFLOORDK ? `        jsr lvlSpr              ; the level's SHARED sprite inks, beside the projection
                                 ;   that decides what osFlush will write. The two have to land on
@@ -12721,7 +12734,7 @@ ${SPRITES ? '' + (ENTPROF ? '        jsr pfT8              ; orbOccAll: every en
                                 ;   reaches it -- and this must not run during one, or the idol in
                                 ;   your hands changes colour mid-descent. This half of the loop
                                 ;   is the half a fall skips, which is exactly the property wanted.
-` : '') + '        jsr orbMove             ; once a frame: project every candidate the cell lists\n' + (ENTPROF ? '        jsr pfT9              ; orbMove: the projection\n' : '') + '        jsr orbKey              ; SPACE: take the orb you are looking at, or put the carried one\n                                ;   down. AFTER orbMove, because that is what sets up the frame\n                                ;   trig and fractional-offset terms orbProj reads. Acting a frame\n                                ;   later than the press is invisible; projecting from last\n                                ;   frame pose would not be.\n' + (ENTPROF ? '        jsr pfT10              ; orbKey\n' : '') + '        jsr bfsTick             ; a few cells of the angel distance map; see anPath\n' + (ENTPROF ? '        jsr pfT11              ; bfsTick: the distance fill\n' : '') + (LX_VECS.includes('lxStep') ? '        jsr lxStep              ; LEVEL CODE: the sentries glide and spark (svStep), or the drone follows the angels (drStep)\n' : '') + (TESTRIG ? '        jsr rgAng               ; TESTRIG: angStep, unless the block freezes the angels (rgAng).' : '        jsr angStep             ;') + ' AFTER the projection, so orbSeenT describes THIS frame. Run\n                                ;   before it, the angel decided on last frame visibility and so\n                                ;   took one free step on the very frame you turned to face it --\n                                ;   it moved AS you looked, which reads as a pop. Its own step is\n                                ;   rendered next frame, which nobody can see.\n' : ''}${DIE ? '        jsr dieChk              ; the mark, and the moment they turn far enough to see it\n' : ''}${PROFILE && !PROFILE1 ? '        jsr pfT15              ; entities: orbMove, orbKey, angStep, dieChk\n' : ''}${process.env.NOCACHE === '1' ? '        jsr fallInv             ; NOCACHE=1: poison both run caches every frame, so renderSym\n                                ;   redraws all 40 columns in full. Slow, but it settles "is this\n                                ;   glyph stale?" in one run -- if an artefact survives this, the\n                                ;   caches are innocent and the renderer really did choose it.\n' : ''}${LX_VECS.includes('lxDot') ? '        jsr lxDot               ; LEVEL CODE: brStr, new faces marked and a broken wall taken out (before the sink takes idT)\n' : ''}${WALL_DELTA ? '        jsr wallSink            ; a vanishing wall, mid-collapse\n' : ''}${NOFILL ? '' : '        jsr renderSym\n        lda #$13                ; DEN on: there is a rendered frame to show now\n        sta pd11'}${PROFILE && !PROFILE1 ? '\n        jsr pfT4              ; renderSym alone' : ''}${SPRITES && ORBOCC ? '\n        jsr occStamp            ; AFTER renderSym: it overwrites cells renderSym just drew' : ''}${PROFILE && !PROFILE1 && SPRITES && ORBOCC ? '\n        jsr pfT16              ; occStamp: the partial-occlusion pass' : ''}
+` : '') + '        jsr orbMove             ; once a frame: project every candidate the cell lists\n' + (ENTPROF ? '        jsr pfT9              ; orbMove: the projection\n' : '') + '        jsr orbKey              ; SPACE: take the orb you are looking at, or put the carried one\n                                ;   down. AFTER orbMove, because that is what sets up the frame\n                                ;   trig and fractional-offset terms orbProj reads. Acting a frame\n                                ;   later than the press is invisible; projecting from last\n                                ;   frame pose would not be.\n' + (ENTPROF ? '        jsr pfT10              ; orbKey\n' : '') + (LX_VECS.includes('lxStep') ? '        jsr lxStep              ; LEVEL CODE: the sentries glide and spark (svStep), or the drone follows the angels (drStep)\n' : '') + (TESTRIG ? '        jsr rgAng               ; TESTRIG: angStep, unless the block freezes the angels (rgAng).' : '        jsr angStep             ;') + ' AFTER the projection, so orbSeenT describes THIS frame. Run\n                                ;   before it, the angel decided on last frame visibility and so\n                                ;   took one free step on the very frame you turned to face it --\n                                ;   it moved AS you looked, which reads as a pop. Its own step is\n                                ;   rendered next frame, which nobody can see.\n' : ''}${DIE ? '        jsr dieChk              ; the mark, and the moment they turn far enough to see it\n' : ''}${PROFILE && !PROFILE1 ? '        jsr pfT15              ; entities: orbMove, orbKey, angStep, dieChk\n' : ''}${process.env.NOCACHE === '1' ? '        jsr fallInv             ; NOCACHE=1: poison both run caches every frame, so renderSym\n                                ;   redraws all 40 columns in full. Slow, but it settles "is this\n                                ;   glyph stale?" in one run -- if an artefact survives this, the\n                                ;   caches are innocent and the renderer really did choose it.\n' : ''}${NOFILL ? '' : '        jsr renderSym\n        lda #$13                ; DEN on: there is a rendered frame to show now\n        sta pd11'}${PROFILE && !PROFILE1 ? '\n        jsr pfT4              ; renderSym alone' : ''}${SPRITES && ORBOCC ? '\n        jsr occStamp            ; AFTER renderSym: it overwrites cells renderSym just drew' : ''}${PROFILE && !PROFILE1 && SPRITES && ORBOCC ? '\n        jsr pfT16              ; occStamp: the partial-occlusion pass' : ''}
 ${HUD ? `        jsr hudX                ; HUD=1: every readout -- raster count, LEVEL line, fps, X/Y/angle
 ` : ''}
 ${PROFILE && !PROFILE1 ? '        jsr pfT5              ; fps counter + readout\n' : ''}${PROFILE ? `        lda pfDone              ; 256 frames, so the average is just the top two bytes
@@ -24048,6 +24061,7 @@ hrsHit: tya
 ; It also handles entities that are not really there: a carried or hidden orb leaves its old cell
 ; unblocked, so it simply is not a 2 and is not seeded.
 bfsSeed:ldx #$00
+        ldy bfsTail
 bfsSdL: lda blkT,x
         cmp #$02
         bne bfsSdN              ; wall, floor, or an entity that is not here: not an obstacle
@@ -24055,11 +24069,11 @@ bfsSdQ: lda bfsD1,x             ; operand PATCHED to the work map
         cmp #$ff
         beq bfsSdN              ; wave 1 never reached this one either: nothing to expand from
         txa
-        ldy bfsTail
         sta bfsQ,y
-        inc bfsTail
+        iny
 bfsSdN: inx
         bne bfsSdL
+        sty bfsTail
         rts
 
 
@@ -24261,15 +24275,17 @@ ${ANG_REACT ? '        jsr rxGo                ; ANGREACT: the moment this fill 
         bcs bfsExp              ; 2 = the main wave, 3 = the deferred entity wave (see bfsSeed)
         ; ---- phase 1: clear the work map, 64 bytes a frame ----
         ldx bfsCl
-        ldy #64
+        stx bfsClS+1
+        ldy #63
         lda #$ff
 bfsClL: 
-bfsClS: sta bfsD1,x             ; operand PATCHED to the work map
-        inx
+bfsClS: sta bfsD1,y             ; operand PATCHED to the work map
         dey
-        bne bfsClL
-        stx bfsCl
-        txa                     ; STX SETS NO FLAGS -- without this the branch tested the Z the
+        bpl bfsClL
+        txa
+        clc
+        adc #64
+        sta bfsCl
         bne bfsRts              ;   clear loop exited on, which is always set, so the queue was
                                 ;   seeded after every 64-byte chunk instead of once the page
                                 ;   was done. X wrapping to 0 is what "finished" means here.
@@ -24312,13 +24328,13 @@ bfsExL: lda bfsHead
         sta bfsC
         inc bfsHead
         tax
-bfsLdC: lda bfsD1,x             ; operand PATCHED to the work map
-        clc
-        adc #$01
-        sta bfsND
+bfsLdC: ldy bfsD1,x             ; operand PATCHED to the work map
+        iny
+        sty bfsND
         ldy #$00
-bfsNbL: lda bfsC
         clc
+bfsNbL: lda bfsC
+        ; clc unneeded in loop as we enter with and loop on carry clear
         adc bfsDCT,y
         tax
         ; ---- blkT, NOT mapT: an orb is a real obstacle and the path has to go round it ----
@@ -30542,6 +30558,7 @@ try {
   if (END) {
     writeFileSync('./build/end.syms.json', JSON.stringify(END.iend.labels));   // IEND's labels, for a monitor session
     writeFileSync('./build/itre.syms.json', JSON.stringify(END.itre.labels));   // ...and ITRE's
+    writeLbl('./build/end.lbl', END.iend.labels); writeLbl('./build/itre.lbl', END.itre.labels);
     // IEND lands while the game is still running endGo, which called lvlLoad to load it: neither may
     // be under it. (Krill's resident is checked by ending-src.mjs: nothing there goes below $0800.)
     for (const l of ['endGo', 'lvlLoad', 'llName', 'nILV', ...(HAS_FLUTE ? ['fluteGot'] : [])])
@@ -30722,6 +30739,7 @@ try {
       hole: { stage: KSTAGE, length: holeLen, pages: Math.ceil(holeLen / 256) } });
     cartBytes = Buffer.from(cart.crt); cartFiles = cart.files;
     writeFileSync('./build/cart.syms.json', JSON.stringify(cart.labels));   // the cart boot's labels, for a monitor session
+    writeLbl('./build/cart.lbl', cart.labels);
     console.log(`cart: ${cart.files.length} files in ${cart.banks} banks (${(cart.crt.length / 1024).toFixed(0)}K .crt); ` +
                 `loader ${cart.loaderLen}/251 B at $0400, boot body ${cart.bodyLen} B at $0500`);
   }
@@ -31382,6 +31400,7 @@ try {
       dieTest: { level: LVL, angel: ORBS.findIndex(o => o.tall) } }, null, 1));
     console.log(`rig: ${fields.length} parameters at ${hx16(r.labels.rgBlk)} -> ${base}.json, ${base}.syms.json`);
   }
+  writeLbl(DIAG.length ? './build/iray.diag.lbl' : './build/iray.lbl', r.labels);   // the engine's, after compaction
   console.log(`ok: rays=${NLOG} org=$${r.org.toString(16)} end=$${r.end.toString(16)} bytes=${r.bytes.length} -> ${D64OUT}`
     + (DIAG.length ? `\nDIAGNOSTIC BUILD [${DIAG.join(' ')}] -- asm to ${asmPath}, not for fps numbers` : ''));
 } catch (e) { console.error('ASM ERROR:', e.message); process.exit(1); }
