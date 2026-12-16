@@ -10753,7 +10753,6 @@ baseHi  = $22
 paF     = $805b                  ; low byte of the 16-bit player angle; pa is the high
                                  ; $8060-$8073 are free: they held the sprite GRID walk and its
                                  ; debug capture, both gone with the six-sprite angel
-oqa     = $8074                  ; 9-bit angle being folded onto the quarter circle
 dtv     = $8050
 dtm     = $8059                  ; elapsed ticks scaled for movement, and for turning
 dtt     = $805a
@@ -11190,7 +11189,7 @@ lkArm   = $8066                  ; lvKey: 4 while 'L' is up, 1 once it came down
 dieArr  = $8070                  ; this death's turn and glide, in 60ths: one of DIE_ARRS
 dieQ    = $8071                  ; ...and which (0 front, 1 side, 2 back), times 24: dsPlan's row
 dieCy   = $8060                  ; ($8060-$8073 came free with the six-sprite angel; $8066-$8068 went to
-                                 ;   lkArm, markC and mvBmp, 2026-11-13, which had been sitting on oqa/dvQ0/dvQ1)
+                                 ;   lkArm, markC and mvBmp, 2026-11-13, which had been sitting on dvQ0/dvQ1)
 dieOff  = $858d                  ; the angel's column offset from centre, from the projection
 dieT0   = $858e                  ; frameCnt when they died: everything is measured from here
 dieTck  = $858f                  ; the last palette tick written, so a fill happens once
@@ -16617,22 +16616,16 @@ odbLp:  lda odb,x
         bne odbLp
         ` : ''}rts
 
-; qTrig: 9-bit angle in oqa -> |cos| of it, from the 256-byte quarter circle.
+; qTrig: 9-bit angle in carry (hi bit) and A -> |cos| of it, from the 256-byte quarter circle.
 ; |cos| mirrors about a quarter turn, so 256..511 reads back down the same table.
-qTrig:  lda oqa+1
-        beq qtLo
-        lda #$00                ; a >= 256: index 512 - a
-        sec
-        sbc oqa
-        beq qtZ                 ; a == 256 exactly -> cos is 0, and 256 is off the end
-        tax
+; input in Carry:A; output in A. Clobbers X, preserves Y.
+qTrig:  bcc qtLo
+        eor #$ff
+        adc #0   ; carry is set so adds 1
+        beq qtZ  ; a == 256 exactly -> cos is 0, and 256 is off the end
+qtLo:   tax
         lda qcosT,x
-        rts
-qtZ:    lda #$00
-        rts
-qtLo:   ldx oqa
-        lda qcosT,x
-        rts
+qtZ:    rts
 
 ; ---- osFlush: hand the frame's sprite state to the VIC, in the border ----
 ; Everything above only fills buffers. Writing $d000/$d001, a sprite pointer or a colour while
@@ -28578,38 +28571,32 @@ mrY:    !byte 0
 omTrig:
         ; |cos| and |sin| at quarter-unit resolution, folded out of one quarter circle.
         ; cos: a = paq mod 512.  sin: |sin(x)| = |cos(x + quarter turn)|, so a = (paq+256) mod 512.
-        lda paqL
-        sta oqa
         lda paqH
-        and #$01
-        sta oqa+1
+        lsr          ; hi bit of argument in carry
+        lda paqL
         jsr qTrig
         sta ocos
-        lda paqL
-        sta oqa
+        tay                     ; Y = |cos|
         lda paqH
-        clc
-        adc #$01
-        and #$01
-        sta oqa+1
+        eor #1       ; sin reads cos at a+256: the hi bit is the NEGATION of paqH bit 0
+        lsr
+        lda paqL
         jsr qTrig
         sta osin
-        cmp omCs+1              ; a new |cos| or |sin|: orbProj's table of multiples starts over
+        tax                     ; X = |sin|
+        cmp omCs+1             ; a new |cos| or |sin|: orbProj's table of multiples starts over
         bne omMcR               ;   (oTmC grows it as entities ask)
-        lda ocos
-        cmp omCs
+        cpy omCs
         beq omMcD
-omMcR:  lda ocos
-        sta omCs
-        lda osin
-        sta omCs+1
+omMcR:  sty omCs
+        stx omCs+1
         lda #$01
         sta mcN
-omMcD:  lda #$00                ; sin(a) < 0 exactly when bit 7 of a is set, and cos(a) < 0
-        sta osinS               ; when bit 7 of a+64 is -- no sign tables needed
-        lda pa
-        bpl oss
-        lda #$ff
+omMcD:  lda pa                  ; sin(a) < 0 exactly when bit 7 of a is set, and cos(a) < 0
+        asl                     ; when bit 7 of a+64 is -- no sign tables needed
+        lda #0                  ; carry = bit 7: $ff when set
+        adc #$ff                ;   (0 + $ff + C is $00 when C is set, so flip it)
+        eor #$ff
         sta osinS
 oss:    lda #$00
         sta ocosS
