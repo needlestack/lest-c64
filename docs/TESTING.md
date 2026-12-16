@@ -196,6 +196,11 @@ entered by a real fall from level 1, and **frame 0 is the first frame of play on
   - a fall parked mid-drop (`level=1 fallnow=2 fallhold=12`)
   - the death picture (`dietest=1 mode=spinf`: already cornered, then spin to face the angel)
 
+`frameshot.mjs "<rig set>" DIR K[,K...]` (RIG=rig.json) draws the displayed screen after rendered frames K as PNGs, from the
+screen, colour RAM, BOTH charsets (A above the raster split, B -- every glyph flipped -- below it) and the two background
+colours read at the stop, cropped to the 24-row window VIC shows (320x192). Not a VICE screenshot: one grabbed at a
+breakpoint shows whatever raster line the canvas reached, and two runs of one frame differed. Sprites are not drawn.
+
 `framecmp` reports IDENTICAL, or IN ORDER. IN ORDER means every frame the reference drew appears,
 in the same order, in the new run. That is the pass for a build that got faster: the movers repeat
 exactly per rendered frame, but a fall and the death scene run on the raster clock, so a faster

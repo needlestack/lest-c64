@@ -11677,7 +11677,6 @@ ${SPRITES ? `        ; ---- orbs: static sprite setup. Position and shape change
         sta $dc02
         lda #$00
         sta $dc03
-        ldx #$00
         ; No run cached for either buffer yet. The two halves need OPPOSITE sentinels now that
         ; the tests are ordered compares rather than equality:
         ;   cwA/cwB start at 0 -- the ceiling test skips when rb has SHRUNK, and $ff would make
@@ -11685,23 +11684,9 @@ ${SPRITES ? `        ; ---- orbs: static sprite setup. Position and shape change
         ;     screen showing through.
         ;   cbA/cbB start at $ff -- the solid test skips when rs has GROWN, and $ff exceeds any
         ;     rs, so the first frame always draws.
-        ; The four tables are contiguous (cwA, cwB, cbA, cbB, 40 bytes each), so one walk covers
-        ; them: offsets 0-79 are the ceiling pair, 80-159 the solid pair. EXACTLY 160: the walk
-        ; used to run on to X = 255, which was harmless while the four had a page to themselves
-        ; and, once compaction packed other buffers behind them, stamped $ff over the next 96
-        ; bytes at every boot and every death restart (pvMode and the sprite buffers among them,
-        ; 2026-10-10).
-        ldx #$00
-        lda #$00
-rfCz0:  sta cwA,x
-        inx
-        cpx #80
-        bcc rfCz0
-        lda #$ff
-rfCz:   sta cwA,x
-        inx
-        cpx #160
-        bcc rfCz
+        ; fallInv does the clearing (the same two sentinels, in one pass over the four contiguous tables: offsets
+        ; 0-79 the ceiling pair, 80-159 the solid pair -- EXACTLY 160, see its comment for why it must not run on).
+        jsr fallInv
         ldx #$00                ; ccf below walks colour RAM from X = 0. It used to inherit that from
                                 ;   this loop running X round to 0; bounded at 160, it no longer does.
         lda #${hx(0x08 | (ORBFG ? (+ORBFG & 7) : 0))}                ; bit3 = per-cell multicolor enable, low three bits = the
@@ -20318,18 +20303,19 @@ ${HUD ? `        sta renderCnt           ; HUD=1: and start the fps window fresh
 ; must go to $ff, which exceeds any rs. Filling all 160 with $ff instead produced a sheared,
 ; inverted frame at 7 fps -- and the frame rate is the tell, because a stale cache costs
 ; nothing while a bogus run LENGTH makes renderSym walk far past the column.
-fallInv:ldx #$00
-        lda #$00
-fivC:   sta cwA,x               ; offsets 0-79: the ceiling pair
-        inx
-        cpx #80
-        bcc fivC
+; EXACTLY 160 bytes: the boot clear once ran on to X = 255, harmless while the four had a page to themselves and, once
+; compaction packed other buffers behind them, $ff stamped over the next 96 bytes (pvMode, the sprite buffers: 2026-10-10).
+; The boot calls this too (the same two sentinels): it returns X = 0.
+fallInv:ldy #79                 ; Y = 79..0, one pass over both halves: the pairs are 80 bytes apart
         lda #$ff
-fivS:   sta cwA,x               ; offsets 80-159: the solid pair
-        inx
-        cpx #160
-        bcc fivS
-        rts
+        ldx #$00
+fivC:   !byte $9e,<cwA,>cwA     ; SHX cwA,y: stores X & (H+1) = 0 here, and writes the ceiling pair. The opcode's
+                                ;   page-cross glitch (the high byte of the address becomes the value) cannot
+                                ;   happen: the four tables are one page, checked at build (cwA..cbB), and X is 0
+        sta cwA+80,y            ; the solid pair: $ff
+        dey
+        bpl fivC
+        rts                     ; clobbers A, X, Y; returns X = 0, Y = $ff
 
 ; fallDraw: one path for both phases. arcInv swaps which side of the rim is floor and which is
 ; hole; the arc itself -- crown, depth, profile -- is identical, so the world closing over you and
@@ -25945,7 +25931,15 @@ ctSd:   cpy ctWall
         sta ogPcV               ; and the entity gate's cached cell is stale: its mask may just have changed
         jsr mkRuns
         inc blkVer
-        jmp fallInv
+        ; No fallInv here (it used to follow: the map changed, so "renderSym's run cache believes the old geometry"). The
+        ; cache (cwA/cbA) holds no geometry: only what this buffer's screen already shows -- BLANK above row rb, and below
+        ; row rs the fill glyph, keyed rs plus $40 for a marked fill (ctFL's CURT_MK) -- and every frame's rb, rs, edge band
+        ; and fill are re-derived from that frame's cast, so the new map reaches the screen through the ordinary compares.
+        ; The one transition a plain compare would miss is plain -> marked (the key goes UP, which reads as "rs grew, skip"):
+        ; ctFL poisons exactly those cb entries, in both buffers, every frame, before renderSym. Marked -> plain (the old
+        ; curtain's columns once ctWall moves) lowers the key, so the compare redraws them in full; a seam column is $ff and
+        ; always redraws. Nothing here writes the screen, and occStamp and the falls invalidate for themselves.
+        ; What the flip DOES need stays: mkRuns, blkVer (the angel's fill) and ogPcV (the entity gate's cell).
 ctX:    rts
 ${FL !== undefined ? (() => {
   // THE SIZES, nearest last. Per size: its parts (a layer an ink, a sprite a column), the X correction from
@@ -30838,6 +30832,13 @@ try {
       throw new Error(`${t} at $${a.toString(16)} must start on a page (ALIGNED_T): a byte-indexed ` +
         `read that crosses past $${((a | 255) + 1).toString(16)} costs an extra cycle`);
   }
+  // THE FOUR RUN-CACHE TABLES ARE ONE PAGE, IN ORDER: cwA cwB cbA cbB, 40 bytes each. fallInv and the boot clear walk them as 160 bytes
+  // (offsets 0-79 the ceiling pair, 80-159 the solid pair), renderSym patches only the low byte of their operands, and fallInv's
+  // SHX store must not cross a page (the glitch would write through the value, 0, into zero page).
+  { const L = r.labels, a = L.cwA;
+    if (a !== undefined && (L.cwB !== a + 40 || L.cbA !== a + 80 || L.cbB !== a + 120 || (a & 255) + 160 > 256))
+      throw new Error(`cwA/cwB/cbA/cbB must be 160 contiguous bytes within one page (fallInv, rfCbS): cwA $${a.toString(16)}, ` +
+        `cwB $${(L.cwB ?? 0).toString(16)}, cbA $${(L.cbA ?? 0).toString(16)}, cbB $${(L.cbB ?? 0).toString(16)}`); }
   // What is left in VIC BANK 3 for sprites. Sprite data is 64 bytes on a 64-byte boundary, so
   // this is the number that decides how many sprites an object pass can have. No char-ROM window
   // to cut out any more -- that shadow is banks 0 and 2 only, which is half the reason for moving.
