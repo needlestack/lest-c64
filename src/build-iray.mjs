@@ -2041,7 +2041,23 @@ for (let g = 0; g < NGLYPH; g++) {
 // ramp/step cells would be 4 x 221 patterns, so the seam starts one cell row below the
 // wall top. Every row is identical, which makes the pattern its own vertical mirror and
 // keeps the flipped fontB free.
+// SEAM0 IS A MULTIPLE OF 4 (2026-12-14): a seam's code is then SEAM0 | its sub-column, so the column a
+// line sits on is (code & 3) | col4T[cell], its sub-column is and #$03, and placing one is ora #SEAM0
+// -- no sec/sbc, no clc/adc. The charset has no free code to pad with (OCCSYN holds the top 8), so the
+// gap is filled with BRK_OCC: a code that is only ever stored, which oSPut leaves alone wherever it
+// sits (between CELLCODES and SEAM0 it reads as a readout; past the seams, as an occluder). A blank
+// pad only if the alignment wants more than that, or BRKMARK is off.
+const brkMkRows = BRK_MARK ? glyphs[SOLID].map((b, r) =>
+  BRK_MARK === 'dot' ? (r === 3 ? b & ~(3 << 4) : b)                       // column 1 (bits 5-4), row 3
+  : BRK_MARK === 'quad' ? (r === 3 || r === 4 ? b & ~(15 << 2) : b)        // columns 1-2, rows 3-4
+  : (r === 1 || r === 5 ? 0 : b)) : null;                                  // rows 1 and 5
+const brkOccRows = brkMkRows && brkMkRows.map(b => b | ((b & 0x55) << 1));
+let BRK_OCC_AT = -1;
+if (brkOccRows && glyphs.length % 4) { BRK_OCC_AT = glyphs.length; glyphs.push(brkOccRows); }
+const SEAMPAD = (4 - glyphs.length % 4) % 4;
+for (let i = 0; i < SEAMPAD; i++) glyphs.push(new Array(8).fill(0));
 const SEAM0 = glyphs.length;
+if (SEAM0 % 4) throw new Error(`SEAM0 = ${SEAM0}: the seam decode (and #$03) and encode (ora) need a multiple of 4`);
 const seamRow = set => [0, 1, 2, 3]
   .reduce((b, i) => b | ((set.includes(i) ? 2 : 1) << (6 - 2 * i)), 0);
 for (let k = 0; k < 4; k++) glyphs.push(new Array(8).fill(seamRow([k])));
@@ -2356,17 +2372,15 @@ if ((process.env.CELLMARK === '1' || CELLMARK_OCC) && (CELLMARK_OCC || DIAGEARLY
 // own, so the level's own faces keep plain SOLID; brStr picks it per column. Charset B is A flipped,
 // so the lower half's mark sits mirrored (row 3 -> 4) -- level 4's dot does the same.
 const BRK_MK = BRK_MARK ? glyphs.length : -1;
-if (BRK_MARK) glyphs.push(glyphs[SOLID].map((b, r) =>
-  BRK_MARK === 'dot' ? (r === 3 ? b & ~(3 << 4) : b)                       // column 1 (bits 5-4), row 3
-  : BRK_MARK === 'quad' ? (r === 3 || r === 4 ? b & ~(15 << 2) : b)        // columns 1-2, rows 3-4
-  : (r === 1 || r === 5 ? 0 : b)));                                        // rows 1 and 5
+if (BRK_MARK) glyphs.push(brkMkRows);         // (brkMkRows: ahead of SEAM0, for BRK_OCC)
 // BRK_OCC: BRK_MK as an OCCLUDER -- its wall pairs 01 -> 11 (colour RAM black, foreground), its mark
 // still the ground (00). A stamp that covers a marked cell whole used to put plain OCC_FULL there, and
 // every stamped cell of a dotted face lost its dots (the user, 2026-11-13). The dots are BACKGROUND, so
 // a sprite behind peeks through them -- tried in the seam ink instead, which hides it, and the user
 // preferred this ("I prefer that to the dots being different all the time").
-const BRK_OCC = BRK_MARK ? glyphs.length : -1;
-if (BRK_OCC >= 0) glyphs.push(glyphs[BRK_MK].map(b => b | ((b & 0x55) << 1)));
+// (Its code may be ahead of SEAM0, where the seams' alignment put it -- see SEAM0.)
+const BRK_OCC = !BRK_MARK ? -1 : BRK_OCC_AT >= 0 ? BRK_OCC_AT : glyphs.length;
+if (BRK_MARK && BRK_OCC_AT < 0) glyphs.push(brkOccRows);
 // CURT_MK: the CURTAIN's fill (HAS_CURTAIN) -- plain SOLID, every column pair 01, without the level's
 // dot (symPut puts that into SOLID itself). Drawn, cached and occluded exactly as BRK_MK is.
 const CURT_MK = HAS_CURTAIN ? glyphs.length : -1;
@@ -2409,7 +2423,7 @@ if (glyphs.length > 256) throw new Error(`charset overflow: ${CELLCODES} cell pa
 // here, where the glyph list is final, rather than trusting that KCELL was refit low enough.
 if (glyphs.length > 256 - OCCSYN_N) throw new Error(
   `charset has ${glyphs.length} codes; OCCSYN needs the top ${OCCSYN_N} free -- refit with a smaller KCELL`);
-console.error(`charset: ${CELLCODES} cell codes + ${NGLYPH} readout + ${NSEAM} seam + 7 occluder ` +
+console.error(`charset: ${CELLCODES} cell codes + ${NGLYPH} readout${SEAMPAD ? ` + ${SEAMPAD} pad` : ''} + ${NSEAM} seam + 7 occluder ` +
   `+ 6 white-backed + ${SEDGE.length + SEDGEF.filter(x => x !== undefined).length} seam-edge${BRK_MARK ? ' + 1 new-face mark' : ''} = ${glyphs.length}/256  -- ${256 - glyphs.length} free`);
 // Ramps and steps share one placement pass (so pairing can mate a ramp with a step), which
 // means there is no contiguous "steps" range to report -- they interleave by frequency.
@@ -13288,15 +13302,9 @@ subCl:  cpy #${hx(NCELL)}
         lda seamT,y
         cmp #${hx(SOLID)}
         beq subCk               ; nothing claimed here
-        sec
-        sbc #${hx(SEAM0)}
-        sta sbL
-        tya
-        asl
-        asl
-        clc
-        adc sbL
-        sta sbL                 ; the column the sitting line is on
+        and #$03                ; the column the sitting line is on: its sub-column | 4*cell (seamT
+        ora col4T,y             ;   holds only SOLID and single lines while the sweep runs; SEAM0 is
+        sta sbL                 ;   a multiple of 4)
         sec
         sbc skH
         bcs subCp
@@ -13316,8 +13324,7 @@ subCk:  iny
         ldx saH                 ; nothing nearer stood in the way: place ours
         lda skH
         and #$03
-        clc
-        adc #${hx(SEAM0)}
+        ora #${hx(SEAM0)}
         sta seamT,x
 subCx:  rts
 rfEdgeI:inc erow                ; EVERY edge row's code ended "inc erow / jmp rfEdgeT", 26 copies:
@@ -14972,8 +14979,7 @@ ssDk:   inc ssScan
         ldx ssCell
         lda ssCol
         and #$03
-        clc
-        adc #${hx(SEAM0)}
+        ora #${hx(SEAM0)}
         sta seamT,x
         ldx sHyN                ; only lines that SURVIVED every test become band centres:
         cpx #${HYSN}            ;   a rejected one is not on screen to be held still
@@ -27819,11 +27825,9 @@ seamDrw:${RAYCNT ? ' inc chnN\n       ' : ''} lda rsv
         ; Using either number for both jobs breaks the other, which is how this arrived here.
         ldx colc
         lda seamT,x
-        sec
-        sbc #${hx(SEAM0)}
+        and #$03
         sta sdK                 ; seamT holds only single lines now -- see subCvM -- so the
-        clc                     ;   code's offset IS the sub-column
-        adc col4T,x             ; + 4*cell: the seam's own column
+        ora col4T,x             ;   code's low bits ARE the sub-column; | 4*cell: the seam's own column
         tay
         lda colH,y
         sta sdH                 ; the wall at the seam
@@ -28537,8 +28541,7 @@ oSPfb:  ${process.env.OCCFBN ? 'inc oSFbN               ; OCCFBN: count the over
 `}oSPdn:  rts
 oSPsol: cmp #${hx(SEAM0)}         ; a SEAM cell whose stamp ends on the line: the edge split that
         bcc oSPso2              ;   keeps it (SEDGE). SOLID comes here too, and goes straight on.
-        sbc #${hx(SEAM0)}         ; C set by the cmp
-        and #$03                ; the line's column -- the sub-cell starts too ((v-1)*4 + k + 4):
+        and #$03                ; the line's column (SEAM0 is a multiple of 4) -- the sub-cell starts too ((v-1)*4 + k + 4):
         ldx ohMsk               ;   the line then starts at the top of this one cell, not 2-6 px
         bne oSPsep              ;   down, which is the look before those existed
         tax                     ; FULLY covered: keyed on the line alone (column 0 or 3)
