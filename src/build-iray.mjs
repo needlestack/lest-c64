@@ -1143,6 +1143,12 @@ const HC_RES = HALFC === '2' ? 2 : 1;                       // hCofT's resolutio
 const hCos = [...Array(NLOG)].map((_, c) => { const x = (c - CTR) / CTR * TANHALF; return 1 / Math.sqrt(1 + x * x); });
 const hBinW = HZ5 ? (y => y < 64 ? 1 : y < 96 ? 2 : y < 128 ? 4 : y < 160 ? 8 : 16)
                   : (y => y < 128 ? 1 : y < 192 ? 2 : 8);      // j's per row
+// RCPY (default with PIVOT and SEAMLOG): the hint's reciprocal 163/d is read per row of the height
+// lookup, castRay parking it per column in place of the raw distance (remLoT/remHiT: nothing else
+// reads them in a SEAMLOG build). d = the row's middle, j/32 cells; same clamps as rcpD: 255 under
+// 0.639 cells, 10 from 16 cells out.
+const rcpY = [...Array(HZ5 ? 176 : 256)].map((_, y) =>
+  Math.max(10, Math.min(255, Math.round(RCPK * 32 / (hJofY(y) + hBinW(y) / 2)))));
 const H_SAT = Math.log2(2816 / 254);       // log2(j*cos) below this draws 254 anyway
 const H_LC = Math.log2(Math.min(...hCos)); // the widest column's log cos (< 0): hCofT's zero
 const hBuild = S => {
@@ -4031,6 +4037,8 @@ const SEAMS = process.env.SEAMS !== '0';
 // smaller -- no exponent table, and its log is a shift -- and S=64/M=8 is 64 bytes of mantissa larger.
 // SEAMLOG=0 builds seamOne's interpolation; SEAMLOGS=48 the S=48 tables, SEAMLOGM=8 an 8-bit mantissa.
 const SEAMLOG = SEAMS && process.env.SEAMLOG !== '0';
+const RCPY = PIVOT && SEAMLOG && process.env.RCPY !== '0';   // see rcpY
+const WB_SAVE = ['colH', 'idT', 'faceIdT', ...(RCPY ? ['rcpT'] : ['remLoT', 'remHiT'])].slice(0, SEAMS || PIVOT ? 5 : 3);   // wbCast's per-column save
 const S2S = +(process.env.SEAMLOGS ?? 64), S2M = +(process.env.SEAMLOGM ?? 7), S2Q = 94;   // S, mantissa bits, half-FOV in quarter-units
 if (SEAMLOG && (![48, 64].includes(S2S) || ![7, 8].includes(S2M))) throw new Error('SEAMLOGS is 48 or 64, SEAMLOGM 7 or 8');
 // At S = 64 the exponent's share x * 64 is a shift: s2LgM holds the mantissa's log * 4 (< 256), and
@@ -6039,7 +6047,7 @@ Object.assign(RUNTIME_BUFS, {
   // That mattered once it had to move: no 256-byte run is free in all three chain shapes. It was
   // 176, 15 of slack over the highest index anything can form, until those 15 were the difference
   // between level 10's corner exit fitting the arena and not (2026-11-11).
-  remHiT: 161,
+  ...(RCPY ? {} : { remHiT: 161 }),
   krillRt: 251,         // Krill's RUNTIME resident -- see krillRt
   arcMap: CELLCODES,    // the fall's cell code -> arc code map, built at runtime by arcBld
   // The seam-stability and seam-edge scratch, declared so their two pages stop being written off
@@ -11695,7 +11703,7 @@ bndT    = $9180                 ; columns where a face or saturation state begin
                                 ;   64 entries from $9180 end at $91bf: no page crossed, so
                                 ;   the indexed reads cost exactly what they did.
 remLoT  = $8300                 ; per marched column: castRay's raw hit distance, 8.8 cells.
-remHiT  = $a803                 ;   Parked so u can be derived later, only where it is needed.
+${RCPY ? `rcpT    = remLoT                ;   (RCPY: no raw distance any more -- per column the hint's 163/d, see hzLg)` : `remHiT  = $a803                 ;   Parked so u can be derived later, only where it is needed.`}
 
         * = $0801
                                 ; (no BASIC header: the boot loader jumps to entry, and compaction
@@ -12381,7 +12389,14 @@ pvInsD: sta pvBnd,x
         ; the same cell of distance their reciprocals agree to within a 1/16-cell table step,
         ; so which one wins cannot matter -- and 13 bytes of headroom can.
         ; spanR is always spanL+1, so fold the +1 into the ADDRESS and the iny/dey disappear.
+${RCPY ? `        ; (RCPY: castRay parked each column's 163/d, so the nearer side is the one with the larger
+        ; byte and there is nothing to work out: the reciprocal is read straight off the column.)
         ldy tmp2
+        lda rcpT,y              ; spanL's
+        cmp rcpT+1,y            ; the far end of the pinned pair
+        bcs pvRcS               ; right is no nearer -> keep spanL
+        lda rcpT+1,y            ; right is nearer -> spanR
+` : `        ldy tmp2
         lda remHiT+1,y          ; the far end of the pinned pair
         cmp remHiT,y
         bcs pvNL                ; right is no nearer -> keep spanL
@@ -12404,7 +12419,7 @@ pvNL:        lda remHiT,y
         lda rcpDT,y
         jmp pvRcS
 pvRcFar:lda #10
-pvRcS:  sta pvRcp,x
+`}pvRcS:  sta pvRcp,x
         inc pvN
 ${SEAMS ? `        jmp pvRcD
 pvFul:  jsr subCvM              ; not in the hint list, so swDn will not see it: its seam now
@@ -15476,11 +15491,11 @@ hazCur: !byte $ff               ; the cell the run-table patches were applied fo
 ; them. So they are kept around the cast. (Here, where marchCol was: in its place the hot loops
 ; below keep the alignment that lets the RAM buffers fill their padding -- see the arena report.)
 wbCast: tax
-${['colH', 'idT', 'faceIdT', 'remLoT', 'remHiT'].slice(0, SEAMS || PIVOT ? 5 : 3).map(t => `        lda ${t},x\n        pha\n`).join('')}        txa                     ; the column, for crCast
+${WB_SAVE.map(t => `        lda ${t},x\n        pha\n`).join('')}        txa                     ; the column, for crCast
         jsr crCast              ; (past the frame's ray counters: these are not its rays)
         ldx col
         ldy colH,x              ; the height of whatever it reached
-${['colH', 'idT', 'faceIdT', 'remLoT', 'remHiT'].slice(0, SEAMS || PIVOT ? 5 : 3).reverse().map(t => `        pla\n        sta ${t},x\n`).join('')}        tya
+${[...WB_SAVE].reverse().map(t => `        pla\n        sta ${t},x\n`).join('')}        tya
         rts
 ` : ''}isRt:   ${IS_EXIT()}            ; (interpSpan's early out lands here too: an exit in its reach)
 ; interpSpan's ascending rolled tail (fewer than four columns left), AHEAD of the routine so isA8's
@@ -15952,7 +15967,7 @@ cwYS:   lda runST,x
 cwF:    sta faceIdT,y
         txa
         sta idT,y
-${SEAMS || PIVOT ? `        lda remL                ; the raw hit distance: u is derived from it later, and only for
+${RCPY ? '' : SEAMS || PIVOT ? `        lda remL                ; the raw hit distance: u is derived from it later, and only for
         sta remLoT,y            ; the ~35% of spans that actually cross a boundary -- and the
         lda remH                ; PIVOT reads it too: a hint's reciprocal is taken from it. This
         sta remHiT,y            ; was SEAMS-only, so a SEAMS=0 build read stale distances and
@@ -16004,7 +16019,15 @@ hz0:    lsr                     ; remH 0-3: >>3
         lsr
         ora hzBaseT,x
         tax
-`}${HALFC === '2' ? `hzLg:   lda hCofT,y             ; half steps; C is still in the carry
+`}${RCPY ? `hzLg:   lda rcpYT,x             ; the hint's 163/d for this row, parked for pivPrep (no flag touched: C is
+        sta rcpT,y              ;   still the half-row bit)
+        lda hCofT,y` + (HALFC === '2' ? `             ; half steps
+        adc #$00                ; + C, a half step
+        lsr                     ; / 2: the bit it loses is in C now, and the adc below puts it back
+        adc hLogT,x` : HALFC === '1' ? `
+        adc hLogT,x` : `
+        clc
+        adc hLogT,x`) : HALFC === '2' ? `hzLg:   lda hCofT,y             ; half steps; C is still in the carry
         adc #$00                ; + C, a half step
         lsr                     ; / 2: the bit it loses is in C now, and the adc below puts it back
         adc hLogT,x` : HALFC === '1' ? `hzLg:   lda hLogT,x
@@ -29277,7 +29300,7 @@ ${PLAN === 3 ? '' : `stepT3: ${chunk(stepT[2]).trim()}`}${PIVOT ? `
 ; 163/d as a byte, d in 1/16 cells. 163 is the constant that makes the final shift exactly
 ; 2^15. Saturates at d = 0.639 cells, where the correction is under-applied and that boundary
 ; falls back to bisection -- harmless, because a missed prediction can only cost probes.
-rcpDT:  !byte ${rcpD.join(',')}` : ''}
+${RCPY ? `rcpYT:  !byte ${rcpY.join(',')}` : `rcpDT:  !byte ${rcpD.join(',')}`}` : ''}
 ${SEAMS ? `; The corner-partner tables used to sit at RELOC+$2800, which IS $ae00 -- the page bfsD0 claims
 ; immediately below. Nothing noticed because they are only emitted when CVXSEAM=0, and that
 ; config had not been built in a long time; when it was, it died with "* = $ae00 moves backward
