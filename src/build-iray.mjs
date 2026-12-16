@@ -14998,10 +14998,20 @@ psQR:   lsr                     ; e = 2..: >> (e-1) more
 psQ0:   ldy psQ+1               ; fraction = Q2 rounded on Q1's top bit (cpy #$80: C is that bit),
         cpy #$80                ;   whole rows 0
         adc #$00
+        ldy psAcN               ; the slope's sign is the across term's (times the side, in psAcN)
+        bmi psQ0n
         sta psS1
         lda #$00
         sta psS2
-        beq psQs                ; always
+        beq psQ4                ; always
+psQ0n:  eor #$ff                ; negative: -S1, and S2 $ff unless S1 is 0 (the carry out of the +1)
+        clc
+        adc #$01
+        sta psS1
+        lda #$00
+        adc #$ff
+        sta psS2
+        jmp psQ4
 psQf:   ldy psD
         lda pnT2-128,y
         clc
@@ -15013,18 +15023,15 @@ psQf:   ldy psD
         bcc psQb
         inx
         bcs psQb                ; always
-psQL:   stx psQ+2               ; e = 0: once; e = -1: twice (Y = -1, -2)
-        ldx #$00
-        stx psQ+3
-psQL1:  asl psQ
-        rol psQ+1
-        rol psQ+2
+psQL:   ldx #$00                ; e = 0: once; e = -1: twice (Y = -1, -2). Q2 in A. Q0 is not
+        stx psQ+3               ;   shifted: its bits would only reach Q1's low bits, and only
+psQL1:  asl psQ+1               ;   Q1's top bit is read
+        rol
         rol psQ+3
         iny
         bne psQL1
-        lda psQ+1               ; 8.8 = Q3:Q2, rounded on Q1's top bit
-        asl
-        lda psQ+2
+        ldx psQ+1               ; 8.8 = Q3:Q2, rounded on Q1's top bit (cpx #$80: C is that bit)
+        cpx #$80
         adc #$00
         sta psS1
         lda psQ+3
