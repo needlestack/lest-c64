@@ -15045,41 +15045,35 @@ psU2:   sta psU+1
         ldx psDr
         ldy psU
         jsr mul8                ; U low * dir low
-        sta psH+1
-        lda plo
-        sta psH
+        sta psH+1               ; (its low byte is below H's 8.16 and is dropped)
         ldy psU+1
         jsr mul8_samex          ; U high * dir low
-        sta psH+2
+        tay                     ; H in registers from here: Y = bits 16-23 (whole rows), A = 8-15
         lda plo
         clc
         adc psH+1
-        sta psH+1
         bcc psH0
-        inc psH+2
-psH0:   lda #$00
-        sta psH+3
-        ldx psDr+1              ; dir's bits 8-9 (0..3): U << 8 that many times
-        beq psH5
-psH4:   lda psU
+        iny                     ; (no wrap: a product's high byte is at most 254)
+psH0:   ldx #$00                ; X = bits 24-31
+psH4:   dec psDr+1              ; dir's bits 8-9 (0..3): U << 8 that many times (dir is not read after)
+        bmi psH5
         clc
-        adc psH+1
-        sta psH+1
-        lda psU+1
-        adc psH+2
-        sta psH+2
+        adc psU
+        pha
+        tya
+        adc psU+1
+        tay
         bcc psH4n
-        inc psH+3
-psH4n:  dex
-        bne psH4
-psH5:   lda psH+1               ; + 0.5, so each column's whole rows are the ROUNDED height
-        clc
+        inx
+psH4n:  pla
+        jmp psH4
+psH5:   clc                     ; + 0.5, so each column's whole rows are the ROUNDED height
         adc #$80
         sta errv                ; the fraction
-        lda psH+2
+        tya
         adc #$00
         tay                     ; the whole rows
-        lda psH+3
+        txa
         adc #$00
         sta psH+3
 psSfI:  ora #$00                ; PATCHED (psSf1): past 255, or an end near saturation: the general fill
