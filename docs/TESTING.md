@@ -222,6 +222,9 @@ v1.0.1, about 20 with it. So:
 - The strafe is the rig's walkf with its own operands patched (`step`, `move`: see walkFrm in
   build-iray.mjs and rig.mjs), so it costs the rig no code. A base REV from before 2026-12-15 has no
   `move` field, so that workload FAILS against it.
+- The wobble that is left (the strafe's 797) shipped in v1.0. A fix that computes heights from each
+  wall's plane took it to 221, but cost +3-6% on turns and +10% on the strafe. The user shelved it:
+  see the `plane-heights` branch and its `docs/PLANE-HEIGHTS.md`, which also lists what else was tried.
 
 It never writes `lest-c64.d64`. Until 2026-11-14 its last step was a plain build "to leave the tree
 as a plain build leaves it", which overwrote the disk the user plays.
