@@ -8881,6 +8881,7 @@ for (let n = 0; n < 256; n++) { const v = n === 0 ? 65535 : Math.min(65535, Math
 //     H(c0)   = T1[n] * dir(c0) >> e       8.16, T1[n] = 88 * 2^16 / n, dir in 1/256
 //     slope   = T2[n] * |across| >> (7+e)  8.16 per column, T2[n] = 88 * k * 2^23 / n, k = TANHALF/CTR
 // and then each column adds the slope. PLANEH=0 builds interpSpan instead (the A/B).
+const PH_RUN = 3;     // planeSpan's steep fill: the iny/dey runs' length (see psSts)
 const PH_SAFE = 240;   // castRay end heights at or over this take the clamped fill: castRay's height is
                        // within a few rows of the plane's, so under it no column can reach 254
 const PH_K = TANHALF / CTR;
@@ -15171,7 +15172,71 @@ psFDe:  cpx #$00                ; PATCHED: spanR + 1
         bcc psFD
         rts
         ; ---- the steep fill: a row a column or more, both ends under ${hx(PH_SAFE)} (no clamp) ----
-psSts:  lda psS1
+        ; The fraction in A as in the fast fills; the whole rows w (+1 on a carry) as a run of iny
+        ; (dey) entered part way: the two branches after the adc are patched to land w or w + 1 from
+        ; the run's end. ~22 cycles a column at w = 1 or -2, was 26. Slopes past the runs' reach
+        ; (w > ${PH_RUN - 1} rising, -w > ${PH_RUN} falling: about 1% of steep columns) take the rolled
+        ; loop below, the one all steep slopes took before: exact for any w.
+psSts:  lda psS2
+        bmi psStF
+        cmp #${PH_RUN}
+        bcs psSTs               ; rising past the run
+        eor #$ff                ; -w - 1, so the carry branch lands w + 1 iny from psSRe (C comes out
+        clc                     ;   set: psSRe - psSR2 = ${PH_RUN} + 2 > w)
+        adc #psSRe-psSR2
+        sta psSR1+3
+        sbc #$01                ; ...and the other one w
+        sta psSR2+1
+        lda psS1
+        sta psSR1+1
+        ldx spanR
+        inx
+        stx psSRe+1
+        ldx spanL
+        lda errv
+        clc                     ; (the loop's cpx clears it again, whichever way the run was entered)
+psSR:
+${SHYCOL ? STY_COLH_X : `        sta tmp
+        tya
+        sta colH,x
+        lda tmp`}
+        inx
+psSR1:  adc #$00                ; PATCHED: the slope's fraction
+        bcs psSRe               ; PATCHED: into the run, w + 1 rows up
+psSR2:  bcc psSRe               ; PATCHED: into the run, w rows up (always)
+psSRch:
+${'        iny\n'.repeat(PH_RUN)}psSRe:  cpx #$00                ; PATCHED: spanR + 1
+        bcc psSR
+        rts
+psStF:  cmp #${256 - PH_RUN}
+        bcc psSTs               ; falling past the run
+        clc                     ; -w = m: the other branch lands m dey from psSFe, the carry one
+        adc #psSFe-psSFch       ;   m - 1 (C comes out set: w + ${PH_RUN} >= 256)
+        sta psSF2+1
+        adc #$02                ; (+3 with the carry)
+        sta psSF1+3
+        lda psS1
+        sta psSF1+1
+        ldx spanR
+        inx
+        stx psSFe+1
+        ldx spanL
+        lda errv
+        clc
+psSF:
+${SHYCOL ? STY_COLH_X : `        sta tmp
+        tya
+        sta colH,x
+        lda tmp`}
+        inx
+psSF1:  adc #$00                ; PATCHED: the slope's fraction
+        bcs psSFe               ; PATCHED: into the run, m - 1 rows down
+psSF2:  bcc psSFe               ; PATCHED: into the run, m rows down (always)
+psSFch:
+${'        dey\n'.repeat(PH_RUN)}psSFe:  cpx #$00                ; PATCHED: spanR + 1
+        bcc psSF
+        rts
+psSTs:  lda psS1
         sta psST1+1
         lda psS2
         sta psST2+1
