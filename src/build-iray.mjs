@@ -15033,19 +15033,16 @@ psQ4:
 psDok:  ldy psD
         lda pnT1-128,y
         sta psU
-        lda pnT1,y
-        sta psU+1
+        lda pnT1,y              ; (U's high byte stays in A through the shifts)
         ldx psE
-        beq psU2
         bmi psUm
-psUr:   lsr psU+1
+        beq psU2
+psUr:   lsr
         ror psU
         dex
         bne psUr
-        beq psU2                ; always
-psUm:   asl psDr
-        rol psDr+1
-psU2:   ldx psDr
+psU2:   sta psU+1
+        ldx psDr
         ldy psU
         jsr mul8                ; U low * dir low
         sta psH+1
@@ -15093,6 +15090,9 @@ psSfI:  ora #$00                ; PATCHED (psSf1): past 255, or an end near satu
         beq psFDs               ; a falling one
         jmp psSts               ; steeper, but no column can leave 0..254: the steep fill
 psGt:   jmp psG                 ; (a trampoline: psG sits past the fills, out of a branch's reach)
+psUm:   asl psDr                ; e = -1: dir * 2 instead of U / 2 (A = U's high byte, kept)
+        rol psDr+1
+        jmp psU2
         ; ---- the fast fills: the fraction in A, the rows in Y ----
 psFAs:  lda psS1
         sta psFA1+1
