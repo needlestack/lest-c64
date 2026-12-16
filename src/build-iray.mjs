@@ -14802,11 +14802,19 @@ planeSpan:
         ldx spanL
         ldy spanR
         lda colH,x
-        cmp #254
-        bcc psNs
+        cmp #${hx(PH_SAFE)}
+        bcs psHi                ; the left end near saturation (rare)
+        lda colH,y
+        cmp #${hx(PH_SAFE)}
+        bcc psPl                ; the common case: neither end near saturation, psSfI stays 0
+psSf1:  lda #$01                ; an end at ${hx(PH_SAFE)} or more: the general fill. Set here, and put back
+        sta psSfI+1             ;   to 0 by the only two exits a set flag can reach (psG, psEdge),
+        bne psPl                ;   so the common case never writes it. Always.
+psHi:   cmp #254
+        bcc psSf1
         lda colH,y
         cmp #254
-        bcc psNs
+        bcc psSf1
         iny                     ; both ends saturated: all of it is off-screen tall
         sty psSat+1             ; the store's base is colH - 256 + spanR + 1 (colH is page-aligned,
         txa                     ;   so only the low byte moves), and X runs from 256 - n up to 0:
@@ -14818,15 +14826,6 @@ psSat:  sta colH-256,x          ; PATCHED: the low byte, spanR + 1
         inx
         bne psSat
         rts
-psNs:   lda #$00
-        sta psSf
-        lda colH,x
-        cmp #${hx(PH_SAFE)}
-        bcs psSf1
-        lda colH,y
-        cmp #${hx(PH_SAFE)}
-        bcc psPl
-psSf1:  inc psSf
         ; ---- the plane, and dp = |plane - player| (8.8 cells) ----
 psPl:   ldy faceIdT,x           ; the run (X = spanL: a marched column, so its entry is this frame's)
         lda runPFT,y
@@ -15087,7 +15086,7 @@ psH5:   lda psH+1               ; + 0.5, so each column's whole rows are the ROU
         lda psH+3
         adc #$00
         sta psH+3
-        ora psSf                ; past 255, or an end near saturation: the general fill
+psSfI:  ora #$00                ; PATCHED (psSf1): past 255, or an end near saturation: the general fill
         bne psGt
         lda psS2
         beq psFAs               ; a rising slope under a row a column
@@ -15200,7 +15199,9 @@ psSTe:  cpx #$00                ; PATCHED: spanR + 1
         bcc psST
         rts
         ; ---- the general fill: 8.8 plus a third byte, clamped to 0..254 ----
-psG:    ldx #$00                ; the slope's sign extension
+psG:    lda #$00
+        sta psSfI+1             ; the flag back to 0 (see psSf1)
+        ldx #$00                ; the slope's sign extension
         lda psS2
         bpl psG0
         dex
@@ -15237,7 +15238,9 @@ psGDn:  rts
         ; h = 88 dir/dp with both near 0 is beyond 8-bit trig. These are a face lined up with the
         ; player, seen on its edge: on level 4's strafe never more than 3 columns. The ends keep
         ; castRay's heights (as interpSpan did) and any column between takes their average.
-psEdge: ldx spanL
+psEdge: lda #$00
+        sta psSfI+1             ; the flag back to 0 (see psSf1)
+        ldx spanL
         ldy spanR
         lda colH,x
         clc
@@ -15304,7 +15307,6 @@ phAl:   !byte 0,0               ; per axis (x, y): |along|, and its sign ($80 ne
 phAlN:  !byte 0,0
 phAc:   !byte 0,0               ; |across| and its sign
 phAcN:  !byte 0,0
-psSf:   !byte 0                 ; nonzero: the general fill
 psD:    !byte 0,0               ; dp, then n
 psAx:   !byte 0                 ; 0 an x-plane, 1 a y-plane
 psSg:   !byte 0                 ; $80: the plane is at a smaller coordinate than the player
