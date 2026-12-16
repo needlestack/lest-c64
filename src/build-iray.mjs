@@ -3071,6 +3071,7 @@ ${afterHi}`;
 //     $9c is a different instruction. SHYCOL=0 builds the documented shuffle instead.
 const SHYCOL = process.env.SHYCOL !== '0';   // DEFAULT; SHYCOL=0 restores the shuffle
 const COLH_AT = SHYCOL ? 0xfe00 : 0x0700, COLH_N = 160;
+if (COLH_AT & 255) throw new Error("colH must be page-aligned: planeSpan's psSat patches only its low byte");
 const STY_COLH_X = `        !byte $9c,<colH,>colH   ; = "sty colH,x" (SHY, undocumented -- see STY_COLH_X)`;
 // ---- X_MINUS_IMM: "X -= #imm", which the 6502 does not have either ----
 // The documented way to add to X is txa / clc / adc / tax, 9 cycles. The 6510's undocumented
@@ -14806,12 +14807,16 @@ planeSpan:
         lda colH,y
         cmp #254
         bcc psNs
-        lda #254                ; both ends saturated: all of it is off-screen tall
-psSat:  sta colH,x
+        iny                     ; both ends saturated: all of it is off-screen tall
+        sty psSat+1             ; the store's base is colH - 256 + spanR + 1 (colH is page-aligned,
+        txa                     ;   so only the low byte moves), and X runs from 256 - n up to 0:
+        clc                     ;   INX's own zero ends the loop, no compare (10 cycles a column,
+        sbc spanR               ;   was 13). X = spanL - spanR - 1 (the clear carry is the -1).
+        tax
+        lda #254
+psSat:  sta colH-256,x          ; PATCHED: the low byte, spanR + 1
         inx
-        cpx spanR
-        bcc psSat
-        beq psSat
+        bne psSat
         rts
 psNs:   lda #$00
         sta psSf
