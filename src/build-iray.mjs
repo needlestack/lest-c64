@@ -14967,17 +14967,33 @@ psSl:   ldy psD
         lda pnT2,y
         tay
         jsr mul8_samex          ; T2 high * |across|
-        sta psQ+2
+        tax                     ; X = Q2 (from here to the shifts)
         lda plo
         clc
         adc psQ+1
         sta psQ+1
         bcc psQa
-        inc psQ+2
+        inx                     ; (no wrap: a product's high byte is at most 254)
 psQa:   lda psAc                ; |cos| and |sin| cap at 255, and 255 there is 1.0 (qcosT can't hold
         cmp #$ff                ;   256): read as 255/256, every wall dead ahead came out 0.4% short.
-        bne psQb                ;   T2 * 256 = T2 * 255 + T2.
-        ldy psD
+        beq psQf                ;   T2 * 256 = T2 * 255 + T2 (below, rare).
+psQb:   ldy psE
+        txa                     ; A = Q2 (before the dey: its flags are the ones tested)
+        dey                     ; e - 1
+        bmi psQL                ; e = 0 or -1: Q << (1-e), then the top two bytes are 8.8
+        beq psQ0                ; e = 1: the top byte is the fraction, rounded on the next
+psQR:   lsr                     ; e = 2..: >> (e-1) more
+        ror psQ+1
+        dey
+        bne psQR
+psQ0:   ldy psQ+1               ; fraction = Q2 rounded on Q1's top bit (cpy #$80: C is that bit),
+        cpy #$80                ;   whole rows 0
+        adc #$00
+        sta psS1
+        lda #$00
+        sta psS2
+        beq psQs                ; always
+psQf:   ldy psD
         lda pnT2-128,y
         clc
         adc psQ
@@ -14986,31 +15002,17 @@ psQa:   lda psAc                ; |cos| and |sin| cap at 255, and 255 there is 1
         adc psQ+1
         sta psQ+1
         bcc psQb
-        inc psQ+2
-psQb:   lda #$00
-        sta psQ+3
-        ldx psE
-        dex                     ; e - 1
-        bmi psQL                ; e = 0 or -1: Q << (1-e), then the top two bytes are 8.8
-        beq psQ0                ; e = 1: the top byte is the fraction, rounded on the next
-psQR:   lsr psQ+2               ; e = 2..: >> (e-1) more
-        ror psQ+1
-        dex
-        bne psQR
-psQ0:   lda psQ+1               ; fraction = Q2 (rounded on Q1's top bit), whole rows 0
-        asl
-        lda psQ+2
-        adc #$00
-        sta psS1
-        lda #$00
-        sta psS2
-        beq psQs                ; always
-psQL:   asl psQ                 ; e = 0: once; e = -1: twice (X = -1, -2)
+        inx
+        bcs psQb                ; always
+psQL:   stx psQ+2               ; e = 0: once; e = -1: twice (Y = -1, -2)
+        ldx #$00
+        stx psQ+3
+psQL1:  asl psQ
         rol psQ+1
         rol psQ+2
         rol psQ+3
-        inx
-        bne psQL
+        iny
+        bne psQL1
         lda psQ+1               ; 8.8 = Q3:Q2, rounded on Q1's top bit
         asl
         lda psQ+2
