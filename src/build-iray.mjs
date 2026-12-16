@@ -14817,13 +14817,21 @@ psHi:   cmp #254
         cmp #254
         bcc psSf1
         iny                     ; both ends saturated: all of it is off-screen tall
-        sty psSat+1             ; the store's base is colH - 256 + spanR + 1 (colH is page-aligned,
-        txa                     ;   so only the low byte moves), and X runs from 256 - n up to 0:
-        clc                     ;   INX's own zero ends the loop, no compare (10 cycles a column,
-        sbc spanR               ;   was 13). X = spanL - spanR - 1 (the clear carry is the -1).
+        sty psSat+1             ; the stores' base is colH - 256 + spanR + 1 (colH is page-aligned,
+        iny                     ;   so only the low byte moves), and X runs from 256 - n up to 0:
+        sty psSat2+1            ;   INX's own zero ends the loop, no compare. Two columns a pass
+        txa                     ;   (8.5 cycles a column; 13 with the compare, 2026-12-15).
+        clc                     ; X = spanL - spanR - 1 (the clear carry is the -1) = 256 - n
+        sbc spanR
         tax
-        lda #254
+        lsr                     ; C: n is odd. Then the first pass enters at the second store, X
+        lda #254                ;   one lower, so it still writes colH+spanL and still lands on 0
+        bcc psSat
+        dex
+        bcs psSat2              ; always
 psSat:  sta colH-256,x          ; PATCHED: the low byte, spanR + 1
+psSat2: sta colH-256,x          ; PATCHED: the low byte, spanR + 2 (the next column)
+        inx
         inx
         bne psSat
         rts
