@@ -1082,13 +1082,21 @@ const rcpD = [...Array(256)].map((_, i) =>
 //
 // 256 entries: one page. (It was four zones, the last j 512-767 at sixteen per row in 240 entries,
 // with a remH >= 24 reject in front of it; both went 2026-12-12 -- the far zone is one, and finer.)
-const hJofY = y => y < 128 ? y
+// HZ5 (2026-12-16, default): FIVE zones, a row's width in j growing with j -- 1, 2, 4, 8, 16 for j < 64,
+// < 128, < 256, < 512, < 768 -- so a row is between 0.9 and 1.8 table steps wide (S/(j ln 2) steps per j,
+// times the width) everywhere, where the old zones let it shrink to 0.4 and below at 4 cells and out. The half
+// step C adds (see HALFC) is then never wider than the row. The fold's shifts are 3, 4, 5, 6, 7 and the
+// table is 176 rows. HZ5=0 is the old three zones (shifts 3, 4, 6), 256 rows.
+const HZ5 = process.env.HZ5 !== '0';
+const hJofY = HZ5 ? (y => y < 64 ? y : y < 96 ? 64 + (y - 64) * 2 : y < 128 ? 128 + (y - 96) * 4 : y < 160 ? 256 + (y - 128) * 8 : 512 + (y - 160) * 16)
+                  : (y => y < 128 ? y
                  : y < 192 ? 128 + ((y - 128) << 1)
-                 :           256 + ((y - 192) << 3);
-// HROWS: the folded index is hzBaseT[remH] | (remL >> s) -- at most 252 + (255 >> 6) = 255.
-const HROWS = 256;
-const HZBASE = [...Array(24)].map((_, i) => i < 4 ? i * 32 : i < 8 ? 128 + (i - 4) * 16 : 192 + (i - 8) * 4);
-const HZSHIFT = i => i < 4 ? 3 : i < 8 ? 4 : 6;          // castRay's remL shift per zone
+                 :           256 + ((y - 192) << 3));
+// HROWS: the folded index is hzBaseT[remH] | (remL >> s) -- at most 252 + (255 >> 6) = 255 (HZ5: 174 | 1 = 175).
+const HROWS = HZ5 ? 176 : 256;
+const HZBASE = [...Array(24)].map((_, i) => HZ5 ? (i < 2 ? i * 32 : i < 4 ? 64 + (i - 2) * 16 : i < 8 ? 96 + (i - 4) * 8 : i < 16 ? 128 + (i - 8) * 4 : 160 + (i - 16) * 2)
+                                                : (i < 4 ? i * 32 : i < 8 ? 128 + (i - 4) * 16 : 192 + (i - 8) * 4));
+const HZSHIFT = i => HZ5 ? (i < 2 ? 3 : i < 4 ? 4 : i < 8 ? 5 : i < 16 ? 6 : 7) : (i < 4 ? 3 : i < 8 ? 4 : 6);   // castRay's remL shift per zone
 // the guard: every index the lookup can form is inside the kept rows
 if (Math.max(...HZBASE.map((b, i) => b | (255 >> HZSHIFT(i)))) >= HROWS)
   throw new Error(`hLogT: castRay can index past its ${HROWS} rows`);
@@ -1103,45 +1111,60 @@ for (const n of LEVEL_IDS) {
   if (diag >= 23) throw new Error(`level ${n}: a ${m[0].length}x${m.length} map lets a ray run ${diag.toFixed(1)} cells -- the height lookup stops at 24 with no check (see hzBaseT)`);
 }
 // ---- the division: a log per row, a log per column, one add, one exp table (2026-12-12) ----
-//   k = hLogT[y] + hCofT[col] + C,   h = hExpT[k]
+//   k = hLogT[y] + hCofT[col] + C,   h = hExpT[k]      (what C adds, and hCofT's scale: HALFC below)
 // hLogT is S*log2(j) per folded row and hCofT S*log2(cos) per column, both offset to be >= 0, and
 // hExpT turns k back into a height. S (entries per octave) is the largest that keeps every k inside
 // one page, ~40: an 8-bit index, so the add is one adc and the read one abs,x. (Two pages, a scale
 // per zone at ~53/octave, measured no better a worst case and no faster.)
-// THE CARRY IS THE HALF-ROW BIT. Every path of the fold ends by shifting the bit of remL just below
-// the ones it keeps into C -- the last lsr; hzFar's asl/rol/rol leave b5 -- and
-// nothing on the way to the adc touches it. So there is no clc: the adc adds 1 in the far half of the
-// row, and hLogT is built for it (between the two halves' centres, less the half step C adds back).
+// THE CARRY IS THE HALF-ROW BIT. Every path of the fold ends by shifting the bit of remL just below the
+// ones it keeps into C (the last lsr; hzFar's asl/rol/rol leave b5), and nothing on the way to the adc
+// touches it. HALFC picks what it adds (2026-12-16, for the shimmer):
+//   '1'  one whole table step (k = hLogT + hCofT + C): the first form. Each endpoint of a span carries its
+//        column's own rounding error, up to half a step (1.7% of the height); the span's interior is a
+//        straight line between its endpoints, and the endpoints move to a neighbouring column as you
+//        strafe, so the whole line wobbles by a pixel. frames.mjs "returns" on the level 4 strafe: 797 on
+//        the 10 groups (their columns share an error), 1,011 here.
+//   '0'  no C (clc): measured WORSE, 1,234 returns -- the half rows' own error is then systematic.
+//   '2'  (default) hCofT in HALF steps and C worth half a step: k = hLogT + ceil((hCofT + C) / 2). The column's
+//        rounding error halves, C is closer to the half row wherever a row is about two steps wide, and the
+//        halved sum's lost bit goes back in through the adc's carry (lda hCofT / adc #0 / lsr / adc hLogT).
+const HALFC = process.env.HALFC ?? '2';
+const HC_RES = HALFC === '2' ? 2 : 1;                       // hCofT's resolution: entries per table step
 // Measured against the exact height over every column x distance (remH 0..23), worst / mean px
-// capped at 100 as drawn, for remH 0-3 / 4-7 / 8-15 / 16-23:
-//   10 groups:  4/0.31  1/0.12  1/0.09  1/0.07   (uncapped to 254: 18/0.21)
-//   this:       3/0.24  1/0.12  1/0.07  1/0.03   (11/0.13)
+// capped at 100 as drawn, for 0-2 / 2-4 / 4-8 / 8+ cells:
+//   10 groups:               4/0.70  2/0.21  1/0.11  1/0.08
+//   whole-step C, 3 zones:   2/0.44  1/0.25  1/0.12  1/0.04   (the first log form)
+//   this (HALFC 2, HZ5):     3/0.57  2/0.25  1/0.11  1/0.05
 // The groups stored each row's height at its NEAR edge (the fold truncates d), which is where their
-// 4 came from. 2,560 bytes (10 pages and hPgT) became 656: hExpT 256, hLogT 240, hCofT 160.
+// 4 came from. 2,560 bytes (10 pages and hPgT) became 656: hExpT 256, hLogT 240, hCofT 160 (hLogT is 176
+// with HZ5).
 // vicdoom's log2/exp2 (normalising shift loops) would have been 104-181 cycles; this is 41-49.
 // (Then the far zones merged: remH 16-23 at four rows a cell, not two, and hLogT 256.)
 const hCos = [...Array(NLOG)].map((_, c) => { const x = (c - CTR) / CTR * TANHALF; return 1 / Math.sqrt(1 + x * x); });
-const hBinW = y => y < 128 ? 1 : y < 192 ? 2 : 8;      // j's per row
+const hBinW = HZ5 ? (y => y < 64 ? 1 : y < 96 ? 2 : y < 128 ? 4 : y < 160 ? 8 : 16)
+                  : (y => y < 128 ? 1 : y < 192 ? 2 : 8);      // j's per row
 const H_SAT = Math.log2(2816 / 254);       // log2(j*cos) below this draws 254 anyway
 const H_LC = Math.log2(Math.min(...hCos)); // the widest column's log cos (< 0): hCofT's zero
 const hBuild = S => {
   // log2(j*cos) at hExpT[0]; the 1/S keeps a saturated row (hLogT 0) at 254 when C adds its 1
   const k0 = H_SAT + H_LC - 1 / S;
-  const cof = hCos.map(v => Math.round(S * (Math.log2(v) - H_LC)));
+  const cof = hCos.map(v => Math.round(HC_RES * S * (Math.log2(v) - H_LC)));
   const log = [...Array(HROWS)].map((_, y) => { const lo = hJofY(y), w = hBinW(y);
-    return Math.max(0, Math.round(S * ((Math.log2(lo + w / 4) + Math.log2(lo + 3 * w / 4)) / 2 - k0 + H_LC) - 0.5)); });
+    return Math.max(0, Math.round(S * ((Math.log2(lo + w / 4) + Math.log2(lo + 3 * w / 4)) / 2 - k0 + H_LC) - (HALFC === '1' ? 0.5 : HALFC === '2' ? 0.25 : 0))); });
   const exp = [...Array(256)].map((_, k) => Math.max(1, Math.min(254, Math.round(2816 / 2 ** (k / S + k0)))));
-  return { S, cof, log, exp, top: Math.max(...log) + Math.max(...cof) + 1 };
+  return { S, cof, log, exp, top: Math.max(...log) + Math.ceil(Math.max(...cof) / HC_RES) + 1 };
 };
+// k as castRay forms it: HALFC 2 halves (hCofT + C), the lost bit rounding up through the carry
+const hK = (HL, y, c, C) => HALFC === '2' ? HL.log[y] + ((HL.cof[c] + C + 1) >> 1) : HL.log[y] + HL.cof[c] + C;
 let HL;
 for (let S = 60; ; S -= 0.05) { HL = hBuild(S); if (HL.top <= 255) break; }
 // the guard: the lookup castRay does, modelled for every column x distance it can be asked --
 // the fold, its carry, the add -- against the exact height. Within one page, and no worse than the
 // 10 groups were: 3px near (remH 0-3), 1px beyond, capped at 100 as drawn.
 for (let d = 1; d < 24 * 256; d++) {
-  const H = d >> 8, Lo = d & 255, y = HZBASE[H] | (Lo >> HZSHIFT(H)), C = (Lo >> (HZSHIFT(H) - 1)) & 1;
+  const H = d >> 8, Lo = d & 255, y = HZBASE[H] | (Lo >> HZSHIFT(H)), C = HALFC !== '0' ? (Lo >> (HZSHIFT(H) - 1)) & 1 : 0;
   for (let c = 0; c < NLOG; c++) {
-    const k = HL.log[y] + HL.cof[c] + C, ex = 2816 * 8 / (d * hCos[c]);
+    const k = hK(HL, y, c, C), ex = 2816 * 8 / (d * hCos[c]);
     if (k > 255) throw new Error(`hExpT: k = ${k} at d ${d}, column ${c} -- past its page`);
     const e = Math.abs(Math.min(100, HL.exp[k]) - Math.min(100, Math.round(ex)));
     if (e > (H < 4 ? 3 : 1)) throw new Error(`hExpT: ${e}px off at d ${d}, column ${c} (exact ${ex.toFixed(1)}, got ${HL.exp[k]})`);
@@ -15946,12 +15969,30 @@ cidx:${PROFSUB ? '\n        jsr pfT11              ; ray: the DDA loop (after th
         ; count (3, 4, 6) -- and the shifted part never reaches the base's set bits, so ora
         ; joins them with no carry to clear. The same y the 16-bit index and its fold produced,
         ; without building j at all.
-        ; Then h = hExpT[hLogT[y] + hCofT[col] + C]: the division as a log add, the column's cos
-        ; one more log in it. C is the bit of remL just below the kept ones, which every path's
-        ; last shift leaves there -- the half-row, for free, in place of a clc (see hBuild).
+        ; Then h = hExpT[k]: the division as a log add, the column's cos one more log in it. C is the
+        ; bit of remL just below the kept ones, which every path's last shift leaves in the carry -- the
+        ; half-row (HALFC, see hBuild: 2 = hCofT in half steps, k = hLogT + ceil((hCofT + C) / 2)).
         ; No remH >= 24 check: no level's map is big enough for a ray to get there (the build
         ; asserts it -- see hzBaseT).
+${HZ5 ? `        ; FIVE zones (HZ5), tested nearest first -- 70% of rays end within 2 cells, 89% within 4 -- and
+        ; the shifts share one chain: 3 lsr from hz3, 4 from hz4, 5 from here. The last one leaves C =
+        ; the bit just below the kept ones, as it always did.
         ldx remH
+        lda remL
+        cpx #2
+        bcc hz3                 ; remH 0-1: >>3
+        cpx #4
+        bcc hz4                 ; remH 2-3: >>4
+        cpx #8
+        bcs hzFar
+        lsr                     ; remH 4-7: >>5
+hz4:    lsr                     ; (remH 2-3 comes in here: >>4)
+hz3:    lsr                     ; (remH 0-1: >>3)
+        lsr
+        lsr
+        ora hzBaseT,x
+        tax
+` : `        ldx remH
         lda remL
         cpx #8
         bcs hzFar
@@ -15963,19 +16004,36 @@ hz0:    lsr                     ; remH 0-3: >>3
         lsr
         ora hzBaseT,x
         tax
-hzLg:   lda hLogT,x
-        adc hCofT,y             ; + C, the half-row bit
+`}${HALFC === '2' ? `hzLg:   lda hCofT,y             ; half steps; C is still in the carry
+        adc #$00                ; + C, a half step
+        lsr                     ; / 2: the bit it loses is in C now, and the adc below puts it back
+        adc hLogT,x` : HALFC === '1' ? `hzLg:   lda hLogT,x
+        adc hCofT,y             ; + C, the half-row bit` : `hzLg:   lda hLogT,x
+        clc                     ; no half-row bit: the fold leaves a stray bit in C (see hBuild)
+        adc hCofT,y`}
         tax
         lda hExpT,x
         sta colH,y
         rts
-hzFar:  asl                     ; remH 8-23: >>6, as the top two bits rotated round to the bottom
+${HZ5 ? `hzFar:  cpx #16                ; (before the rotates: cpx would take C)
+        bcs hz7
+        asl                     ; remH 8-15: >>6, as the top two bits rotated round to the bottom
+        rol                     ;   (bit 7 -> carry -> bit 0, then bit 6 behind it; C = bit 5)
+        rol
+        and #$03
+hzFa:   ora hzBaseT,x           ; rows 128-175: N set
+        tax
+        bmi hzLg                ; always
+hz7:    asl                     ; remH 16-23: >>7, the top bit rotated round (C = bit 6)
+        rol
+        and #$01
+        bpl hzFa                ; always` : `hzFar:  asl                     ; remH 8-23: >>6, as the top two bits rotated round to the bottom
         rol                     ;   (bit 7 -> carry -> bit 0, then bit 6 behind it; C = bit 5)
         rol
         and #$03
         ora hzBaseT,x           ; rows 192-255: N set
         tax
-        bmi hzLg                ; always
+        bmi hzLg                ; always`}
 
 ; ---- sideMul: X * (A:Y) >> 8 -> A (= s2, flags set) : s1, 8x16 -> 16 unsigned, exact ----
 ; ---- sideMul24: the same entry, read as 24 bits: A (bits 16-23) : s1 (8-15) : plo (0-7) ----
