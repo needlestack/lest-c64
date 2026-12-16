@@ -14838,47 +14838,46 @@ psPl:   ldy faceIdT,x           ; the run (X = spanL: a marched column, so its e
         sta psD
         tya
         and #$1f                ; the plane's coordinate, whole cells (AND keeps the borrow)
-        sbc px+1
-        sta psD+1
-        ldx #$00                ; axis 0: x
-        beq psPD                ; always
+        ldy #$00                ; axis 0: x
+        ldx #$00                ; e = 0, and psSg's 0 (both loads keep the borrow, and they go
+        sbc px+1                ;   BEFORE the sbc so its flags reach psPD: the high byte stays in A)
+        jmp psPD
 psPY:   lda #$00
         sec
         sbc py
         sta psD
         tya
         and #$1f
+        ldy #$01                ; axis 1: y
+        ldx #$00
         sbc py+1
-        sta psD+1
-        ldx #$01                ; axis 1: y
-psPD:   stx psAx
-        ldx #$00                ; psSg: $80 when the plane is at a SMALLER coordinate than the player
-        lda psD+1
-        bpl psPP
+psPD:   sty psAx                ; (A = dp's high byte, the flags its own)
+        bmi psNeg               ; the plane at a smaller coordinate than the player: negate (below)
+        stx psSg                ; psSg: $80 when the plane is at a SMALLER coordinate than the player
+        ; ---- normalise: dp = n * 2^e, n in 128..255 (psD becomes n), ROUNDED ----
+psNorm: beq psNL                ; (X = e = 0; the high byte in A, Z its own)
+psNR:   inx                     ; a cell or more: shift right until the high byte is gone, which
+        lsr                     ;   leaves bit 7 of n set
+        ror psD
+        tay                     ; (Z on the high byte; keeps C)
+        bne psNR
+        bcc psNd                ; round, not truncate: the last bit out is in C (truncated, every
+        lda psD                 ;   height read up to 1/128 tall). C set: +1...
+        adc #$00
+        bcs psNd                ; ...unless n is 255 already
+        sta psD
+        bcc psNd                ; always
+psNeg:  eor #$ff                ; -dp: the high byte's complement, plus 1 if the low byte is 0
+        tay
+        lda #$80
+        sta psSg
         lda #$00
         sec
         sbc psD
-        sta psD
-        lda #$00
-        sbc psD+1
-        sta psD+1
-        ldx #$80
-psPP:   stx psSg
-        ; ---- normalise: dp = n * 2^e, n in 128..255 (psD becomes n), ROUNDED ----
-        ldx #$00                ; e
-        lda psD+1
-        beq psNL
-psNR:   inx                     ; a cell or more: shift right until the high byte is gone, which
-        lsr psD+1               ;   leaves bit 7 of n set
-        ror psD
-        lda psD+1
-        bne psNR
-        bcc psNd                ; round, not truncate: the last bit out is in C (truncated, every
-        lda psD                 ;   height read up to 1/128 tall)
-        cmp #$ff
-        beq psNd
-        inc psD
-        bne psNd                ; always
+        sta psD                 ; (C set: the low byte was 0)
+        tya
+        adc #$00
+        jmp psNorm              ; (jmp keeps the flags: Z on the high byte)
 psNL:   lda psD                 ; under a cell
         cmp #$40
         bcs psNL1
