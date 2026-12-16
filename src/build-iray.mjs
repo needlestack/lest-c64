@@ -15088,12 +15088,117 @@ psH5:   lda psH+1               ; + 0.5, so each column's whole rows are the ROU
         adc #$00
         sta psH+3
         ora psSf                ; past 255, or an end near saturation: the general fill
-        bne psG
+        bne psGt
         lda psS2
         beq psFAs               ; a rising slope under a row a column
         cmp #$ff
         beq psFDs               ; a falling one
         jmp psSts               ; steeper, but no column can leave 0..254: the steep fill
+psGt:   jmp psG                 ; (a trampoline: psG sits past the fills, out of a branch's reach)
+        ; ---- the fast fills: the fraction in A, the rows in Y ----
+psFAs:  lda psS1
+        sta psFA1+1
+        sta psFA2+1
+        ldx spanR
+        inx
+        stx psFAe+1
+        txa
+        eor spanL               ; bit 0 set: the width, spanR + 1 - spanL, is odd
+        lsr
+        ldx spanL
+        lda errv                ; (lda keeps C)
+        bcs psFAo               ; odd: the first column goes through the second half
+        ; Unrolled twice: one compare per two columns (~15 cycles a column, was ~17). The first half
+        ; clears the carry its iny leaves; the loop's cpx clears it for the top.
+psFA:
+${SHYCOL ? STY_COLH_X : `        sta tmp
+        tya
+        sta colH,x
+        lda tmp`}
+        inx
+psFA1:  adc #$00                ; PATCHED: the slope's fraction
+        bcc psFAh
+        iny
+        clc                     ; (the second half's adc needs it clear)
+psFAh:
+${SHYCOL ? STY_COLH_X : `        sta tmp
+        tya
+        sta colH,x
+        lda tmp`}
+        inx
+psFA2:  adc #$00                ; PATCHED: the slope's fraction
+        bcc psFAe
+        iny
+psFAe:  cpx #$00                ; PATCHED: spanR + 1
+        bcc psFA
+        rts
+psFAo:  clc
+        bcc psFAh               ; always
+psFDs:  lda psS1
+        beq psSts               ; exactly a row down a column: no "sbc #256" for the second half, and
+                                ;   the steep fill draws it the same (rows + $ff + 0, errv + 0)
+        sta psFD1+1
+        lda #$00
+        sec
+        sbc psS1
+        sta psFD2+1             ; 256 - fraction
+        ldx spanR
+        inx
+        stx psFDe+1
+        txa
+        eor spanL               ; bit 0 set: the width is odd
+        lsr
+        ldx spanL
+        lda errv
+        bcs psFDh               ; odd: the first column through the second half, C set as it wants
+        ; Unrolled twice like psFA. Here the common case is the carry (no row down), so the second
+        ; half runs on C SET: "sbc #256-f" with C set gives the same sum and the same carry as
+        ; "adc #f" with C clear (f = 1..255), and only the rarer dey path pays a sec.
+psFD:
+${SHYCOL ? STY_COLH_X : `        sta tmp
+        tya
+        sta colH,x
+        lda tmp`}
+        inx
+psFD1:  adc #$00                ; PATCHED: the slope's low byte; its high byte is $ff, so a row
+        bcs psFDh               ;   down unless the fraction carried (and then C is set)
+        dey
+        sec
+psFDh:
+${SHYCOL ? STY_COLH_X : `        sta tmp
+        tya
+        sta colH,x
+        lda tmp`}
+        inx
+psFD2:  sbc #$00                ; PATCHED: 256 - the slope's low byte
+        bcs psFDe
+        dey
+psFDe:  cpx #$00                ; PATCHED: spanR + 1
+        bcc psFD
+        rts
+        ; ---- the steep fill: a row a column or more, both ends under ${hx(PH_SAFE)} (no clamp) ----
+psSts:  lda psS1
+        sta psST1+1
+        lda psS2
+        sta psST2+1
+        ldx spanR
+        inx
+        stx psSTe+1
+        ldx spanL
+        clc
+psST:
+${SHYCOL ? STY_COLH_X : `        tya
+        sta colH,x`}
+        inx
+        lda errv
+psST1:  adc #$00                ; PATCHED: the slope's fraction
+        sta errv
+        tya
+psST2:  adc #$00                ; PATCHED: its whole rows
+        tay
+psSTe:  cpx #$00                ; PATCHED: spanR + 1
+        bcc psST
+        rts
         ; ---- the general fill: 8.8 plus a third byte, clamped to 0..254 ----
 psG:    ldx #$00                ; the slope's sign extension
         lda psS2
@@ -15128,70 +15233,6 @@ psGs:   sta colH,x
         sta psH+3
         jmp psGL
 psGDn:  rts
-        ; ---- the fast fills: the fraction in A, the rows in Y ----
-psFAs:  lda psS1
-        sta psFA1+1
-        ldx spanR
-        inx
-        stx psFAe+1
-        ldx spanL
-        lda errv
-        clc                     ; (the loop's cpx leaves it clear for every later adc)
-psFA:
-${SHYCOL ? STY_COLH_X : `        sta tmp
-        tya
-        sta colH,x
-        lda tmp`}
-        inx
-psFA1:  adc #$00                ; PATCHED: the slope's fraction
-        bcc psFAe
-        iny
-psFAe:  cpx #$00                ; PATCHED: spanR + 1
-        bcc psFA
-        rts
-psFDs:  lda psS1
-        sta psFD1+1
-        ldx spanR
-        inx
-        stx psFDe+1
-        ldx spanL
-        lda errv
-        clc
-psFD:
-${SHYCOL ? STY_COLH_X : `        sta tmp
-        tya
-        sta colH,x
-        lda tmp`}
-        inx
-psFD1:  adc #$00                ; PATCHED: the slope's low byte; its high byte is $ff, so a row
-        bcs psFDe               ;   down unless the fraction carried
-        dey
-psFDe:  cpx #$00                ; PATCHED: spanR + 1
-        bcc psFD
-        rts
-        ; ---- the steep fill: a row a column or more, both ends under ${hx(PH_SAFE)} (no clamp) ----
-psSts:  lda psS1
-        sta psST1+1
-        lda psS2
-        sta psST2+1
-        ldx spanR
-        inx
-        stx psSTe+1
-        ldx spanL
-        clc
-psST:
-${SHYCOL ? STY_COLH_X : `        tya
-        sta colH,x`}
-        inx
-        lda errv
-psST1:  adc #$00                ; PATCHED: the slope's fraction
-        sta errv
-        tya
-psST2:  adc #$00                ; PATCHED: its whole rows
-        tay
-psSTe:  cpx #$00                ; PATCHED: spanR + 1
-        bcc psST
-        rts
         ; ---- an edge-on sliver (dp under a quarter cell, not saturated): castRay's heights ----
         ; h = 88 dir/dp with both near 0 is beyond 8-bit trig. These are a face lined up with the
         ; player, seen on its edge: on level 4's strafe never more than 3 columns. The ends keep
