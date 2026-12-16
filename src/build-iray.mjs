@@ -1143,12 +1143,13 @@ const HC_RES = HALFC === '2' ? 2 : 1;                       // hCofT's resolutio
 const hCos = [...Array(NLOG)].map((_, c) => { const x = (c - CTR) / CTR * TANHALF; return 1 / Math.sqrt(1 + x * x); });
 const hBinW = HZ5 ? (y => y < 64 ? 1 : y < 96 ? 2 : y < 128 ? 4 : y < 160 ? 8 : 16)
                   : (y => y < 128 ? 1 : y < 192 ? 2 : 8);      // j's per row
-// RCPY (default with PIVOT and SEAMLOG): the hint's reciprocal 163/d is read per row of the height
-// lookup, castRay parking it per column in place of the raw distance (remLoT/remHiT: nothing else
-// reads them in a SEAMLOG build). d = the row's middle, j/32 cells; same clamps as rcpD: 255 under
-// 0.639 cells, 10 from 16 cells out.
-const rcpY = [...Array(HZ5 ? 176 : 256)].map((_, y) =>
-  Math.max(10, Math.min(255, Math.round(RCPK * 32 / (hJofY(y) + hBinW(y) / 2)))));
+// RCPY (default with PIVOT and SEAMLOG): the hint's reciprocal is not stored at all -- castRay parks hLogT[y], the
+// row's log distance, per column in place of the raw distance (remLoT/remHiT: nothing else reads them in a
+// SEAMLOG build), and pivOne works in the same log domain as the height lookup:
+//   4u = rcp * |sin| * 2R / 2^14, rcp = 163 * 32 / j     =>   k = hLogT[y] + N[|sin|] + N[2R] + PVK,   4u = hExpT[k]
+// with N[x] = S (8 - log2 x), S hLogT/hExpT's own scale (entries an octave): three lookups and adds in place of
+// mul8 + sideMul. hExpT bottoms out at 4 (k = 255) and clamps at 254, so u is carried times four: 1 .. 63
+// quarter-units, rounded (4u + 2) >> 2; past 63 it saturates (the exact product went to 89), under 1 it is 0.
 const H_SAT = Math.log2(2816 / 254);       // log2(j*cos) below this draws 254 anyway
 const H_LC = Math.log2(Math.min(...hCos)); // the widest column's log cos (< 0): hCofT's zero
 const hBuild = S => {
@@ -1176,6 +1177,13 @@ for (let d = 1; d < 24 * 256; d++) {
     if (e > (H < 4 ? 3 : 1)) throw new Error(`hExpT: ${e}px off at d ${d}, column ${c} (exact ${ex.toFixed(1)}, got ${HL.exp[k]})`);
   }
 }
+
+// ---- RCPY's log-domain translation term (see above) ----
+const PVN_LEN = 180;   // |sin| <= 128 and 2R <= 178
+const pvN = [...Array(PVN_LEN)].map((_, x) => x === 0 ? 255 : Math.max(0, Math.min(255, Math.round(HL.S * (8 - Math.log2(x))))));
+const PV1LO = Math.round(HL.S * Math.log2(HL.exp[255] / 2));   // k past the page where 4u is still a half (u rounds to 1)
+const PVOFF = HALFC === '1' ? 0.5 : HALFC === '2' ? 0.25 : 0;   // what hLogT took off
+const PVK = Math.round(PVOFF + HL.S * (Math.log2(2816) - H_LC - Math.log2(4 * RCPK * 32 / 65536) - 16));
 
 // ===== connected-wall-run ids =====
 // "Same wall" = same CONTIGUOUS run of wall faces, not merely the same plane. Two wall
@@ -4037,7 +4045,18 @@ const SEAMS = process.env.SEAMS !== '0';
 // smaller -- no exponent table, and its log is a shift -- and S=64/M=8 is 64 bytes of mantissa larger.
 // SEAMLOG=0 builds seamOne's interpolation; SEAMLOGS=48 the S=48 tables, SEAMLOGM=8 an 8-bit mantissa.
 const SEAMLOG = SEAMS && process.env.SEAMLOG !== '0';
-const RCPY = PIVOT && SEAMLOG && process.env.RCPY !== '0';   // see rcpY
+const RCPY = PIVOT && SEAMLOG && process.env.RCPY !== '0';   // see the log-domain hint term near hBuild
+if (RCPY) {
+  let worst = 0, bad = 0, n = 0;
+  for (let y = 0; y < HROWS; y++) for (let s = 1; s <= 128; s += 3) for (let r2 = 4; r2 <= 178; r2 += 3) {
+    const j = hJofY(y) + hBinW(y) / 2, ex = RCPK * 32 / j * s * r2 / 65536;
+    if (j < 24 || ex < 1.5 || ex > 60) continue;
+    const k = HL.log[y] + pvN[s] + pvN[r2] + PVK, u = k < 0 ? 64 : k > 255 ? 0 : (HL.exp[k] + 2) >> 2, e = Math.abs(u - ex);
+    n++; if (e > 0.06 * ex + 1) bad++; worst = Math.max(worst, e / Math.max(1, ex));
+  }
+  console.log(`RCPY: u from logs, ${n} (row, sin, 2R) points with 1.5 <= u <= 60: ${bad} off by more than 6% + 1, worst ${(worst * 100).toFixed(1)}% of u (PVK ${PVK}, S ${HL.S.toFixed(1)})`);
+  if (bad > n * 0.02) throw new Error('RCPY: the log-domain u is off (constants?)');
+}
 const WB_SAVE = ['colH', 'idT', 'faceIdT', ...(RCPY ? ['rcpT'] : ['remLoT', 'remHiT'])].slice(0, SEAMS || PIVOT ? 5 : 3);   // wbCast's per-column save
 const S2S = +(process.env.SEAMLOGS ?? 64), S2M = +(process.env.SEAMLOGM ?? 7), S2Q = 94;   // S, mantissa bits, half-FOV in quarter-units
 if (SEAMLOG && (![48, 64].includes(S2S) || ![7, 8].includes(S2M))) throw new Error('SEAMLOGS is 48 or 64, SEAMLOGM 7 or 8');
@@ -11271,7 +11290,9 @@ pvPB    = $800f
 pvSgn   = $8010                 ; sign of the term, carried around the unsigned multiply
 pvPhi   = $8026                 ; this frame's step in polar form (pivPrep -> pivOne): its direction,
 pvR2    = $8027                 ;   a byte angle, and twice its length in 1/256 cells
-pvI2    = $8011                 ; the hint index, saved across mul8 (which needs X)
+${RCPY ? `pvKl    = $8028                 ; pivOne's log sum: this frame's constant, N[2R] + PVK, signed 16 bits
+pvKh    = $8029
+` : ''}pvI2    = $8011                 ; the hint index, saved across mul8 (which needs X)
 pvP     = $802b                 ; the prediction the sweep last followed (its column); $fe for none
 pvNb    = $802c                 ; how many predictions stackRT holds (both set every frame before use)
 pvMode  = $802a                 ; 0 = predict in full, 1 = turned in place (the translation
@@ -12389,12 +12410,13 @@ pvInsD: sta pvBnd,x
         ; the same cell of distance their reciprocals agree to within a 1/16-cell table step,
         ; so which one wins cannot matter -- and 13 bytes of headroom can.
         ; spanR is always spanL+1, so fold the +1 into the ADDRESS and the iny/dey disappear.
-${RCPY ? `        ; (RCPY: castRay parked each column's 163/d, so the nearer side is the one with the larger
-        ; byte and there is nothing to work out: the reciprocal is read straight off the column.)
+${RCPY ? `        ; (RCPY: castRay parked each column's log distance, so the nearer side is the one with the smaller
+        ; byte and there is nothing to work out: pivOne takes it as it is.)
         ldy tmp2
-        lda rcpT,y              ; spanL's
+        lda rcpT,y              ; spanL's log distance
         cmp rcpT+1,y            ; the far end of the pinned pair
-        bcs pvRcS               ; right is no nearer -> keep spanL
+        bcc pvRcS               ; right is no nearer (a smaller log is nearer) -> keep spanL
+        beq pvRcS
         lda rcpT+1,y            ; right is nearer -> spanR
 ` : `        ldy tmp2
         lda remHiT+1,y          ; the far end of the pinned pair
@@ -12721,7 +12743,15 @@ ppR:    asl
         rol pvTL
         lda pvTL
         sta pvR2
-        lda pvPH                ; phi: the octant angle, unfolded
+${RCPY ? `        tax                     ; the frame's constant for pivOne's log sum: N[2R] + PVK, 16 bits signed
+        lda nLT,x
+        clc
+        adc #${hx(PVK & 255)}
+        sta pvKl
+        lda #${hx((PVK >> 8) & 255)}
+        adc #$00
+        sta pvKh
+` : ''}        lda pvPH                ; phi: the octant angle, unfolded
         ldx pvPB
         beq ppU1
         eor #$ff
@@ -12800,7 +12830,57 @@ pivOne: stx pvI2
 pv1Sti: lda pvBnd,x             ; nothing moved: the boundary is still exactly where it was
         jmp pivOneDn            ; (pivOne's exit: in line, it carries on below)
                                 ; qToColT round trip would give it
-pv1All: lda pvAng,x
+${RCPY ? `pv1All: lda pvAng,x
+        sec
+        sbc pvPhi
+        tay                     ; a - phi
+        lda sinST,y             ; 128 sin(a - phi), signed
+        sta pvSgn
+        bpl pv1a
+        eor #$ff
+        clc
+        adc #$01                ; |sin|: -128 comes out as 128, which is right unsigned
+pv1a:   tay
+        ; ---- u in the log domain (RCPY, see hBuild): k = L + N[|sin|] + (N[2R] + PVK), 4u = hExpT[k] ----
+        ; L is pvRcp, the hLogT row castRay parked at the boundary. The sum is 9 bits plus the frame's
+        ; signed constant (pvKl/pvKh, pivPrep): high byte 0 = k in the page, $ff = k < 0 (4u past the
+        ; clamp: saturate), 1 or 2 = k >= 256 (4u under 4: no translation).
+        lda pvRcp,x
+        clc
+        adc nLT,y               ; + S (8 - log2 |sin|); C = the 9th bit
+        tax                     ; low byte
+        lda #$00
+        rol                     ; A = the 9th bit
+        tay
+        txa
+        clc
+        adc pvKl
+        tax                     ; k's low byte
+        tya
+        adc pvKh                ; k's high byte
+        bne pv1k
+        lda hExpT,x             ; 4u: 4..254
+        lsr
+        lsr                     ; C = bit 1: (4u + 2) >> 2, rounded
+        adc #$00
+pv1sg:  bit pvSgn
+        bpl pv1s
+        eor #$ff                ; the sine's sign
+        clc
+        adc #$01
+        bne pv1s                ; always (u >= 1 here)
+pv1k:   bmi pv1sat
+        cmp #$02
+        bcs pv1z                ; k >= 512
+        cpx #${hx(PV1LO)}
+        bcs pv1z                ; k >= 256 + PV1LO: 4u under 2, so u under a half
+        lda #$01                ; ...but hExpT stops at 4 (u = 1): k up to there is a whole unit, not nothing
+        bne pv1sg               ; always
+pv1z:   lda #$00
+        beq pv1s                ; always
+pv1sat: lda #$40                ; k < 0: past 4u = 254, saturated at 64
+        bne pv1sg               ; always
+pv1s:` : `pv1All: lda pvAng,x
         sec
         sbc pvPhi
         tay                     ; a - phi
@@ -12825,7 +12905,7 @@ pv1a:   tay
         eor #$ff                ; the sine's sign
         clc
         adc #$01
-pv1s:${PIVLAB ? `   cmp #$00                ; PIVLAB: a translation term that rounded to nothing
+pv1s:`}${PIVLAB ? `   cmp #$00                ; PIVLAB: a translation term that rounded to nothing
         bne plZt
         ldx plCur
         inc plR+${plo('k3L')},x
@@ -16019,7 +16099,7 @@ hz0:    lsr                     ; remH 0-3: >>3
         lsr
         ora hzBaseT,x
         tax
-`}${RCPY ? `hzLg:   lda rcpYT,x             ; the hint's 163/d for this row, parked for pivPrep (no flag touched: C is
+`}${RCPY ? `hzLg:   lda hLogT,x             ; the row's log distance, parked for pivOne (no flag touched: C is
         sta rcpT,y              ;   still the half-row bit)
         lda hCofT,y` + (HALFC === '2' ? `             ; half steps
         adc #$00                ; + C, a half step
@@ -29300,7 +29380,8 @@ ${PLAN === 3 ? '' : `stepT3: ${chunk(stepT[2]).trim()}`}${PIVOT ? `
 ; 163/d as a byte, d in 1/16 cells. 163 is the constant that makes the final shift exactly
 ; 2^15. Saturates at d = 0.639 cells, where the correction is under-applied and that boundary
 ; falls back to bisection -- harmless, because a missed prediction can only cost probes.
-${RCPY ? `rcpYT:  !byte ${rcpY.join(',')}` : `rcpDT:  !byte ${rcpD.join(',')}`}` : ''}
+${RCPY ? `; N[x] = S (8 - log2 x), pivOne's logs of |sin| and of 2R (x = 0: 255)
+nLT:    !byte ${pvN.join(',')}` : `rcpDT:  !byte ${rcpD.join(',')}`}` : ''}
 ${SEAMS ? `; The corner-partner tables used to sit at RELOC+$2800, which IS $ae00 -- the page bfsD0 claims
 ; immediately below. Nothing noticed because they are only emitted when CVXSEAM=0, and that
 ; config had not been built in a long time; when it was, it died with "* = $ae00 moves backward
