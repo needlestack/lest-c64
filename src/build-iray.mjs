@@ -2041,7 +2041,23 @@ for (let g = 0; g < NGLYPH; g++) {
 // ramp/step cells would be 4 x 221 patterns, so the seam starts one cell row below the
 // wall top. Every row is identical, which makes the pattern its own vertical mirror and
 // keeps the flipped fontB free.
+// SEAM0 IS A MULTIPLE OF 4 (2026-12-14): a seam's code is then SEAM0 | its sub-column, so the column a
+// line sits on is (code & 3) | col4T[cell], its sub-column is and #$03, and placing one is ora #SEAM0
+// -- no sec/sbc, no clc/adc. The charset has no free code to pad with (OCCSYN holds the top 8), so the
+// gap is filled with BRK_OCC: a code that is only ever stored, which oSPut leaves alone wherever it
+// sits (between CELLCODES and SEAM0 it reads as a readout; past the seams, as an occluder). A blank
+// pad only if the alignment wants more than that, or BRKMARK is off.
+const brkMkRows = BRK_MARK ? glyphs[SOLID].map((b, r) =>
+  BRK_MARK === 'dot' ? (r === 3 ? b & ~(3 << 4) : b)                       // column 1 (bits 5-4), row 3
+  : BRK_MARK === 'quad' ? (r === 3 || r === 4 ? b & ~(15 << 2) : b)        // columns 1-2, rows 3-4
+  : (r === 1 || r === 5 ? 0 : b)) : null;                                  // rows 1 and 5
+const brkOccRows = brkMkRows && brkMkRows.map(b => b | ((b & 0x55) << 1));
+let BRK_OCC_AT = -1;
+if (brkOccRows && glyphs.length % 4) { BRK_OCC_AT = glyphs.length; glyphs.push(brkOccRows); }
+const SEAMPAD = (4 - glyphs.length % 4) % 4;
+for (let i = 0; i < SEAMPAD; i++) glyphs.push(new Array(8).fill(0));
 const SEAM0 = glyphs.length;
+if (SEAM0 % 4) throw new Error(`SEAM0 = ${SEAM0}: the seam decode (and #$03) and encode (ora) need a multiple of 4`);
 const seamRow = set => [0, 1, 2, 3]
   .reduce((b, i) => b | ((set.includes(i) ? 2 : 1) << (6 - 2 * i)), 0);
 for (let k = 0; k < 4; k++) glyphs.push(new Array(8).fill(seamRow([k])));
@@ -2356,17 +2372,15 @@ if ((process.env.CELLMARK === '1' || CELLMARK_OCC) && (CELLMARK_OCC || DIAGEARLY
 // own, so the level's own faces keep plain SOLID; brStr picks it per column. Charset B is A flipped,
 // so the lower half's mark sits mirrored (row 3 -> 4) -- level 4's dot does the same.
 const BRK_MK = BRK_MARK ? glyphs.length : -1;
-if (BRK_MARK) glyphs.push(glyphs[SOLID].map((b, r) =>
-  BRK_MARK === 'dot' ? (r === 3 ? b & ~(3 << 4) : b)                       // column 1 (bits 5-4), row 3
-  : BRK_MARK === 'quad' ? (r === 3 || r === 4 ? b & ~(15 << 2) : b)        // columns 1-2, rows 3-4
-  : (r === 1 || r === 5 ? 0 : b)));                                        // rows 1 and 5
+if (BRK_MARK) glyphs.push(brkMkRows);         // (brkMkRows: ahead of SEAM0, for BRK_OCC)
 // BRK_OCC: BRK_MK as an OCCLUDER -- its wall pairs 01 -> 11 (colour RAM black, foreground), its mark
 // still the ground (00). A stamp that covers a marked cell whole used to put plain OCC_FULL there, and
 // every stamped cell of a dotted face lost its dots (the user, 2026-11-13). The dots are BACKGROUND, so
 // a sprite behind peeks through them -- tried in the seam ink instead, which hides it, and the user
 // preferred this ("I prefer that to the dots being different all the time").
-const BRK_OCC = BRK_MARK ? glyphs.length : -1;
-if (BRK_OCC >= 0) glyphs.push(glyphs[BRK_MK].map(b => b | ((b & 0x55) << 1)));
+// (Its code may be ahead of SEAM0, where the seams' alignment put it -- see SEAM0.)
+const BRK_OCC = !BRK_MARK ? -1 : BRK_OCC_AT >= 0 ? BRK_OCC_AT : glyphs.length;
+if (BRK_MARK && BRK_OCC_AT < 0) glyphs.push(brkOccRows);
 // CURT_MK: the CURTAIN's fill (HAS_CURTAIN) -- plain SOLID, every column pair 01, without the level's
 // dot (symPut puts that into SOLID itself). Drawn, cached and occluded exactly as BRK_MK is.
 const CURT_MK = HAS_CURTAIN ? glyphs.length : -1;
@@ -2409,7 +2423,7 @@ if (glyphs.length > 256) throw new Error(`charset overflow: ${CELLCODES} cell pa
 // here, where the glyph list is final, rather than trusting that KCELL was refit low enough.
 if (glyphs.length > 256 - OCCSYN_N) throw new Error(
   `charset has ${glyphs.length} codes; OCCSYN needs the top ${OCCSYN_N} free -- refit with a smaller KCELL`);
-console.error(`charset: ${CELLCODES} cell codes + ${NGLYPH} readout + ${NSEAM} seam + 7 occluder ` +
+console.error(`charset: ${CELLCODES} cell codes + ${NGLYPH} readout${SEAMPAD ? ` + ${SEAMPAD} pad` : ''} + ${NSEAM} seam + 7 occluder ` +
   `+ 6 white-backed + ${SEDGE.length + SEDGEF.filter(x => x !== undefined).length} seam-edge${BRK_MARK ? ' + 1 new-face mark' : ''} = ${glyphs.length}/256  -- ${256 - glyphs.length} free`);
 // Ramps and steps share one placement pass (so pairing can mate a ramp with a step), which
 // means there is no contiguous "steps" range to report -- they interleave by frequency.
@@ -3947,6 +3961,11 @@ const SEAMFAR = +(process.env.SEAMFAR ?? SEAMCUT);
 // char cells nearly always has one free. The 63% of boundaries that get discarded collide
 // INDIVIDUALLY, mostly with corner seams, so there is no whole-span answer.)
 const SEAMS = process.env.SEAMS !== '0';
+// IS_TAIL: subFlush is interpSpan's one caller, and seamSpan always comes next -- so subFlush jumps
+// to interpSpan and interpSpan's exits (isRt, isDx, isDn) jump on to seamSpan: 6 cycles a face
+// where jsr / rts / jmp were 15. Not with PROFSUB, which ticks between the two.
+const IS_TAIL = () => SEAMS && !PROFSUB;
+const IS_EXIT = () => IS_TAIL() ? 'jmp seamSpan' : 'rts';
 // SEAMHYST: hold a panel line where it was last frame while the newly solved position stays
 // within one column of it. NOT a precision fix and not a substitute for one -- it exists because
 // precision cannot win this fight. Measured on the centre seam at PX=05a5 PY=061b PA=0d PAF=40,
@@ -8930,6 +8949,11 @@ const SPLITLINE = 150;
 const HUDROW = 1;
 const hx = n => '$' + n.toString(16).padStart(2, '0');
 const hx16 = n => '$' + n.toString(16).padStart(4, '0');
+// A VICE LABEL FILE beside each syms.json: `ll "build/iray.lbl"` in the monitor, or x64sc -moncommands.
+// One "al C:xxxx .name" per label, by address. The engine, the ending's two modules and the cart boot
+// each get their own: they run at overlapping addresses, so load only the one being debugged.
+const writeLbl = (path, labels) => writeFileSync(path, Object.entries(labels).sort((a, b) => a[1] - b[1])
+  .map(([n, v]) => `al C:${v.toString(16).padStart(4, '0')} .${n}\n`).join(''));
 
 // ---- THE PER-LEVEL TABLES, IN ONE PLACE ----
 // Everything whose CONTENT depends on the map. Established by diffing every data label between a
@@ -10734,7 +10758,6 @@ baseHi  = $22
 paF     = $805b                  ; low byte of the 16-bit player angle; pa is the high
                                  ; $8060-$8073 are free: they held the sprite GRID walk and its
                                  ; debug capture, both gone with the six-sprite angel
-oqa     = $8074                  ; 9-bit angle being folded onto the quarter circle
 dtv     = $8050
 dtm     = $8059                  ; elapsed ticks scaled for movement, and for turning
 dtt     = $805a
@@ -10805,8 +10828,6 @@ bcur    = $18                   ; subIns/subEmt: the delimiter being sorted, and
 bswp    = $19
 bcnt    = $08
 cell0   = $13                  ; the player's own cell index, constant for the frame
-uwL     = $20                   ; seam pass scratch: u low byte, then the projective solve
-uwH     = $21
 sdK     = $92                   ; the seam code's offset from SEAM0, decoded once
 sdH     = $91                   ; the wall's height AT the seam's own column
 sdSRow  = $9f                   ; seamDrw: the row the SEAM (not the wall) starts on
@@ -11173,7 +11194,7 @@ lkArm   = $8066                  ; lvKey: 4 while 'L' is up, 1 once it came down
 dieArr  = $8070                  ; this death's turn and glide, in 60ths: one of DIE_ARRS
 dieQ    = $8071                  ; ...and which (0 front, 1 side, 2 back), times 24: dsPlan's row
 dieCy   = $8060                  ; ($8060-$8073 came free with the six-sprite angel; $8066-$8068 went to
-                                 ;   lkArm, markC and mvBmp, 2026-11-13, which had been sitting on oqa/dvQ0/dvQ1)
+                                 ;   lkArm, markC and mvBmp, 2026-11-13, which had been sitting on dvQ0/dvQ1)
 dieOff  = $858d                  ; the angel's column offset from centre, from the projection
 dieT0   = $858e                  ; frameCnt when they died: everything is measured from here
 dieTck  = $858f                  ; the last palette tick written, so a fill happens once
@@ -11656,7 +11677,6 @@ ${SPRITES ? `        ; ---- orbs: static sprite setup. Position and shape change
         sta $dc02
         lda #$00
         sta $dc03
-        ldx #$00
         ; No run cached for either buffer yet. The two halves need OPPOSITE sentinels now that
         ; the tests are ordered compares rather than equality:
         ;   cwA/cwB start at 0 -- the ceiling test skips when rb has SHRUNK, and $ff would make
@@ -11664,23 +11684,9 @@ ${SPRITES ? `        ; ---- orbs: static sprite setup. Position and shape change
         ;     screen showing through.
         ;   cbA/cbB start at $ff -- the solid test skips when rs has GROWN, and $ff exceeds any
         ;     rs, so the first frame always draws.
-        ; The four tables are contiguous (cwA, cwB, cbA, cbB, 40 bytes each), so one walk covers
-        ; them: offsets 0-79 are the ceiling pair, 80-159 the solid pair. EXACTLY 160: the walk
-        ; used to run on to X = 255, which was harmless while the four had a page to themselves
-        ; and, once compaction packed other buffers behind them, stamped $ff over the next 96
-        ; bytes at every boot and every death restart (pvMode and the sprite buffers among them,
-        ; 2026-10-10).
-        ldx #$00
-        lda #$00
-rfCz0:  sta cwA,x
-        inx
-        cpx #80
-        bcc rfCz0
-        lda #$ff
-rfCz:   sta cwA,x
-        inx
-        cpx #160
-        bcc rfCz
+        ; fallInv does the clearing (the same two sentinels, in one pass over the four contiguous tables: offsets
+        ; 0-79 the ceiling pair, 80-159 the solid pair -- EXACTLY 160, see its comment for why it must not run on).
+        jsr fallInv
         ldx #$00                ; ccf below walks colour RAM from X = 0. It used to inherit that from
                                 ;   this loop running X round to 0; bounded at 160, it no longer does.
         lda #${hx(0x08 | (ORBFG ? (+ORBFG & 7) : 0))}                ; bit3 = per-cell multicolor enable, low three bits = the
@@ -12016,39 +12022,29 @@ swLp:   ldx sp
         cmp spanL
         beq swLp                ; at or behind the sweep (overtaken by a march): nothing to look for
         bcc swLp
-        sta pvP                 ; the prediction being followed (see subMid)
-        adc #$00                ; ---- its bracket, p and p+1, marched as a pair ---- (+1: past the
-                                ;   bcc, p > spanL left C set.) p+1 first, so that p ends up on top: the sweep compares the face
-        cmp spanR               ;   with p, then p with p+1. (Taking p alone and the next
-        bcs swH1                ;   prediction before p+1 turned every bracket into a bisection.)
-        sta col                 ; p+1 is short of spanR (else it is spanR, marched already)
-${MARCHCNT ? `${PROFILE ? '        lda pfDone\n        bne mcP3\n' : ''}        inc mcPiv
-        bne mcP3
-        inc mcPiv+1
-mcP3:
-` : ''}${PROFILE && !PROFILE1 ? '        jsr pfT2\n' : ''}${PROFSUB ? '        jsr pfT14\n' : ''}        jsr castRay
-${PROFSUB ? '        jsr pfT12              ; ray: hit + height + the stores\n' : ''}        ldx sp
-        tya                     ; castRay hands back Y = col: p+1 (a build check holds it)
-        sta stackLT,x
-        inc sp
-swH1:   lda pvP
-        sta col
+        sta pvP                 ; ---- the prediction, p, marched ALONE ----
+                                ; It stays pending (pvP) until a boundary is pinned within a column of
+                                ;   it. What p shows decides the next ray: spanL's face, and the merge
+                                ;   that reaches p marches p+1 (swHp); another face, and subMid
+                                ;   marches p-1 (spanR IS the prediction), then bisects. So a hint
+                                ;   costs 2 rays exact or one off to the left, 3 one off to the right.
 ${MARCHCNT ? `${PROFILE ? '        lda pfDone\n        bne mcP1\n' : ''}        inc mcPiv
         bne mcP1
         inc mcPiv+1
 mcP1:
-` : ''}${PROFILE && !PROFILE1 ? '        jsr pfT2\n' : ''}${PROFSUB ? '        jsr pfT14\n' : ''}        jsr castRay
-${PROFSUB ? '        jsr pfT12              ; ray: hit + height + the stores\n' : ''}        ldx sp
+` : ''}${PROFSUB ? `${PROFILE && !PROFILE1 ? '        jsr pfT2\n' : ''}        jsr pfT14
+        jsr castRay
+        jsr pfT12              ; ray: hit + height + the stores
+        ldx sp
         tya                     ; Y = col = p, from castRay
-        sta stackLT,x           ; the nearest marched column to the right now
+        sta stackLT,x
         inc sp
-        lda faceIdT,y           ; did the bracket catch its boundary? Then there is nothing next
-        cmp faceIdT+1,y         ;   door to look at: the prediction is done with. (p+1 is marched:
-                                ;   just now, or it is spanR.) If it missed, subMid follows it.
-        beq swLp
-        lda #$fe
-        sta pvP
         jmp swLp
+` : `        jmp smMr                ; cast and push, as a subdivision's
+`}        ; (Until 2026-12-13 every hint marched p+1 and p as a pair before anything was compared, so
+        ; a boundary one left of its prediction cost three rays; and a pin anywhere dropped the
+        ; prediction being followed, so a boundary found between the sweep and a hint cost the
+        ; hint.)
 swCmp:  ldy spanL               ; the face and saturation tests take Y = spanL, X = spanR
         ldx spanR
         lda faceIdT,x
@@ -12066,12 +12062,38 @@ swCmp:  ldy spanL               ; the face and saturation tests take Y = spanL, 
         lda colH,x
         cmp #254
         bcs subSp               ; only the right end saturated: split
+        cpx pvP                 ; merged up to the pending prediction? Then p+1 next (swHp)
+        beq swHp
         jmp subLp               ; merged: the interpolation happens once per FACE, at subDn
 subSL:  lda colH,x
         cmp #254
         bcc subSp               ; only the left end saturated: split
+        cpx pvP
+        beq swHp
         jmp subLp               ; both saturated: merged
-        ; The face changes somewhere in this span. Once the span is a single column wide the
+swHp:   stx spanL               ; ---- merged up to the pending prediction p, so on p's face ----
+        dec sp                  ; Settled as subLp settles a span, then p+1 at once: the boundary is
+        inx                     ;   to the right, and [p, spanR] must not merge across a face between
+        txa                     ;   them (a pillar against the wall behind it). Only a merge can
+        ldx sp                  ;   reach p with the prediction still pending: a pin within a column
+        cmp stackLT-1,x         ;   of it has consumed it.
+        bne swHq
+        jmp swLp                ; p+1 is marched already
+swHq:
+${MARCHCNT ? `${PROFILE ? '        lda pfDone\n        bne mcP3\n' : ''}        inc mcPiv
+        bne mcP3
+        inc mcPiv+1
+mcP3:
+` : ''}${PROFSUB ? `${PROFILE && !PROFILE1 ? '        jsr pfT2\n' : ''}        jsr pfT14
+        jsr castRay
+        jsr pfT12              ; ray: hit + height + the stores
+        ldx sp
+        tya                     ; Y = col = p+1, from castRay
+        sta stackLT,x
+        inc sp
+        jmp swLp
+` : `        jmp smMr                ; cast and push, as a subdivision's
+`}        ; The face changes somewhere in this span. Once the span is a single column wide the
         ; boundary is pinned, and THIS is the only place in the frame it can be discovered --
         ; so record it straight into cstepT. The old route was to write a face id into all
         ; 160 columns of faceIdT and have prepCells rediscover the ~2 transitions by
@@ -12086,6 +12108,15 @@ ${PIVLAB ? `        bcc sfNar
         jmp subMid
 sfNar:
 ` : `        bcs subMid              ; still wide -> split further
+        lda pvP                 ; (C clear, from the bcs.) The pending prediction's boundary? If p-1, p
+        adc #$01                ;   or p+1 is spanL (pvP + 1 - spanL is 0..2), it has found it. A
+        sec                     ;   boundary further off is another one, and the prediction stays.
+        sbc spanL
+        cmp #$03
+        bcs sfKp
+        lda #$fe
+        sta pvP
+sfKp:
 `}${BNDCNT ? `${PROFILE ? '        lda pfDone              ; BNDCNT: stop with the profiler, so the two share a window\n        bne bcSkip\n' : ''}        inc bcN                 ; a boundary was pinned between spanL and spanR
         bne bcN1
         inc bcN+1
@@ -12106,8 +12137,6 @@ bcSkip:
 ` : ''}${SEAMS ? `        ; (The corner's seam line is placed after the sweep, from the hint list -- see swDn.)
 ` : ''}
         jsr subBnd              ; a face starts here: remember it as a span delimiter
-        lda #$fe                ; ...and whatever prediction the sweep was following has found it
-        sta pvP
 ${PIVOT ? `        ; ---- and remember it as NEXT frame's hint ----
         ; Recorded HERE rather than from bndT afterwards, because bndT also holds saturation
         ; splits and only real face boundaries are worth predicting. Three bytes: the column,
@@ -12246,7 +12275,7 @@ subMid: lda spanL               ; ---- the next column to march, strictly inside
         bcs smNb                ; always: p-1 > spanL
 smNx:   lda spanL
         adc #$01                ; (carry clear, from the cmp) spanL+1
-smNb:   sta col
+smNb:
 ${MARCHCNT ? `${PROFILE ? '        lda pfDone\n        bne mcP2\n' : ''}        inc mcPiv
         bne mcP2
         inc mcPiv+1
@@ -12257,7 +12286,7 @@ smMid:  lda spanL
         adc spanR
         ror                     ; ROR not LSR: at 160 columns spanL+spanR reaches 318, so the
                                 ; sum is 9 bits and the carry IS bit 8 of the midpoint
-        sta col                 ; mid = (L+R)/2
+                                ; mid = (L+R)/2, in A for castRay
 ${MARCHCNT ? `${PROFILE ? '        lda pfDone\n        bne mcM1\n' : ''}        inc mcMid
         bne mcM1
         inc mcMid+1
@@ -12279,9 +12308,9 @@ ${PROFSUB ? '        jsr pfT12              ; ray: hit + height + the stores\n' 
         ; span setup happens once per face instead of once per interval.
 subDn:${PROFILE && !PROFILE1 ? `
         jsr pfT2                ; closes subLp's span-stack machine before the sort` : ''}
-        lda #$00                ; the first face always starts at column 0
-        sta spanL
-        sta bcur
+        ldx #$00                ; the first face always starts at column 0 (X = bcur, for subEmt)
+        stx spanL
+        stx bcur
         lda nbnd
         beq subOne              ; no delimiters: the whole screen is one face
                                 ; (bndT is in column order: the sweep finds them left to right)
@@ -12306,8 +12335,8 @@ subFlush:                       ; interpolate + seam one maximal face
         lda spanR
         cmp spanL
         bcc subFDn              ; empty
-${PROFILE && !PROFILE1 ? '        jsr pfT2\n' : ''}        jsr interpSpan
-${PROFSUB ? '        jsr pfT8              ; interpSpan\n' : ''}${SEAMS && !PROFSUB ? '        jmp seamSpan            ; a tail call\n' : SEAMS ? '        jsr seamSpan\n        jsr pfT9              ; seamSpan\n' : ''}subFDn: rts
+${PROFILE && !PROFILE1 ? '        jsr pfT2\n' : ''}        ${IS_TAIL() ? 'jmp interpSpan          ; a tail call: its exits go on to seamSpan (IS_TAIL)' : 'jsr interpSpan'}
+${PROFSUB ? '        jsr pfT8              ; interpSpan\n' : ''}${IS_TAIL() ? '' : SEAMS ? '        jsr seamSpan\n        jsr pfT9              ; seamSpan\n' : ''}subFDn: rts
 
 subBnd: ldx nbnd                ; remember a column where a new face/saturation state begins
         cpx #${hx(NBND)}
@@ -12532,82 +12561,10 @@ mcH1:
         sta pvNb                ; predictions kept
         sta pvLast              ; the last of them (0: column 0 is marched anyway)
         sta pvI
-pivLp:  ldx pvI
-        cpx pvN
-        bcs pivEnd
-${PROFSUB ? '        jsr pfT14\n        ldx pvI\n' : ''}${PIVLAB ? '        jsr plPv0               ; PIVLAB: time the arithmetic alone (X survives)\n' : ''}        jsr pivOne              ; A = where hint X is predicted to be now
-${PIVLAB ? '        jsr plPv1\n' : ''}${PROFSUB ? '        pha                     ; pfTick clobbers A, and A is the predicted column\n        jsr pfT13              ; pivOne: the per-hint prediction arithmetic\n        pla\n' : ''}        inc pvI
-        cmp pvLast
-        beq pivLp               ; not past the last one kept
-        bcc pivLp
-        cmp #${hx(NLOG - 1)}    ; ...or at the right edge, marched anyway
-        bcs pivLp
-        sta pvLast
-        ldx pvNb
-        sta stackRT,x
-        inc pvNb
-${PIVLAB ? '        ldx plPN                ; PIVLAB: remember the bracket\n        sta plPrd,x\n        inc plPN\n' : ''}        jmp pivLp
-pivEnd: lda #$00
-        sta pvN                 ; this frame records its own boundaries from scratch
-        sta pvI                 ; the sweep's next prediction
-        lda #$ff
-        ldx pvNb
-        sta stackRT,x           ; ...and a sentinel past the last: no column is ever at or past $ff
-        lda #$fe
-        sta pvP                 ; no prediction followed yet ($fe: spanL - $fe is never 0 or 1)
-        ; ---- the two screen edges, as always ----
-        ; Ticked like every other march. Without these the profiler credited pivPrep's rays to
-        ; whatever phase happened to be open and reported "ray: hit + height + marchCol stores"
-        ; at 0.0% -- which is impossible, and was the tell that the numbers were describing a
-        ; tick layout the code no longer had.
-        lda #$00
-        sta col
-${PROFSUB ? '        jsr pfT14\n' : ''}        jsr castRay
-${PROFSUB ? '        jsr pfT12              ; ray: hit + height + the stores\n' : ''}        lda #${NLOG - 1}
-        sta col
-${PROFSUB ? '        jsr pfT14\n' : ''}        jsr castRay
-${PROFSUB ? '        jsr pfT12              ; ray: hit + height + the stores\n' : ''}        lda #${NLOG - 1}
-        sta stackLT             ; the sweep starts with the face at column 0 and 159 pending
-        lda #$01
-        sta sp
-        lda #$00
-        sta spanL
-        rts
-
-; pvC63: signed A -> clamped to +-63, so the step's length doubled (pvR2) fits a byte
-pvC63:  cmp #$80
-        bcs pc63n
-        cmp #$40
-        bcc pc63d
-        lda #$3f
-        rts
-pc63n:  cmp #$c1
-        bcs pc63d
-        lda #$c1
-pc63d:  rts
-
-; pvClmp: signed 16-bit pvTL/pvTH -> A, saturating to -128..127 rather than wrapping. A wrap
-; here would turn a large forward step into a large BACKWARD prediction, which is worse than
-; no prediction at all.
-pvClmp: lda pvTH
-        beq pvcP
-        cmp #$ff
-        beq pvcN
-        lda pvTH
-        bmi pvcLo
-        lda #$7f
-        rts
-pvcLo:  lda #$80
-        rts
-pvcP:   lda pvTL                ; high byte 0: fits iff the low byte is not already negative
-        bpl pvcD
-        lda #$7f
-        rts
-pvcN:   lda pvTL                ; high byte $ff: fits iff the low byte IS negative
-        bmi pvcD
-        lda #$80
-pvcD:   rts
-
+        jmp pvTst               ; the loop's end test is at its foot, beside pivEnd: with pivOne in line
+                                ;   the body is too long for a branch back over it (X = pvI there)
+pivLp:
+${PROFSUB ? '        jsr pfT14\n        ldx pvI\n' : ''}${PIVLAB ? '        jsr plPv0               ; PIVLAB: time the arithmetic alone (X survives)\n' : ''}
 ; pivOne: X = hint index -> A = predicted column.
 ;   q' = rayOffQS[col] + u - dqa,   u = R sin(a - phi) * rcp >> 15   (quarter-units)
 ; and qToColT turns q' back into a column, which is why there is no divide anywhere here --
@@ -12627,7 +12584,7 @@ pivOne: stx pvI2
         lda #$00                ; turned in place: no translation term, only the rotation
         beq pv1r                ; always
 pv1Sti: lda pvBnd,x             ; nothing moved: the boundary is still exactly where it was
-        rts                     ; pinned, which is a better answer than the rounding the
+        jmp pivOneDn            ; (pivOne's exit: in line, it carries on below)
                                 ; qToColT round trip would give it
 pv1All: lda pvAng,x
         sec
@@ -12687,11 +12644,90 @@ pv1c:   cpx #$00
 pv1v:   eor #$80                ; qToColT's +128 bias
         tay
         lda qToColT,y
+pivOneDn:
+${PIVLAB ? '        jsr plPv1\n' : ''}${PROFSUB ? '        pha                     ; pfTick clobbers A, and A is the predicted column\n        jsr pfT13              ; pivOne: the per-hint prediction arithmetic\n        pla\n' : ''}        inc pvI
+        cmp pvLast
+        beq pvTst               ; not past the last one kept
+        bcc pvTst
+        cmp #${hx(NLOG - 1)}    ; ...or at the right edge, marched anyway
+        bcs pvTst
+        sta pvLast
+        ldx pvNb
+        sta stackRT,x
+        inc pvNb
+${PIVLAB ? '        ldx plPN                ; PIVLAB: remember the bracket\n        sta plPrd,x\n        inc plPN\n' : ''}pvTst:  ldx pvI                 ; the next hint, if any
+        cpx pvN
+        bcs pivEnd
+        jmp pivLp
+pivEnd: lda #$ff
+        ldx pvNb
+        sta stackRT,x           ; a sentinel past the last prediction: no column is ever at or past $ff
+        lda #$fe
+        sta pvP                 ; no prediction followed yet ($fe: spanL - $fe is never 0 or 1)
+        lda #$01
+        sta sp                  ; the sweep starts with the face at column 0 and 159 pending...
+        ; ---- the two screen edges, as always ----
+        ; Ticked like every other march. Without these the profiler credited pivPrep's rays to
+        ; whatever phase happened to be open and reported "ray: hit + height + marchCol stores"
+        ; at 0.0% -- which is impossible, and was the tell that the numbers were describing a
+        ; tick layout the code no longer had.
+        ; castRay leaves the sweep's state alone, so each constant is stored with the cast that
+        ; loads it: 0 is column 0 and the empty hint list, 159 is column 159 and the stack's entry.
+        lda #$00
+        sta pvN                 ; this frame records its own boundaries from scratch
+        sta pvI                 ; the sweep's next prediction
+        sta spanL
+${PROFSUB ? '        jsr pfT14\n' : ''}        jsr castRay
+${PROFSUB ? '        jsr pfT12              ; ray: hit + height + the stores\n' : ''}        lda #${NLOG - 1}
+        sta stackLT             ; ...on the stack
+${PROFSUB ? '        jsr pfT14\n        jsr castRay\n        jsr pfT12              ; ray: hit + height + the stores\n        rts\n' : '        jmp castRay             ; (a tail call: the sweep reloads everything it reads)\n'}
+; pvC63: signed A -> clamped to +-63, so the step's length doubled (pvR2) fits a byte
+pvC63:  cmp #$80
+        bcs pc63n
+        cmp #$40
+        bcc pc63d
+        lda #$3f
         rts
+pc63n:  cmp #$c1
+        bcs pc63d
+        lda #$c1
+pc63d:  rts
+
+; pvClmp: signed 16-bit pvTL/pvTH -> A, saturating to -128..127 rather than wrapping. A wrap
+; here would turn a large forward step into a large BACKWARD prediction, which is worse than
+; no prediction at all.
+pvClmp: lda pvTH
+        beq pvcP
+        cmp #$ff
+        beq pvcN
+        lda pvTH
+        bmi pvcLo
+        lda #$7f
+        rts
+pvcLo:  lda #$80
+        rts
+pvcP:   lda pvTL                ; high byte 0: fits iff the low byte is not already negative
+        bpl pvcD
+        lda #$7f
+        rts
+pvcN:   lda pvTL                ; high byte $ff: fits iff the low byte IS negative
+        bmi pvcD
+        lda #$80
+pvcD:   rts
+
+; (pivOne is in line at its one call site: pivPrep's pivLp)
 
 ` : ''}
 subFin:
-${PROFILE && !PROFILE1 ? '        jsr pfT2              ; cast + interpolate + seams (prepCells is folded in here)\n' : ''}        jsr flipWait            ; THE PIPELINE'S ONE WAIT (see flSub): everything from here on draws
+${PROFILE && !PROFILE1 ? '        jsr pfT2              ; cast + interpolate + seams (prepCells is folded in here)\n' : ''}        ; ---- ahead of the wait: work that only reads this frame's cast and the game state ----
+        ; None of these writes what the flip publishes (pd11, the splits, pCh0-2, colT/colF, dieSt,
+        ; the sprite shadows osFlush copies) or the buffer still on show, and none reads the
+        ; projection, so they can run while the last frame waits to go up rather than after: the
+        ; time spent in flipWait is what they come out of. (Until 2026-12-14 they ran after
+        ; angStep.) The order between them is kept: the sink takes idT after lxDot.
+${SPRITES ? `        jsr bfsTick             ; a few cells of the angel distance map (see anPath): it sees a
+                                ;   carried orb put down a frame later than it did (orbKey is after)
+${ENTPROF ? '        jsr pfT11              ; bfsTick: the distance fill\n' : ''}` : ''}${LX_VECS.includes('lxDot') ? '        jsr lxDot               ; LEVEL CODE: brStr, new faces marked and a broken wall taken out (before the sink takes idT)\n' : ''}${WALL_DELTA ? '        jsr wallSink            ; a vanishing wall, mid-collapse: the projection now sees its heights\n' : ''}        jsr flipWait            ; THE PIPELINE'S ONE WAIT (see flSub): everything from here on draws
                                 ;   into, or publishes for, the buffer the LAST frame is still in
 ${SPRITES ? '' + (ENTPROF ? '        jsr pfT8              ; orbOccAll: every entity mask, every frame\n' : '') + (ANYFLOORDK ? `        jsr lvlSpr              ; the level's SHARED sprite inks, beside the projection
                                 ;   that decides what osFlush will write. The two have to land on
@@ -12701,7 +12737,7 @@ ${SPRITES ? '' + (ENTPROF ? '        jsr pfT8              ; orbOccAll: every en
                                 ;   reaches it -- and this must not run during one, or the idol in
                                 ;   your hands changes colour mid-descent. This half of the loop
                                 ;   is the half a fall skips, which is exactly the property wanted.
-` : '') + '        jsr orbMove             ; once a frame: project every candidate the cell lists\n' + (ENTPROF ? '        jsr pfT9              ; orbMove: the projection\n' : '') + '        jsr orbKey              ; SPACE: take the orb you are looking at, or put the carried one\n                                ;   down. AFTER orbMove, because that is what sets up the frame\n                                ;   trig and fractional-offset terms orbProj reads. Acting a frame\n                                ;   later than the press is invisible; projecting from last\n                                ;   frame pose would not be.\n' + (ENTPROF ? '        jsr pfT10              ; orbKey\n' : '') + '        jsr bfsTick             ; a few cells of the angel distance map; see anPath\n' + (ENTPROF ? '        jsr pfT11              ; bfsTick: the distance fill\n' : '') + (LX_VECS.includes('lxStep') ? '        jsr lxStep              ; LEVEL CODE: the sentries glide and spark (svStep), or the drone follows the angels (drStep)\n' : '') + (TESTRIG ? '        jsr rgAng               ; TESTRIG: angStep, unless the block freezes the angels (rgAng).' : '        jsr angStep             ;') + ' AFTER the projection, so orbSeenT describes THIS frame. Run\n                                ;   before it, the angel decided on last frame visibility and so\n                                ;   took one free step on the very frame you turned to face it --\n                                ;   it moved AS you looked, which reads as a pop. Its own step is\n                                ;   rendered next frame, which nobody can see.\n' : ''}${DIE ? '        jsr dieChk              ; the mark, and the moment they turn far enough to see it\n' : ''}${PROFILE && !PROFILE1 ? '        jsr pfT15              ; entities: orbMove, orbKey, angStep, dieChk\n' : ''}${process.env.NOCACHE === '1' ? '        jsr fallInv             ; NOCACHE=1: poison both run caches every frame, so renderSym\n                                ;   redraws all 40 columns in full. Slow, but it settles "is this\n                                ;   glyph stale?" in one run -- if an artefact survives this, the\n                                ;   caches are innocent and the renderer really did choose it.\n' : ''}${LX_VECS.includes('lxDot') ? '        jsr lxDot               ; LEVEL CODE: brStr, new faces marked and a broken wall taken out (before the sink takes idT)\n' : ''}${WALL_DELTA ? '        jsr wallSink            ; a vanishing wall, mid-collapse\n' : ''}${NOFILL ? '' : '        jsr renderSym\n        lda #$13                ; DEN on: there is a rendered frame to show now\n        sta pd11'}${PROFILE && !PROFILE1 ? '\n        jsr pfT4              ; renderSym alone' : ''}${SPRITES && ORBOCC ? '\n        jsr occStamp            ; AFTER renderSym: it overwrites cells renderSym just drew' : ''}${PROFILE && !PROFILE1 && SPRITES && ORBOCC ? '\n        jsr pfT16              ; occStamp: the partial-occlusion pass' : ''}
+` : '') + '        jsr orbMove             ; once a frame: project every candidate the cell lists\n' + (ENTPROF ? '        jsr pfT9              ; orbMove: the projection\n' : '') + '        jsr orbKey              ; SPACE: take the orb you are looking at, or put the carried one\n                                ;   down. AFTER orbMove, because that is what sets up the frame\n                                ;   trig and fractional-offset terms orbProj reads. Acting a frame\n                                ;   later than the press is invisible; projecting from last\n                                ;   frame pose would not be.\n' + (ENTPROF ? '        jsr pfT10              ; orbKey\n' : '') + (LX_VECS.includes('lxStep') ? '        jsr lxStep              ; LEVEL CODE: the sentries glide and spark (svStep), or the drone follows the angels (drStep)\n' : '') + (TESTRIG ? '        jsr rgAng               ; TESTRIG: angStep, unless the block freezes the angels (rgAng).' : '        jsr angStep             ;') + ' AFTER the projection, so orbSeenT describes THIS frame. Run\n                                ;   before it, the angel decided on last frame visibility and so\n                                ;   took one free step on the very frame you turned to face it --\n                                ;   it moved AS you looked, which reads as a pop. Its own step is\n                                ;   rendered next frame, which nobody can see.\n' : ''}${DIE ? '        jsr dieChk              ; the mark, and the moment they turn far enough to see it\n' : ''}${PROFILE && !PROFILE1 ? '        jsr pfT15              ; entities: orbMove, orbKey, angStep, dieChk\n' : ''}${process.env.NOCACHE === '1' ? '        jsr fallInv             ; NOCACHE=1: poison both run caches every frame, so renderSym\n                                ;   redraws all 40 columns in full. Slow, but it settles "is this\n                                ;   glyph stale?" in one run -- if an artefact survives this, the\n                                ;   caches are innocent and the renderer really did choose it.\n' : ''}${NOFILL ? '' : '        jsr renderSym\n        lda #$13                ; DEN on: there is a rendered frame to show now\n        sta pd11'}${PROFILE && !PROFILE1 ? '\n        jsr pfT4              ; renderSym alone' : ''}${SPRITES && ORBOCC ? '\n        jsr occStamp            ; AFTER renderSym: it overwrites cells renderSym just drew' : ''}${PROFILE && !PROFILE1 && SPRITES && ORBOCC ? '\n        jsr pfT16              ; occStamp: the partial-occlusion pass' : ''}
 ${HUD ? `        jsr hudX                ; HUD=1: every readout -- raster count, LEVEL line, fps, X/Y/angle
 ` : ''}
 ${PROFILE && !PROFILE1 ? '        jsr pfT5              ; fps counter + readout\n' : ''}${PROFILE ? `        lda pfDone              ; 256 frames, so the average is just the top two bytes
@@ -13281,15 +13317,9 @@ subCl:  cpy #${hx(NCELL)}
         lda seamT,y
         cmp #${hx(SOLID)}
         beq subCk               ; nothing claimed here
-        sec
-        sbc #${hx(SEAM0)}
-        sta sbL
-        tya
-        asl
-        asl
-        clc
-        adc sbL
-        sta sbL                 ; the column the sitting line is on
+        and #$03                ; the column the sitting line is on: its sub-column | 4*cell (seamT
+        ora col4T,y             ;   holds only SOLID and single lines while the sweep runs; SEAM0 is
+        sta sbL                 ;   a multiple of 4)
         sec
         sbc skH
         bcs subCp
@@ -13309,8 +13339,7 @@ subCk:  iny
         ldx saH                 ; nothing nearer stood in the way: place ours
         lda skH
         and #$03
-        clc
-        adc #${hx(SEAM0)}
+        ora #${hx(SEAM0)}
         sta seamT,x
 subCx:  rts
 rfEdgeI:inc erow                ; EVERY edge row's code ended "inc erow / jmp rfEdgeT", 26 copies:
@@ -14507,21 +14536,16 @@ ${SEAMCNT ? `        inc ssNear\n        bne ssNearX\n        inc ssNear+1\nssNe
         ; the cast (marchCol, then) -- computing it for all 19 marched columns spent ~2850 cycles a frame
         ; to use about a third of the answer.
 ${SEAMCNT ? `        inc ssCalc\n        bne ssCalcX\n        inc ssCalc+1\nssCalcX:\n` : ''}        ldx spanL               ; now it is worth deriving u
-        jsr calcU
-        lda uwL
-        sta uaL
-        lda uwH
+        jsr calcU               ; -> A = u high byte, Y = low
+        sty uaL
         sta uaH
         ldx spanR
         jsr calcU
-        lda uwL
-        sta ubL
-        lda uwH
+        sty ubL
         sta ubH
         ; Walk the integer coordinates between the two ends. Direction first: the face can
         ; run either way across the screen.
-        lda uaH
-        cmp ubH
+        cmp uaH                 ; (A = ubH)
         beq ssDn                ; same cell, no boundary crossed -- the common case
 ${SEAMCNT ? `        inc ssDraw\n        bne ssDrawX\n        inc ssDraw+1\nssDrawX:\n` : ''}        ; ---- walk the NEAR end of the face FIRST ----
         ; The old walk always started at spanL, which is the left of the SCREEN and has nothing to
@@ -14560,7 +14584,177 @@ ssNp:   ldx #$01
         ; The only real requirement is that the count fit the byte the walk counts down, and that
         ; is proved at build time from the map's dimensions.
 ssCnt:  sta ssN
-${SEAMCUT ? '        jsr ssCutS              ; the column where this wall gets too short for a line\n' : ''}${SEAMPW ? '        jsr ssPwS               ; dp, and the widest s that still leaves a placeable panel\n' : ''}
+${SEAMCUT ? `; ---- where does this wall stop being tall enough to carry a line? ----
+; colH is LINEAR in screen column -- that is what the rectilinear projection buys -- so the two
+; end heights give the crossing exactly, once per span, with no per-boundary height lookup:
+;
+;     H  = ${SEAMCUT} = 8M-4, the height at which the solid run is M chars tall
+;     c* = spanL + W * (h_L - H) / (h_L - h_R)
+;
+; and every boundary past c* is shorter still, because a planar wall recedes one way. This is
+; one rule doing the work of the two it replaces: both ends below H means c* falls outside the
+; span and nothing is drawn (what SEAMFAR did), and a seam past c* is too short (what SEAMNEAR
+; did, but without reading colH for every boundary).
+;
+; SEAMFAR has already thrown out the both-ends-short case, so exactly one end is above H here.
+ssCutS: ldx spanL
+        lda colH,x
+        sta ssHL
+        ldx spanR
+        lda colH,x
+        sta ssHR
+        lda #$00
+        sta ssCutD
+        lda ssHL
+        cmp #${hx(SEAMCUT)}
+        bcc ssCtR               ; left end short -> the wall recedes LEFT
+        lda ssHR
+        cmp #${hx(SEAMCUT)}
+        bcs ssCtN               ; both ends tall enough: no cut anywhere
+        sec                     ; receding right: t = (h_L - H) / (h_L - h_R)
+        lda ssHL
+        sbc #${hx(SEAMCUT)}
+        sta fr
+        sec
+        lda ssHL
+        sbc ssHR
+        jmp ssCtT
+ssCtR:  lda #$ff
+        sta ssCutD              ; receding left: t = (H - h_L) / (h_R - h_L)
+        sec
+        lda #${hx(SEAMCUT)}
+        sbc ssHL
+        sta fr
+        sec
+        lda ssHR
+        sbc ssHL
+ssCtT:  tax                     ; X = the height difference across the span
+        ldy recipLoT,x
+        lda recipHiT,x
+        ldx fr
+        jsr sideMul             ; s1 = fr * 256 / difference, the fraction along the span; A = s2
+        beq ssCtF
+        lda #$ff                ; saturated: the crossing is at the far end
+        bne ssCtG               ; always
+ssCtF:  lda s1                  ; NOT s2 -- reading the high byte here made t zero every time,
+ssCtG:  tax                     ;   so c* collapsed to spanL: a right-receding wall lost every
+                                ;   seam past its first column while a left-receding one lost
+                                ;   none. The user spotted it as exactly that asymmetry.
+        ldy ssW
+        jsr mul8
+        clc
+        adc spanL
+        sta ssCut
+        jmp ssCutSDn            ; (ssCutS's exit: in line, it carries on below)
+ssCtN:  lda #${hx(NLOG - 1)}    ; nothing on screen is past this
+        sta ssCut
+ssCutSDn:
+` : ''}${SEAMPW ? `; ---- ssPwS: dp for this face, and the largest s*s that still leaves a placeable panel ----
+; In line here since 2026-12-12. It was a jsr out to the free run, from when the block below
+; ORB_SMALL was down to 41 bytes; compaction places this code now, and the jsr/rts was 12 cycles a span.
+        ; dp is the perpendicular distance from the player to the wall PLANE, and runPFT holds
+        ; that plane per run -- a run lies in one plane by construction -- and its axis (bit 6),
+        ; read the same way calcU reads it, so the two cannot disagree about which coordinate u is.
+        ; Once per span, and only here: 65% of spans die on the uaH/ubH test above without ever
+        ; reaching the walk, and paying a multiply for those would cost more than this saves.
+ssPwS:  ldx spanL
+        ldy faceIdT,x           ; the RUN id. idT holds the CELL id -- that is what seamSpan's
+        lda runPFT,y            ;   first test compares -- and runPFT is indexed by run.
+        and #$40                ; the axis: set, a y-face
+        bne spwX
+        lda py                  ; side 0: u runs along Y, so the plane is an X
+        sta ssPUL
+        lda py+1
+        sta ssPU
+        lda #$00
+        sec
+        sbc px
+        sta shD
+        lda runPFT,y
+        and #$1f                ; the plane (AND leaves the borrow alone)
+        sbc px+1
+        jmp spwA
+spwX:   lda px                  ; otherwise u runs along X and the plane is a Y
+        sta ssPUL
+        lda px+1
+        sta ssPU
+        lda #$00
+        sec
+        sbc py
+        sta shD
+        lda runPFT,y
+        and #$1f
+        sbc py+1
+spwA:   sta shD+1
+        bpl spwP
+        lda #$00                ; |plane - player| as 8.8 cells
+        sec
+        sbc shD
+        sta shD
+        lda #$00
+        sbc shD+1
+        sta shD+1
+spwP:   lda shD+1               ; 64 cells to the side: the shift below would wrap, and SEAMFAR
+        cmp #$40                ;   threw this away long ago
+        bcs spwNo
+        lda shD                 ; dp in QUARTER cells, ROUNDED: (dp8.8 + 32) >> 6, which is the
+        clc                     ;   top byte once it has been shifted left twice
+        adc #$20
+        sta shD
+        bcc shDc                ; the carry into shD+1 (the asl below sets its own)
+        inc shD+1
+shDc:   asl shD
+        rol shD+1
+        asl shD
+        rol shD+1
+        lda shD+1
+        bne spwNz
+        lda #$01                ; floored at a quarter cell: standing ON the plane is a degenerate
+spwNz:  cmp #$80                ; dp_q past 127 is a plane 32 cells to the side, which SEAMFAR
+        bcs spwNo               ;   threw away long ago -- and it is the table's bound
+        tay
+        lda sMaxT,y             ; the largest s that still leaves a placeable panel, quarter cells
+        beq spwNo
+        sta smHi                ; s_max as 8.8 cells is q*64, so take (q,0) down two bits
+        lda #$00
+        sta smLo
+        lsr smHi
+        ror smLo
+        lsr smHi
+        ror smLo
+        lda smLo                ; +half a quarter cell. The test this replaces ROUNDED s to quarter
+        clc                     ;   cells before squaring, so an s of 5.859 rounded down to 5.75
+        adc #$20                ;   and passed; comparing against an exact s_max is half a quarter
+        sta smLo                ;   tighter and dropped a seam the old rule kept. The low six bits
+                                ;   of q*64 are clear, so this can never carry.
+        clc                     ; kHi = floor(p_along + s_max)
+        lda ssPUL
+        adc smLo
+        lda ssPU
+        adc smHi
+        sta ssKHi
+        sec                     ; kLo = CEIL(p_along - s_max): a boundary on the band's lower edge
+        lda ssPUL               ;   counts only if at or above it, so a fraction rounds UP
+        sbc smLo
+        tax
+        lda ssPU
+        sbc smHi
+        bcc spwLo0              ; the band runs off the near end of the map
+        cpx #$00
+        beq spwLoS
+        clc
+        adc #$01
+spwLoS: sta ssKLo
+        jmp ssPwSDn             ; (ssPwS's exit: in line, it carries on below)
+spwLo0: lda #$00
+        sta ssKLo
+        jmp ssPwSDn             ; (ssPwS's exit: in line, it carries on below)
+spwNo:  lda #$01                ; an EMPTY range -- kLo above kHi -- rejects every boundary
+        sta ssKLo
+        lda #$00
+        sta ssKHi
+ssPwSDn:
+` : ''}
 
         ; Every boundary this walk emits is INTERIOR to the run: uaH/ubH are the cells the two
         ; end rays land in, so the outer edges of the wall are never crossed between them. The
@@ -14575,10 +14769,240 @@ ssPwNX: jsr ssPw
         bne ssPwXX
         inc ssPwX+1
 ssPwXX: jmp ssDn
-ssPwCk:` : `   jsr ssPw                ; no panel wide enough to place a line in: stop, because the
-        bcs ssDn                ;   face only gets narrower from here
+ssPwCk:` : `   lda ssK                 ; a panel at ssK wide enough to place a line in? Two compares
+        cmp ssKLo               ;   against the range ssPwS worked out per span (ssPw, in line);
+        bcc ssDn                ;   outside it, stop: the face only gets narrower from here
+        cmp ssKHi
+        beq ssPwOk
+        bcs ssDn
+ssPwOk:
 `) : `   `}
-${SEAMCNT ? '        inc ssNCnt\n        bne ssNCX\n        inc ssNCnt+1\nssNCX:\n' : ''}        jsr seamOne
+${SEAMCNT ? '        inc ssNCnt\n        bne ssNCX\n        inc ssNCnt+1\nssNCX:\n' : ''}seamOne:
+        lda #$00                ; k as 8.8
+        sta skL
+        lda ssK
+        sta skH
+        sec                     ; a = |u_L - k|
+        lda uaL
+        sbc skL
+        sta saL
+        lda uaH
+        sbc skH
+        sta saH
+        bcs ssaP
+        sec                     ; negate
+        lda #$00
+        sbc saL
+        sta saL
+        lda #$00
+        sbc saH
+        sta saH
+ssaP:   sec                     ; b = |u_R - k|
+        lda ubL
+        sbc skL
+        sta sbL
+        lda ubH
+        sbc skH
+        sta sbH
+        bcs ssbP
+        sec
+        lda #$00
+        sbc sbL
+        sta sbL
+        lda #$00
+        sbc sbH
+        sta sbH
+        ; Squeeze a and b down to 8 bits together, so their ratio survives. The larger keeps
+        ; its top bit; the smaller may collapse to 0, which is the right limit anyway -- a
+        ; seam sitting on an endpoint belongs at that endpoint.
+ssbP:   lda saH
+        ora sbH
+        beq ssFit
+        lsr saH
+        ror saL
+        lsr sbH
+        ror sbL
+        jmp ssbP
+ssFit:  ldy spanL               ; P = a * h_L, Q = b * h_R, both 8x8 -> 16
+        ldx colH,y
+        ldy saL
+        jsr mul8
+        sta sPhi
+        lda plo
+        sta sPlo
+        ldy spanR
+        ldx colH,y
+        ldy sbL
+        jsr mul8
+        tax
+        clc                     ; sum = P + Q
+        lda plo
+        adc sPlo
+        sta sSlo
+        txa
+        adc sPhi                ; the sum's high byte lives in A from here (2026-12-11: it was sShi,
+                                ;   stored, reloaded and shifted in memory, 6 cycles a step more)
+        bcc ssNrT               ;   (Z is A's: the adc's)
+        ror                     ; a 17-bit sum: fold the carry back in, P follows below -- A is now
+        ror sSlo                ;   $80 or more, so the loop below always takes a step
+        lsr sPhi
+        ror sPlo
+ssNrm:  lsr                     ; scale P and sum until the sum is a byte: recip is indexed by it
+        ror sSlo
+        lsr sPhi
+        ror sPlo
+        tay                     ; Z for A again (the rors set it for memory); Y is dead: ssDiv loads it
+ssNrT:  bne ssNrm
+ssDiv:  ldx sSlo
+        beq ssOne               ; degenerate (zero-length wall): leave it alone
+        ldy recipLoT,x
+        lda recipHiT,x
+        ldx sPlo                ; t = P*256/sum, via one reciprocal multiply
+        jsr sideMul             ; A = s2
+        beq ssT8
+        lda #$ff                ; t saturated at 1.0
+        jmp ssOff
+ssT8:   lda s1
+ssOff:  tax                     ; offset = (t * width) >> 8
+        ldy ssW
+        jsr mul8
+        clc                     ; FH = spanL + (t*W >> 8): the column BEFORE rounding, which is
+        adc spanL               ;   what the band has to be measured against -- rounding is the
+                                ;   step it exists to override, so it cannot come first.
+        sta ssFH
+        ; ---- hold last frame's line while the solve stays within one column of it ----
+        ; The target is FH + plo/256, so a previous line at c is inside the open band (FH-1, FH+1)
+        ; exactly when c - FH is 0 or 1: at c = FH the gap is plo/256 < 1, at c = FH+1 it is
+        ; 1 - plo/256 < 1, and at c = FH-1 it is 1 + plo/256, which is not. So the whole test is
+        ; one subtract and "cmp #2" -- no distances, no fractions, and c < FH borrows to a value
+        ; well above 1 and fails it for free.
+        ldx sHyPN
+        beq ssHyR               ; first frame, or nothing placed last frame
+        dex
+ssHyL:  lda sHyP,x
+        sec
+        sbc ssFH
+        cmp #$02
+        bcc ssHyH
+        dex
+        bpl ssHyL
+ssHyR:  lda plo                 ; nothing to hold: round to nearest, as it always did
+        cmp #$80
+        lda ssFH
+        adc #$00
+        jmp ssHyD
+ssHyH:  lda sHyP,x              ; inside the band -- last frame's answer stands
+ssHyD:  cmp #${NLOG}
+        bcs ssOne               ; ---- off screen: REACHABLE, and the only thing stopping a write
+                                ; past seamT (40 bytes, indexed col>>2). It used to be unreachable
+                                ; -- the column was interpolated between spanL and spanR, both
+                                ; <= 159 -- but the effective-column basis moved the ends: the ray
+                                ; nominally at 159 has an angle corresponding to column 161.15, so
+                                ; a seam near the right edge can compute 160 or 161 legitimately.
+                                ; Also catches an underflow at the left edge, since a negative
+                                ; 16-bit value shifts down to something well past 159.
+        tay                     ; Y = the seam's logical column
+${SEAMDBG ? `        sty sdbgC
+        ldx sdbgN
+        cpx #56
+        bcs sdbgX
+        lda spanL
+        sta sdbgB,x
+        lda spanR
+        sta sdbgB+1,x
+        lda uaL
+        sta sdbgB+2,x
+        lda uaH
+        sta sdbgB+3,x
+        lda ubL
+        sta sdbgB+4,x
+        lda ubH
+        sta sdbgB+5,x
+        lda ssK
+        sta sdbgB+6,x
+        lda sdbgC
+        sta sdbgB+7,x
+        txa
+        clc
+        adc #$08
+        sta sdbgN
+sdbgX:  ldy sdbgC` : ''}
+${SEAMCUT ? `        ; ---- past the point where this wall is too short to carry a line? ----
+        ; One compare. ssCutS worked out the column where the wall crosses the height a line
+        ; needs, so nothing here has to look at colH again.
+        lda ssCutD
+        bne ssCtL
+        cpy ssCut
+        beq ssCtK
+        bcs ssOne               ; receding to the RIGHT: past the cut is too short
+        bcc ssCtK
+ssCtL:  cpy ssCut
+        bcc ssOne               ; receding to the LEFT: before the cut is too short
+ssCtK:
+` : ''}        ; ---- keep at least four columns between any two lines ----
+        ; This was "the cell and both its neighbours must be unmarked" -- the same blunt instrument
+        ; the corner rule used to be, and it fails the same way. It is quantised to CELLS, so the
+        ; gap it actually enforces runs anywhere from 5 to 11 columns depending where the cell
+        ; boundaries happen to fall; as seams drift across those boundaries the surviving set
+        ; changes, which is oscillation rather than thinning.
+        ; Four columns flat is uniform, and it is the number the corner rule already uses, chosen
+        ; for the same two reasons: two lines can never share a char cell (the widest they can sit
+        ; inside one is 3 columns), and nothing changes as they cross a cell boundary.
+        ; A panel never displaces what is already there. Corners are written during subdivision,
+        ; before this pass runs, so they keep precedence -- they mark real structure, a panel line
+        ; is decoration.
+        sty ssCol
+        tya
+        lsr
+        lsr
+        sta ssCell
+        sec
+        sbc #$01
+        bcs ssD0
+        lda #$00                ; clamped at cell 0; over-reaching right is harmless, the
+ssD0:   sta ssScan              ;   distance test throws it out
+        lda #$03
+        sta ssCnt3
+ssDl:   ldy ssScan
+        cpy #${hx(NCELL)}
+        bcs ssDk                ; past the last cell
+        lda seamT,y
+        cmp #${hx(SOLID)}
+        beq ssDk                ; nothing claimed here
+        sec
+        sbc #${hx(SEAM0)}
+        sta ssTmp
+        tya
+        asl
+        asl
+        clc
+        adc ssTmp               ; the column that line sits on
+        sec
+        sbc ssCol
+        bcs ssDp
+        eor #$ff                ; |theirs - ours|
+        adc #$01
+ssDp:   cmp #$04
+${SEAMCNT ? `        bcs ssDk
+        inc ssTaken
+        bne ssOne
+        inc ssTaken+1
+        jmp ssOne` : '        bcc ssOne               ; within three columns of a line already drawn'}
+ssDk:   inc ssScan
+        dec ssCnt3
+        bne ssDl
+        ldx ssCell
+        lda ssCol
+        and #$03
+        ora #${hx(SEAM0)}
+        sta seamT,x
+        ldx sHyN                ; only lines that SURVIVED every test become band centres:
+        cpx #${HYSN}            ;   a rejected one is not on screen to be held still
+        bcs ssOne
+        lda ssCol
+        sta sHyC,x
+        inc sHyN
+ssOne:                          ; (seamOne, in line: its one exit falls into the walk)
         dec ssN
         beq ssDn
         lda ssDir               ; step k toward the far end, in the order chosen at setup
@@ -14604,7 +15028,8 @@ ssDn:   rts
 ; looked exhausted and the pre-test never fired.
 
 
-; u for one marched column (X): where along the wall the ray landed, 8.8 cells.
+; u for one marched column (X): where along the wall the ray landed, 8.8 cells -> A = high byte,
+; Y = low (2026-12-12: it went through uwL/uwH, and its one caller copied them across).
 ; A y-face is a wall of constant y, so the coordinate that varies along it is x, and vice
 ; versa. u = p + d*dir, one sideMul: sideMul(fr, m) returns fr/256 * m, so feeding it |cos|
 ; (or |sin|) as 0..255 against the parked hit distance gives exactly d*|dir|.
@@ -14662,18 +15087,16 @@ cuZ:    tax                     ; fr
         clc
         lda px,x
         adc s1
-        sta uwL
+        tay                     ; u back in registers: Y = low byte, A = high
         lda px+1,x
         adc s2
-        sta uwH
         rts
 cuNeg:  sec
         lda px,x
         sbc s1
-        sta uwL
+        tay
         lda px+1,x
         sbc s2
-        sta uwH
         rts
 
 
@@ -14747,12 +15170,13 @@ hazCur: !byte $ff               ; the cell the run-table patches were applied fo
 ; them. So they are kept around the cast. (Here, where marchCol was: in its place the hot loops
 ; below keep the alignment that lets the RAM buffers fill their padding -- see the arena report.)
 wbCast: tax
-${['colH', 'idT', 'faceIdT', 'remLoT', 'remHiT'].slice(0, SEAMS || PIVOT ? 5 : 3).map(t => `        lda ${t},x\n        pha\n`).join('')}        jsr crCast              ; (past the frame's ray counters: these are not its rays)
+${['colH', 'idT', 'faceIdT', 'remLoT', 'remHiT'].slice(0, SEAMS || PIVOT ? 5 : 3).map(t => `        lda ${t},x\n        pha\n`).join('')}        txa                     ; the column, for crCast
+        jsr crCast              ; (past the frame's ray counters: these are not its rays)
         ldx col
         ldy colH,x              ; the height of whatever it reached
 ${['colH', 'idT', 'faceIdT', 'remLoT', 'remHiT'].slice(0, SEAMS || PIVOT ? 5 : 3).reverse().map(t => `        pla\n        sta ${t},x\n`).join('')}        tya
         rts
-` : ''}isRt:   rts                     ; (interpSpan's early out lands here too: an rts in its reach)
+` : ''}isRt:   ${IS_EXIT()}            ; (interpSpan's early out lands here too: an exit in its reach)
 ; interpSpan's ascending rolled tail (fewer than four columns left), AHEAD of the routine so isA8's
 ; bounds test reaches it backwards; it exits to isRt above. Entered only from isA8.
 isA1:${SHYCOL ? '' : `   lda errv
@@ -14874,7 +15298,7 @@ isHdE:
 ${iscLoop('a', 'iny', 'isA1')}
 ; the descending rolled tail, ahead of its loop: nothing falls in (the ascending code above ends in a
 ; jmp), and it exits to the rts just in front of it
-isDx:   rts
+isDx:   ${IS_EXIT()}
 isD1:${SHYCOL ? '' : `   lda errv
        `} inx
         cpx spanR
@@ -14934,7 +15358,7 @@ ${ispanHi('a3','iny')}
 ${ispanHi('a4','iny')}
 ; the descending rolled tail, AHEAD of its loop so isDl8's bounds test reaches it (ISCASC made the
 ; bodies too long to branch over); nothing falls in: the ascending code above ends in a jmp
-isDx:   rts
+isDx:   ${IS_EXIT()}
 isD1:${SHYCOL ? '' : `   lda errv
        `} inx
         cpx spanR
@@ -14975,14 +15399,15 @@ ${ispanHi('d1','dey')}
 ${ispanHi('d2','dey')}
 ${ispanHi('d3','dey')}
 ${ispanHi('d4','dey')}`}
-isDn:   rts
+isDn:   ${IS_EXIT()}
 
 ; ================= cast one ray (16-bit DDA) =================
 ; ================= castRay: march one column, its results straight into the column's tables =================
 ; colH, idT, faceIdT (and remLoT/remHiT) at col. They went to zero page (pp, cell, side, remL/
 ; remH) and a wrapper, marchCol, copied them across: ~40 cycles a ray, ~700 a frame (2026-12-11).
 castRay:
-${RAYCNT ? '        inc rayN\n' : ''}${PIVLAB ? '        inc plRay\n        bne plMc1\n        inc plRay+1\nplMc1:\n' : ''}crCast: ldx col                 ; (wsBeh enters here: its sample casts are not the frame's rays)
+${RAYCNT ? '        inc rayN\n' : ''}${PIVLAB ? '        inc plRay\n        bne plMc1\n        inc plRay+1\nplMc1:\n' : ''}crCast: sta col                 ; A = the column (wsBeh enters here: its sample casts are not the
+        tax                     ;   frame's rays). col is castRay's own copy, for the hit's ldy col.
         ; The coarse angle is gone: the step signs now come from the fine angle's quarter.
         ; ---- 10-bit ray angle for the DDA deltas ----
         ; Dispatch on the quarter rather than patching four operands: rqH is 0..3, so four load
@@ -15398,7 +15823,24 @@ irqCm3: cmp #$ff                ; --- past the COLOUR line? then this is region 
         lda d018vm              ; --- arc top and below: back to A for the rim glyph ---
 irqC2:  ora #${hx(CB_A)}
         sta $d018
-${HAS_IDOL ? '        jsr sprPal              ; ...and the WORLD sprite inks back, every raster frame\n' : ''}${CEILVARY ? `        lda irqCm2+1            ; arm the colour line: CSPLIT rasters below this one, because
+${HAS_IDOL ? `; ---- sprPal: the two SHARED sprite inks, once a frame ----
+; Bit pairs 01 and 11 are one register each for ALL eight sprites, so this cannot be per entity.
+; While the idol holds a slot they go brown/yellow, which re-tones every sprite in view and not
+; just the idol -- the whole cast catches the light off it. The idol's own body is orange, which
+; IS per sprite ($d027+n, from orbColT2), so it stays orange whatever else is on screen.
+sprPal: lda sprU                ; whatever lvlLook left for this level...
+        ldy sprH
+        ldx dieLat              ; ---- the death scene wants the inks to SIT STILL ----
+        bne spWSt               ; no idol tint: this is what $d025/$d026 held before any of this
+        ldx idolOn              ;   existed, and the scene's fade was written against it. "The
+        bne spTint              ;   world no longer goes black correctly."
+        ldx idolHd              ; ...or the idol is in your HANDS, which is the tell that the
+        beq spWSt               ;   angels have stopped caring whether you are looking
+spTint: lda idolU               ; ...or the idol's. The tests are on X, so a black ink (a flag the
+        ldy idolH               ;   old "bne ... always" once wrongly trusted) decides nothing.
+spWSt:  sta $d025
+        sty $d026
+` : ''}${CEILVARY ? `        lda irqCm2+1            ; arm the colour line: CSPLIT rasters below this one, because
         clc                     ;   the arc's top rows still draw the DEPARTING level's floor
         adc #${hx(CSPLIT)}              ;   around the curve, so flipping colour up there tints the
         bcs irqNo               ;   last line or two of the room being left.
@@ -15420,8 +15862,10 @@ irqA3x:
 ` : ''}        lda #$00
         sta $d012
         jmp irqd
-irqTop: jsr flDo                ; THE PIPELINE: a submitted frame goes up HERE, before this handler
-                                ;   reads d018vm, irqB0 and the splits (flDo; the test is flDo's)
+irqTop: lda flipReq             ; THE PIPELINE: a submitted frame goes up HERE, before this handler
+        beq irqTpN              ;   reads d018vm, irqB0 and the splits (flDo). The test is here, so a
+        jsr flDo                ;   top of frame with nothing to flip -- most of them -- costs 7 cycles
+irqTpN:                         ;   where the jsr to the test and its rts were 18
         lda d018vm              ; --- top of frame: charset A, arm the horizon ---
 irqC0:  ora #${hx(CB_A)}
         sta $d018
@@ -16190,22 +16634,16 @@ odbLp:  lda odb,x
         bne odbLp
         ` : ''}rts
 
-; qTrig: 9-bit angle in oqa -> |cos| of it, from the 256-byte quarter circle.
+; qTrig: 9-bit angle in carry (hi bit) and A -> |cos| of it, from the 256-byte quarter circle.
 ; |cos| mirrors about a quarter turn, so 256..511 reads back down the same table.
-qTrig:  lda oqa+1
-        beq qtLo
-        lda #$00                ; a >= 256: index 512 - a
-        sec
-        sbc oqa
-        beq qtZ                 ; a == 256 exactly -> cos is 0, and 256 is off the end
-        tax
+; input in Carry:A; output in A. Clobbers X, preserves Y.
+qTrig:  bcc qtLo
+        eor #$ff
+        adc #0   ; carry is set so adds 1
+        beq qtZ  ; a == 256 exactly -> cos is 0, and 256 is off the end
+qtLo:   tax
         lda qcosT,x
-        rts
-qtZ:    lda #$00
-        rts
-qtLo:   ldx oqa
-        lda qcosT,x
-        rts
+qtZ:    rts
 
 ; ---- osFlush: hand the frame's sprite state to the VIC, in the border ----
 ; Everything above only fills buffers. Writing $d000/$d001, a sprite pointer or a colour while
@@ -18722,7 +19160,21 @@ ohOk:   lda o1
         sta oaL
         lda rgtH
         sta oaH
-        jsr oabs
+; |a| with the sign kept aside, so every product below can be done unsigned and negated once.
+oabs:   lda #$00
+        sta oaS
+        lda oaH
+        bpl oabsD
+        lda #$ff
+        sta oaS
+        sec
+        lda #$00
+        sbc oaL
+        sta oaL
+        lda #$00
+        sbc oaH
+        sta oaH
+oabsD:
         ldx ohgt
         ldy oaL
         lda oaH
@@ -19871,18 +20323,19 @@ ${HUD ? `        sta renderCnt           ; HUD=1: and start the fps window fresh
 ; must go to $ff, which exceeds any rs. Filling all 160 with $ff instead produced a sheared,
 ; inverted frame at 7 fps -- and the frame rate is the tell, because a stale cache costs
 ; nothing while a bogus run LENGTH makes renderSym walk far past the column.
-fallInv:ldx #$00
-        lda #$00
-fivC:   sta cwA,x               ; offsets 0-79: the ceiling pair
-        inx
-        cpx #80
-        bcc fivC
+; EXACTLY 160 bytes: the boot clear once ran on to X = 255, harmless while the four had a page to themselves and, once
+; compaction packed other buffers behind them, $ff stamped over the next 96 bytes (pvMode, the sprite buffers: 2026-10-10).
+; The boot calls this too (the same two sentinels): it returns X = 0.
+fallInv:ldy #79                 ; Y = 79..0, one pass over both halves: the pairs are 80 bytes apart
         lda #$ff
-fivS:   sta cwA,x               ; offsets 80-159: the solid pair
-        inx
-        cpx #160
-        bcc fivS
-        rts
+        ldx #$00
+fivC:   !byte $9e,<cwA,>cwA     ; SHX cwA,y: stores X & (H+1) = 0 here, and writes the ceiling pair. The opcode's
+                                ;   page-cross glitch (the high byte of the address becomes the value) cannot
+                                ;   happen: the four tables are one page, checked at build (cwA..cbB), and X is 0
+        sta cwA+80,y            ; the solid pair: $ff
+        dey
+        bpl fivC
+        rts                     ; clobbers A, X, Y; returns X = 0, Y = $ff
 
 ; fallDraw: one path for both phases. arcInv swaps which side of the rim is floor and which is
 ; hole; the arc itself -- crown, depth, profile -- is identical, so the world closing over you and
@@ -20933,11 +21386,11 @@ anSqN:
         sta orbYCT,x
         ldx amIdx
         stx oidx
-        lda #$00
-        sta ovVis
-        sta ovOcc
-        lda #$01
-        sta ovProbe
+        ldx #$00                ; (orbOne loads its own X)
+        stx ovVis
+        stx ovOcc
+        inx
+        stx ovProbe
         jsr orbOne
         lda #$00
         sta ovProbe
@@ -22913,11 +23366,11 @@ hlBXR:  lda holeBoxRT,x         ; PATCHED by hlSet: ...and right of it
 ${emitBox('hlB', 'o2', 'o2r', 'ocl2', 'ocmax', 'orbNo', { afterLo: '        sta hbL', afterHi: '        sta hbR' })}
         txa
         pha                     ; occWalk clobbers X, and the rung indexes every table below
-        lda #$00
-        sta ovVis
-        sta ovOcc
-        lda #$01
-        sta ovProbe             ; probe: the walk returns instead of drawing or rejecting
+        ldx #$00
+        stx ovVis
+        stx ovOcc
+        inx
+        stx ovProbe             ; probe: the walk returns instead of drawing or rejecting
         jsr occWalk
         lda #$00
         sta ovProbe
@@ -23329,21 +23782,7 @@ oFracN: txa
         adc #$01
         rts
 
-; |a| with the sign kept aside, so every product below can be done unsigned and negated once.
-oabs:   lda #$00
-        sta oaS
-        lda oaH
-        bpl oabsD
-        lda #$ff
-        sta oaS
-        sec
-        lda #$00
-        sbc oaL
-        sta oaL
-        lda #$00
-        sbc oaH
-        sta oaH
-oabsD:  rts
+; (oabs is in line at its one call site: orbProj, after rgtL/rgtH)
 ` : ''}
 ; ---- rowMulT: row * MAPW, read in line at every site that needs a cell (see cellOf) ----
 ; A power-of-two width is four asl and an ora; anything else needs a real multiply, and a table
@@ -23628,6 +24067,7 @@ hrsHit: tya
 ; It also handles entities that are not really there: a carried or hidden orb leaves its old cell
 ; unblocked, so it simply is not a 2 and is not seeded.
 bfsSeed:ldx #$00
+        ldy bfsTail
 bfsSdL: lda blkT,x
         cmp #$02
         bne bfsSdN              ; wall, floor, or an entity that is not here: not an obstacle
@@ -23635,11 +24075,11 @@ bfsSdQ: lda bfsD1,x             ; operand PATCHED to the work map
         cmp #$ff
         beq bfsSdN              ; wave 1 never reached this one either: nothing to expand from
         txa
-        ldy bfsTail
         sta bfsQ,y
-        inc bfsTail
+        iny
 bfsSdN: inx
         bne bfsSdL
+        sty bfsTail
         rts
 
 
@@ -23826,10 +24266,10 @@ bfsGo:  lda bfsWant
         sta bfsFor
         lda blkVer
         sta bfsBVF              ; remember what this fill is for, not what is current when it ends
-        lda #$00
-        sta bfsCl
-        lda #$01
-        sta bfsPhase
+        ldx #$00
+        stx bfsCl
+        inx
+        stx bfsPhase
         ldx #${hx(NORB - 1)}
         lda #$00
 bfsLSc: sta angLabT,x           ; reached on the first frame keeps 0: the lead is then the clear alone
@@ -23841,29 +24281,30 @@ ${ANG_REACT ? '        jsr rxGo                ; ANGREACT: the moment this fill 
         bcs bfsExp              ; 2 = the main wave, 3 = the deferred entity wave (see bfsSeed)
         ; ---- phase 1: clear the work map, 64 bytes a frame ----
         ldx bfsCl
-        ldy #64
+        stx bfsClS+1
+        ldy #63
         lda #$ff
 bfsClL: 
-bfsClS: sta bfsD1,x             ; operand PATCHED to the work map
-        inx
+bfsClS: sta bfsD1,y             ; operand PATCHED to the work map
         dey
-        bne bfsClL
-        stx bfsCl
-        txa                     ; STX SETS NO FLAGS -- without this the branch tested the Z the
+        bpl bfsClL
+        txa
+        clc
+        adc #64
+        sta bfsCl
         bne bfsRts              ;   clear loop exited on, which is always set, so the queue was
                                 ;   seeded after every 64-byte chunk instead of once the page
                                 ;   was done. X wrapping to 0 is what "finished" means here.
         ldx bfsFor              ; seed the queue with the player's own cell at distance 0
         lda #$00
 bfsSd:  sta bfsD1,x             ; operand PATCHED to the work map
-        lda bfsFor
-        sta bfsQ
-        lda #$00
-        sta bfsHead
-        lda #$01
-        sta bfsTail
-        lda #$02
-        sta bfsPhase
+        stx bfsQ                ; (X = bfsFor)
+        sta bfsHead             ; (A = 0)
+        tay
+        iny
+        sty bfsTail
+        iny
+        sty bfsPhase
         rts
         ; ---- phase 2: expand cells at a rate set by TIME, not by frames ----
         ; It used to be ${hx(BFS_RATE)} cells a FRAME, which tied the angel's route freshness to the frame
@@ -23892,13 +24333,13 @@ bfsExL: lda bfsHead
         sta bfsC
         inc bfsHead
         tax
-bfsLdC: lda bfsD1,x             ; operand PATCHED to the work map
-        clc
-        adc #$01
-        sta bfsND
+bfsLdC: ldy bfsD1,x             ; operand PATCHED to the work map
+        iny
+        sty bfsND
         ldy #$00
-bfsNbL: lda bfsC
         clc
+bfsNbL: lda bfsC
+        ; clc unneeded in loop as we enter with and loop on carry clear
         adc bfsDCT,y
         tax
         ; ---- blkT, NOT mapT: an orb is a real obstacle and the path has to go round it ----
@@ -25014,24 +25455,7 @@ ${HAS_IDOL ? `; ---- idolLk: is the IDOL the thing in your hands? ----
 ; level stopped being recognisable as itself, and the death scene inherited the tint, because
 ; dieSwap runs against whatever inks were live and lvlLook never gets a chance to put them back.
 
-; ---- sprPal: the two SHARED sprite inks, once a frame ----
-; Bit pairs 01 and 11 are one register each for ALL eight sprites, so this cannot be per entity.
-; While the idol holds a slot they go brown/yellow, which re-tones every sprite in view and not
-; just the idol -- the whole cast catches the light off it. The idol's own body is orange, which
-; IS per sprite ($d027+n, from orbColT2), so it stays orange whatever else is on screen.
-sprPal: lda sprU                ; whatever lvlLook left for this level...
-        ldy sprH
-        ldx dieLat              ; ---- the death scene wants the inks to SIT STILL ----
-        bne spWSt               ; no idol tint: this is what $d025/$d026 held before any of this
-        ldx idolOn              ;   existed, and the scene's fade was written against it. "The
-        bne spTint              ;   world no longer goes black correctly."
-        ldx idolHd              ; ...or the idol is in your HANDS, which is the tell that the
-        beq spWSt               ;   angels have stopped caring whether you are looking
-spTint: lda idolU               ; ...or the idol's. The tests are on X, so a black ink (a flag the
-        ldy idolH               ;   old "bne ... always" once wrongly trusted) decides nothing.
-spWSt:  sta $d025
-        sty $d026
-        rts
+; (sprPal is in line at its one call site: the raster IRQ, irqC2)
 ; (The HELD object had a raster split of its own here -- sprSpl, its inks from SPRSPL down -- removed
 ; 2026-11-12: since the idol tints every sprite while it is held, both halves were always the same.)
 
@@ -25526,7 +25950,15 @@ ctSd:   cpy ctWall
         sta ogPcV               ; and the entity gate's cached cell is stale: its mask may just have changed
         jsr mkRuns
         inc blkVer
-        jmp fallInv
+        ; No fallInv here (it used to follow: the map changed, so "renderSym's run cache believes the old geometry"). The
+        ; cache (cwA/cbA) holds no geometry: only what this buffer's screen already shows -- BLANK above row rb, and below
+        ; row rs the fill glyph, keyed rs plus $40 for a marked fill (ctFL's CURT_MK) -- and every frame's rb, rs, edge band
+        ; and fill are re-derived from that frame's cast, so the new map reaches the screen through the ordinary compares.
+        ; The one transition a plain compare would miss is plain -> marked (the key goes UP, which reads as "rs grew, skip"):
+        ; ctFL poisons exactly those cb entries, in both buffers, every frame, before renderSym. Marked -> plain (the old
+        ; curtain's columns once ctWall moves) lowers the key, so the compare redraws them in full; a seam column is $ff and
+        ; always redraws. Nothing here writes the screen, and occStamp and the falls invalidate for themselves.
+        ; What the flip DOES need stays: mkRuns, blkVer (the angel's fill) and ogPcV (the entity gate's cell).
 ctX:    rts
 ${FL !== undefined ? (() => {
   // THE SIZES, nearest last. Per size: its parts (a layer an ink, a sprite a column), the X correction from
@@ -27258,8 +27690,7 @@ wbL:    stx wsK
         cmp #$a0
         bcc wbIn
         lda #$9f                ; past the right edge: the edge column
-wbIn:   sta col
-        jsr wbCast
+wbIn:   jsr wbCast              ; A = the column
         ldx wsK
         sta wsBT,x
         lda wsC
@@ -27415,11 +27846,9 @@ seamDrw:${RAYCNT ? ' inc chnN\n       ' : ''} lda rsv
         ; Using either number for both jobs breaks the other, which is how this arrived here.
         ldx colc
         lda seamT,x
-        sec
-        sbc #${hx(SEAM0)}
+        and #$03
         sta sdK                 ; seamT holds only single lines now -- see subCvM -- so the
-        clc                     ;   code's offset IS the sub-column
-        adc col4T,x             ; + 4*cell: the seam's own column
+        ora col4T,x             ;   code's low bits ARE the sub-column; | 4*cell: the seam's own column
         tay
         lda colH,y
         sta sdH                 ; the wall at the seam
@@ -27538,185 +27967,16 @@ sdQT:   !byte ${[...Array(8)].map((_, h) => { const off = SEAMMASK - (((h - 100)
 ; collapsing anything closer than 4 makes the same-cell case unreachable, and the pair glyphs with
 ; it. Scanning cell-1..cell+1 covers the rule -- a line within 3 columns cannot be further away
 ; than that -- and the distance test discards whatever the scan over-reaches into.
-${SEAMCUT ? `; ---- where does this wall stop being tall enough to carry a line? ----
-; colH is LINEAR in screen column -- that is what the rectilinear projection buys -- so the two
-; end heights give the crossing exactly, once per span, with no per-boundary height lookup:
-;
-;     H  = ${SEAMCUT} = 8M-4, the height at which the solid run is M chars tall
-;     c* = spanL + W * (h_L - H) / (h_L - h_R)
-;
-; and every boundary past c* is shorter still, because a planar wall recedes one way. This is
-; one rule doing the work of the two it replaces: both ends below H means c* falls outside the
-; span and nothing is drawn (what SEAMFAR did), and a seam past c* is too short (what SEAMNEAR
-; did, but without reading colH for every boundary).
-;
-; SEAMFAR has already thrown out the both-ends-short case, so exactly one end is above H here.
-ssCutS: ldx spanL
-        lda colH,x
-        sta ssHL
-        ldx spanR
-        lda colH,x
-        sta ssHR
-        lda #$00
-        sta ssCutD
-        lda ssHL
-        cmp #${hx(SEAMCUT)}
-        bcc ssCtR               ; left end short -> the wall recedes LEFT
-        lda ssHR
-        cmp #${hx(SEAMCUT)}
-        bcs ssCtN               ; both ends tall enough: no cut anywhere
-        sec                     ; receding right: t = (h_L - H) / (h_L - h_R)
-        lda ssHL
-        sbc #${hx(SEAMCUT)}
-        sta fr
-        sec
-        lda ssHL
-        sbc ssHR
-        jmp ssCtT
-ssCtR:  lda #$ff
-        sta ssCutD              ; receding left: t = (H - h_L) / (h_R - h_L)
-        sec
-        lda #${hx(SEAMCUT)}
-        sbc ssHL
-        sta fr
-        sec
-        lda ssHR
-        sbc ssHL
-ssCtT:  tax                     ; X = the height difference across the span
-        ldy recipLoT,x
-        lda recipHiT,x
-        ldx fr
-        jsr sideMul             ; s1 = fr * 256 / difference, the fraction along the span; A = s2
-        beq ssCtF
-        lda #$ff                ; saturated: the crossing is at the far end
-        bne ssCtG               ; always
-ssCtF:  lda s1                  ; NOT s2 -- reading the high byte here made t zero every time,
-ssCtG:  tax                     ;   so c* collapsed to spanL: a right-receding wall lost every
-                                ;   seam past its first column while a left-receding one lost
-                                ;   none. The user spotted it as exactly that asymmetry.
-        ldy ssW
-        jsr mul8
-        clc
-        adc spanL
-        sta ssCut
-        rts
-ssCtN:  lda #${hx(NLOG - 1)}    ; nothing on screen is past this
-        sta ssCut
-        rts
+${SEAMCUT ? `; (ssCutS is in line at its one call site: seamSpan's ssCnt)
 
 ` : ''}; ---- moved out of the main code block ----
 ; jsr-entered from the boundary walk, so its address is free, and the block below
 ; ORB_SMALL had 26 bytes when the effective-column basis needed 135.
 ; One boundary, at world coordinate ssK. Leaves seamT marked if it lands on a free cell.
-${SEAMPW ? `; ---- ssPwS: dp for this face, and the largest s*s that still leaves a placeable panel ----
-; Out here in the free run rather than inline in seamSpan, which lives in the MAIN block below
-; ORB_SMALL: that block was down to 41 bytes and this is 60 of them, while the stream has room to
-; spare. A jsr per walking span, about 65 cycles a frame.
-        ; dp is the perpendicular distance from the player to the wall PLANE, and runPFT holds
-        ; that plane per run -- a run lies in one plane by construction -- and its axis (bit 6),
-        ; read the same way calcU reads it, so the two cannot disagree about which coordinate u is.
-        ; Once per span, and only here: 65% of spans die on the uaH/ubH test above without ever
-        ; reaching the walk, and paying a multiply for those would cost more than this saves.
-ssPwS:  ldx spanL
-        ldy faceIdT,x           ; the RUN id. idT holds the CELL id -- that is what seamSpan's
-        lda runPFT,y            ;   first test compares -- and runPFT is indexed by run.
-        and #$40                ; the axis: set, a y-face
-        bne spwX
-        lda py                  ; side 0: u runs along Y, so the plane is an X
-        sta ssPUL
-        lda py+1
-        sta ssPU
-        lda #$00
-        sec
-        sbc px
-        sta shD
-        lda runPFT,y
-        and #$1f                ; the plane (AND leaves the borrow alone)
-        sbc px+1
-        jmp spwA
-spwX:   lda px                  ; otherwise u runs along X and the plane is a Y
-        sta ssPUL
-        lda px+1
-        sta ssPU
-        lda #$00
-        sec
-        sbc py
-        sta shD
-        lda runPFT,y
-        and #$1f
-        sbc py+1
-spwA:   sta shD+1
-        bpl spwP
-        lda #$00                ; |plane - player| as 8.8 cells
-        sec
-        sbc shD
-        sta shD
-        lda #$00
-        sbc shD+1
-        sta shD+1
-spwP:   lda shD+1               ; 64 cells to the side: the shift below would wrap, and SEAMFAR
-        cmp #$40                ;   threw this away long ago
-        bcs spwNo
-        lda shD                 ; dp in QUARTER cells, ROUNDED: (dp8.8 + 32) >> 6, which is the
-        clc                     ;   top byte once it has been shifted left twice
-        adc #$20
-        sta shD
-        bcc shDc                ; the carry into shD+1 (the asl below sets its own)
-        inc shD+1
-shDc:   asl shD
-        rol shD+1
-        asl shD
-        rol shD+1
-        lda shD+1
-        bne spwNz
-        lda #$01                ; floored at a quarter cell: standing ON the plane is a degenerate
-spwNz:  cmp #$80                ; dp_q past 127 is a plane 32 cells to the side, which SEAMFAR
-        bcs spwNo               ;   threw away long ago -- and it is the table's bound
-        tay
-        lda sMaxT,y             ; the largest s that still leaves a placeable panel, quarter cells
-        beq spwNo
-        sta smHi                ; s_max as 8.8 cells is q*64, so take (q,0) down two bits
-        lda #$00
-        sta smLo
-        lsr smHi
-        ror smLo
-        lsr smHi
-        ror smLo
-        lda smLo                ; +half a quarter cell. The test this replaces ROUNDED s to quarter
-        clc                     ;   cells before squaring, so an s of 5.859 rounded down to 5.75
-        adc #$20                ;   and passed; comparing against an exact s_max is half a quarter
-        sta smLo                ;   tighter and dropped a seam the old rule kept. The low six bits
-                                ;   of q*64 are clear, so this can never carry.
-        clc                     ; kHi = floor(p_along + s_max)
-        lda ssPUL
-        adc smLo
-        lda ssPU
-        adc smHi
-        sta ssKHi
-        sec                     ; kLo = CEIL(p_along - s_max): a boundary on the band's lower edge
-        lda ssPUL               ;   counts only if at or above it, so a fraction rounds UP
-        sbc smLo
-        tax
-        lda ssPU
-        sbc smHi
-        bcc spwLo0              ; the band runs off the near end of the map
-        cpx #$00
-        beq spwLoS
-        clc
-        adc #$01
-spwLoS: sta ssKLo
-        rts
-spwLo0: lda #$00
-        sta ssKLo
-        rts
-spwNo:  lda #$01                ; an EMPTY range -- kLo above kHi -- rejects every boundary
-        sta ssKLo
-        lda #$00
-        sta ssKHi
-        rts
+${SEAMPW ? `; (ssPwS is in line at its one call site: seamSpan's ssCnt)
 ` : ''}
-${SEAMPW ? `
-; ---- ssPw: is there a panel at ssK wide enough to place a line in? ----
+${SEAMPW && SEAMCNT ? `
+; ---- ssPw: is there a panel at ssK wide enough to place a line in? (SEAMCNT's walk; the plain walk has it in line) ----
 ; Carry CLEAR = yes. Called from the walk BEFORE ssAny because it is O(1) against ssAny's scan
 ; over the span's cells, and down a hall it is the test that actually fires: a boundary too narrow
 ; to place stops the walk outright, since everything further along the face is narrower still.
@@ -28012,11 +28272,9 @@ ogYes:  clc
 ;    ;    frameCnt as it stands NOW: the flip is the first thing the next top of frame does, before its
 ;    tick, so no tick can come between -- the frameCnt the old loop read just after its flip at raster
 ;    250 of the raster frame before.
-; ---- flDo: the flip, if a frame is submitted (THE PIPELINE: see flSub) -- what mvs did after its
-; spin, now from the top of frame (irqTop) ----
-flDo:   lda flipReq
-        bne fdGo
-        rts
+; ---- flDo: the flip, when a frame is submitted (THE PIPELINE: see flSub) -- what mvs did after its
+; spin, now from the top of frame (irqTop, which tests flipReq first) ----
+flDo:
 fdGo:
         lda palRas              ; the flip IS the fall's clock reference: the top of a known raster
         sta fT0                 ;   frame, so the next deadline is exactly fT0 + ${FALL_PERIODS} (palRas is
@@ -28304,8 +28562,7 @@ oSPfb:  ${process.env.OCCFBN ? 'inc oSFbN               ; OCCFBN: count the over
 `}oSPdn:  rts
 oSPsol: cmp #${hx(SEAM0)}         ; a SEAM cell whose stamp ends on the line: the edge split that
         bcc oSPso2              ;   keeps it (SEDGE). SOLID comes here too, and goes straight on.
-        sbc #${hx(SEAM0)}         ; C set by the cmp
-        and #$03                ; the line's column -- the sub-cell starts too ((v-1)*4 + k + 4):
+        and #$03                ; the line's column (SEAM0 is a multiple of 4) -- the sub-cell starts too ((v-1)*4 + k + 4):
         ldx ohMsk               ;   the line then starts at the top of this one cell, not 2-6 px
         bne oSPsep              ;   down, which is the look before those existed
         tax                     ; FULLY covered: keyed on the line alone (column 0 or 3)
@@ -28342,38 +28599,32 @@ mrY:    !byte 0
 omTrig:
         ; |cos| and |sin| at quarter-unit resolution, folded out of one quarter circle.
         ; cos: a = paq mod 512.  sin: |sin(x)| = |cos(x + quarter turn)|, so a = (paq+256) mod 512.
-        lda paqL
-        sta oqa
         lda paqH
-        and #$01
-        sta oqa+1
+        lsr          ; hi bit of argument in carry
+        lda paqL
         jsr qTrig
         sta ocos
-        lda paqL
-        sta oqa
+        tay                     ; Y = |cos|
         lda paqH
-        clc
-        adc #$01
-        and #$01
-        sta oqa+1
+        eor #1       ; sin reads cos at a+256: the hi bit is the NEGATION of paqH bit 0
+        lsr
+        lda paqL
         jsr qTrig
         sta osin
-        cmp omCs+1              ; a new |cos| or |sin|: orbProj's table of multiples starts over
+        tax                     ; X = |sin|
+        cmp omCs+1             ; a new |cos| or |sin|: orbProj's table of multiples starts over
         bne omMcR               ;   (oTmC grows it as entities ask)
-        lda ocos
-        cmp omCs
+        cpy omCs
         beq omMcD
-omMcR:  lda ocos
-        sta omCs
-        lda osin
-        sta omCs+1
+omMcR:  sty omCs
+        stx omCs+1
         lda #$01
         sta mcN
-omMcD:  lda #$00                ; sin(a) < 0 exactly when bit 7 of a is set, and cos(a) < 0
-        sta osinS               ; when bit 7 of a+64 is -- no sign tables needed
-        lda pa
-        bpl oss
-        lda #$ff
+omMcD:  lda pa                  ; sin(a) < 0 exactly when bit 7 of a is set, and cos(a) < 0
+        asl                     ; when bit 7 of a+64 is -- no sign tables needed
+        lda #0                  ; carry = bit 7: $ff when set
+        adc #$ff                ;   (0 + $ff + C is $00 when C is set, so flip it)
+        eor #$ff
         sta osinS
 oss:    lda #$00
         sta ocosS
@@ -28462,233 +28713,6 @@ krS2:   sta krL
         inx                     ; kxs < 0: taking it away adds one to the high byte
 krS3:   stx krH
         rts
-seamOne:
-        lda #$00                ; k as 8.8
-        sta skL
-        lda ssK
-        sta skH
-        sec                     ; a = |u_L - k|
-        lda uaL
-        sbc skL
-        sta saL
-        lda uaH
-        sbc skH
-        sta saH
-        bcs ssaP
-        sec                     ; negate
-        lda #$00
-        sbc saL
-        sta saL
-        lda #$00
-        sbc saH
-        sta saH
-ssaP:   sec                     ; b = |u_R - k|
-        lda ubL
-        sbc skL
-        sta sbL
-        lda ubH
-        sbc skH
-        sta sbH
-        bcs ssbP
-        sec
-        lda #$00
-        sbc sbL
-        sta sbL
-        lda #$00
-        sbc sbH
-        sta sbH
-        ; Squeeze a and b down to 8 bits together, so their ratio survives. The larger keeps
-        ; its top bit; the smaller may collapse to 0, which is the right limit anyway -- a
-        ; seam sitting on an endpoint belongs at that endpoint.
-ssbP:   lda saH
-        ora sbH
-        beq ssFit
-        lsr saH
-        ror saL
-        lsr sbH
-        ror sbL
-        jmp ssbP
-ssFit:  ldy spanL               ; P = a * h_L, Q = b * h_R, both 8x8 -> 16
-        ldx colH,y
-        ldy saL
-        jsr mul8
-        sta sPhi
-        lda plo
-        sta sPlo
-        ldy spanR
-        ldx colH,y
-        ldy sbL
-        jsr mul8
-        tax
-        clc                     ; sum = P + Q
-        lda plo
-        adc sPlo
-        sta sSlo
-        txa
-        adc sPhi                ; the sum's high byte lives in A from here (2026-12-11: it was sShi,
-                                ;   stored, reloaded and shifted in memory, 6 cycles a step more)
-        bcc ssNrT               ;   (Z is A's: the adc's)
-        ror                     ; a 17-bit sum: fold the carry back in, P follows below -- A is now
-        ror sSlo                ;   $80 or more, so the loop below always takes a step
-        lsr sPhi
-        ror sPlo
-ssNrm:  lsr                     ; scale P and sum until the sum is a byte: recip is indexed by it
-        ror sSlo
-        lsr sPhi
-        ror sPlo
-        tay                     ; Z for A again (the rors set it for memory); Y is dead: ssDiv loads it
-ssNrT:  bne ssNrm
-ssDiv:  ldx sSlo
-        beq ssOne               ; degenerate (zero-length wall): leave it alone
-        ldy recipLoT,x
-        lda recipHiT,x
-        ldx sPlo                ; t = P*256/sum, via one reciprocal multiply
-        jsr sideMul             ; A = s2
-        beq ssT8
-        lda #$ff                ; t saturated at 1.0
-        jmp ssOff
-ssT8:   lda s1
-ssOff:  tax                     ; offset = (t * width) >> 8
-        ldy ssW
-        jsr mul8
-        clc                     ; FH = spanL + (t*W >> 8): the column BEFORE rounding, which is
-        adc spanL               ;   what the band has to be measured against -- rounding is the
-                                ;   step it exists to override, so it cannot come first.
-        sta ssFH
-        ; ---- hold last frame's line while the solve stays within one column of it ----
-        ; The target is FH + plo/256, so a previous line at c is inside the open band (FH-1, FH+1)
-        ; exactly when c - FH is 0 or 1: at c = FH the gap is plo/256 < 1, at c = FH+1 it is
-        ; 1 - plo/256 < 1, and at c = FH-1 it is 1 + plo/256, which is not. So the whole test is
-        ; one subtract and "cmp #2" -- no distances, no fractions, and c < FH borrows to a value
-        ; well above 1 and fails it for free.
-        ldx sHyPN
-        beq ssHyR               ; first frame, or nothing placed last frame
-        dex
-ssHyL:  lda sHyP,x
-        sec
-        sbc ssFH
-        cmp #$02
-        bcc ssHyH
-        dex
-        bpl ssHyL
-ssHyR:  lda plo                 ; nothing to hold: round to nearest, as it always did
-        cmp #$80
-        lda ssFH
-        adc #$00
-        jmp ssHyD
-ssHyH:  lda sHyP,x              ; inside the band -- last frame's answer stands
-ssHyD:  cmp #${NLOG}
-        bcs ssOne               ; ---- off screen: REACHABLE, and the only thing stopping a write
-                                ; past seamT (40 bytes, indexed col>>2). It used to be unreachable
-                                ; -- the column was interpolated between spanL and spanR, both
-                                ; <= 159 -- but the effective-column basis moved the ends: the ray
-                                ; nominally at 159 has an angle corresponding to column 161.15, so
-                                ; a seam near the right edge can compute 160 or 161 legitimately.
-                                ; Also catches an underflow at the left edge, since a negative
-                                ; 16-bit value shifts down to something well past 159.
-        tay                     ; Y = the seam's logical column
-${SEAMDBG ? `        sty sdbgC
-        ldx sdbgN
-        cpx #56
-        bcs sdbgX
-        lda spanL
-        sta sdbgB,x
-        lda spanR
-        sta sdbgB+1,x
-        lda uaL
-        sta sdbgB+2,x
-        lda uaH
-        sta sdbgB+3,x
-        lda ubL
-        sta sdbgB+4,x
-        lda ubH
-        sta sdbgB+5,x
-        lda ssK
-        sta sdbgB+6,x
-        lda sdbgC
-        sta sdbgB+7,x
-        txa
-        clc
-        adc #$08
-        sta sdbgN
-sdbgX:  ldy sdbgC` : ''}
-${SEAMCUT ? `        ; ---- past the point where this wall is too short to carry a line? ----
-        ; One compare. ssCutS worked out the column where the wall crosses the height a line
-        ; needs, so nothing here has to look at colH again.
-        lda ssCutD
-        bne ssCtL
-        cpy ssCut
-        beq ssCtK
-        bcs ssOne               ; receding to the RIGHT: past the cut is too short
-        bcc ssCtK
-ssCtL:  cpy ssCut
-        bcc ssOne               ; receding to the LEFT: before the cut is too short
-ssCtK:
-` : ''}        ; ---- keep at least four columns between any two lines ----
-        ; This was "the cell and both its neighbours must be unmarked" -- the same blunt instrument
-        ; the corner rule used to be, and it fails the same way. It is quantised to CELLS, so the
-        ; gap it actually enforces runs anywhere from 5 to 11 columns depending where the cell
-        ; boundaries happen to fall; as seams drift across those boundaries the surviving set
-        ; changes, which is oscillation rather than thinning.
-        ; Four columns flat is uniform, and it is the number the corner rule already uses, chosen
-        ; for the same two reasons: two lines can never share a char cell (the widest they can sit
-        ; inside one is 3 columns), and nothing changes as they cross a cell boundary.
-        ; A panel never displaces what is already there. Corners are written during subdivision,
-        ; before this pass runs, so they keep precedence -- they mark real structure, a panel line
-        ; is decoration.
-        sty ssCol
-        tya
-        lsr
-        lsr
-        sta ssCell
-        sec
-        sbc #$01
-        bcs ssD0
-        lda #$00                ; clamped at cell 0; over-reaching right is harmless, the
-ssD0:   sta ssScan              ;   distance test throws it out
-        lda #$03
-        sta ssCnt3
-ssDl:   ldy ssScan
-        cpy #${hx(NCELL)}
-        bcs ssDk                ; past the last cell
-        lda seamT,y
-        cmp #${hx(SOLID)}
-        beq ssDk                ; nothing claimed here
-        sec
-        sbc #${hx(SEAM0)}
-        sta ssTmp
-        tya
-        asl
-        asl
-        clc
-        adc ssTmp               ; the column that line sits on
-        sec
-        sbc ssCol
-        bcs ssDp
-        eor #$ff                ; |theirs - ours|
-        adc #$01
-ssDp:   cmp #$04
-${SEAMCNT ? `        bcs ssDk
-        inc ssTaken
-        bne ssOne
-        inc ssTaken+1
-        jmp ssOne` : '        bcc ssOne               ; within three columns of a line already drawn'}
-ssDk:   inc ssScan
-        dec ssCnt3
-        bne ssDl
-        ldx ssCell
-        lda ssCol
-        and #$03
-        clc
-        adc #${hx(SEAM0)}
-        sta seamT,x
-        ldx sHyN                ; only lines that SURVIVED every test become band centres:
-        cpx #${HYSN}            ;   a rejected one is not on screen to be held still
-        bcs ssOne
-        lda ssCol
-        sta sHyC,x
-        inc sHyN
-ssOne:  rts
 
 ; Both pointers first, then one load of sdCode for both stores (it was a jsr to itself for the
 ; mirror, reloading colc and sdCode: ~22 cycles a call more). The page is ORed in: rowHiT is 0..3
@@ -30546,6 +30570,7 @@ try {
   if (END) {
     writeFileSync('./build/end.syms.json', JSON.stringify(END.iend.labels));   // IEND's labels, for a monitor session
     writeFileSync('./build/itre.syms.json', JSON.stringify(END.itre.labels));   // ...and ITRE's
+    writeLbl('./build/end.lbl', END.iend.labels); writeLbl('./build/itre.lbl', END.itre.labels);
     // IEND lands while the game is still running endGo, which called lvlLoad to load it: neither may
     // be under it. (Krill's resident is checked by ending-src.mjs: nothing there goes below $0800.)
     for (const l of ['endGo', 'lvlLoad', 'llName', 'nILV', ...(HAS_FLUTE ? ['fluteGot'] : [])])
@@ -30726,6 +30751,7 @@ try {
       hole: { stage: KSTAGE, length: holeLen, pages: Math.ceil(holeLen / 256) } });
     cartBytes = Buffer.from(cart.crt); cartFiles = cart.files;
     writeFileSync('./build/cart.syms.json', JSON.stringify(cart.labels));   // the cart boot's labels, for a monitor session
+    writeLbl('./build/cart.lbl', cart.labels);
     console.log(`cart: ${cart.files.length} files in ${cart.banks} banks (${(cart.crt.length / 1024).toFixed(0)}K .crt); ` +
                 `loader ${cart.loaderLen}/251 B at $0400, boot body ${cart.bodyLen} B at $0500`);
   }
@@ -30824,6 +30850,13 @@ try {
       throw new Error(`${t} at $${a.toString(16)} must start on a page (ALIGNED_T): a byte-indexed ` +
         `read that crosses past $${((a | 255) + 1).toString(16)} costs an extra cycle`);
   }
+  // THE FOUR RUN-CACHE TABLES ARE ONE PAGE, IN ORDER: cwA cwB cbA cbB, 40 bytes each. fallInv and the boot clear walk them as 160 bytes
+  // (offsets 0-79 the ceiling pair, 80-159 the solid pair), renderSym patches only the low byte of their operands, and fallInv's
+  // SHX store must not cross a page (the glitch would write through the value, 0, into zero page).
+  { const L = r.labels, a = L.cwA;
+    if (a !== undefined && (L.cwB !== a + 40 || L.cbA !== a + 80 || L.cbB !== a + 120 || (a & 255) + 160 > 256))
+      throw new Error(`cwA/cwB/cbA/cbB must be 160 contiguous bytes within one page (fallInv, rfCbS): cwA $${a.toString(16)}, ` +
+        `cwB $${(L.cwB ?? 0).toString(16)}, cbA $${(L.cbA ?? 0).toString(16)}, cbB $${(L.cbB ?? 0).toString(16)}`); }
   // What is left in VIC BANK 3 for sprites. Sprite data is 64 bytes on a 64-byte boundary, so
   // this is the number that decides how many sprites an object pass can have. No char-ROM window
   // to cut out any more -- that shadow is banks 0 and 2 only, which is half the reason for moving.
@@ -31386,6 +31419,7 @@ try {
       dieTest: { level: LVL, angel: ORBS.findIndex(o => o.tall) } }, null, 1));
     console.log(`rig: ${fields.length} parameters at ${hx16(r.labels.rgBlk)} -> ${base}.json, ${base}.syms.json`);
   }
+  writeLbl(DIAG.length ? './build/iray.diag.lbl' : './build/iray.lbl', r.labels);   // the engine's, after compaction
   console.log(`ok: rays=${NLOG} org=$${r.org.toString(16)} end=$${r.end.toString(16)} bytes=${r.bytes.length} -> ${D64OUT}`
     + (DIAG.length ? `\nDIAGNOSTIC BUILD [${DIAG.join(' ')}] -- asm to ${asmPath}, not for fps numbers` : ''));
 } catch (e) { console.error('ASM ERROR:', e.message); process.exit(1); }

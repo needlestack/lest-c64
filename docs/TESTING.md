@@ -16,7 +16,7 @@ Nine questions, nine tools:
 | Are the shipped bytes unchanged? | `tools/ship.sh save`, then `tools/ship.sh` | cleanups that must emit the identical program |
 | Did this routine get faster or slower, by how many cycles? | `tools/vprof.mjs "level=n mode=spinf bench=N" --until benchEnd` (a rig parameter set) | optimisation A/B, below fpsr's 1-frame resolution |
 | Does the ray search (subdivision, pivot prediction) cast fewer rays, per kind of motion? | `node tools/pivlab.mjs "" "FLAG=x"` | any change to where rays are cast |
-| Did the SLOW frames get slower -- the ones near walls and corners that a player feels? | `node tools/tailbench.mjs BASE_RIG NEW_RIG` (3 hard views a level, `tools/tail-poses.txt`) | renderer speed changes, beside fpsr: a mean can rise while the worst frames get worse |
+| Did the SLOW frames get slower -- the ones near walls and corners that a player feels? | `node tools/tailbench.mjs BASE_RIG NEW_RIG` (3 hard views a level, `tools/tail-poses.txt`, each spun and strafed) | renderer speed changes, beside fpsr: a mean can rise while the worst frames get worse |
 | Do edges SHIMMER more -- flip a row and come back while the player moves? | `RIG=... node tools/frames.mjs "level=4 mode=walkf move=right step=2 bench=200 px=0380 py=0350 pa=00 angfreeze=1" --out DIR [--cmp OTHERDIR]` (its "returns" line; regress prints it whenever frames differ) | any change that alters the picture on purpose: heights, rounding, glyph choice |
 | Where did one slow frame's cycles go? | `RIG=... node tools/frameprof.mjs "<rig set>" FRAME` | after frametime/tailbench names a slow frame |
 
@@ -196,6 +196,11 @@ entered by a real fall from level 1, and **frame 0 is the first frame of play on
   - a fall parked mid-drop (`level=1 fallnow=2 fallhold=12`)
   - the death picture (`dietest=1 mode=spinf`: already cornered, then spin to face the angel)
 
+`frameshot.mjs "<rig set>" DIR K[,K...]` (RIG=rig.json) draws the displayed screen after rendered frames K as PNGs, from the
+screen, colour RAM, BOTH charsets (A above the raster split, B -- every glyph flipped -- below it) and the two background
+colours read at the stop, cropped to the 24-row window VIC shows (320x192). Not a VICE screenshot: one grabbed at a
+breakpoint shows whatever raster line the canvas reached, and two runs of one frame differed. Sprites are not drawn.
+
 `framecmp` reports IDENTICAL, or IN ORDER. IN ORDER means every frame the reference drew appears,
 in the same order, in the new run. That is the pass for a build that got faster: the movers repeat
 exactly per rendered frame, but a fall and the death scene run on the raster clock, so a faster
@@ -342,7 +347,12 @@ RIG=build/rig.json node tools/frameprof.mjs "level=4 mode=spinf bench=100 angfre
   2,2,2,4,2 reads worse than 3,3,3,3 at a better mean. Leave `fallnow` out: a fall runs at `fwait`'s
   fixed rate and says nothing about the renderer.
 - **tailbench** runs frametime on both rigs at each line of `tools/tail-poses.txt`: three hard views a
-  level, each a 100-frame spin through its worst angle. It pools the frames per level and overall.
+  level, each a 100-frame spin through its worst angle, and (2026-12) from the same point a 100-frame
+  strafe left and one right facing that worst angle (`mode=walkf move=left|right`; forward would only
+  press into a wall 0.3 cells away). It pools the frames per level and overall, spins and strafes in
+  two tables: the strafes carry the translation terms, seams and boundary predictions a spin has none
+  of, and run at 60-110k cycles a frame where the spins' median is 30k. `--spin-only` is the old
+  5-minute run; with the strafes it is about 15. The strafes need a rig built since 2026-12-15.
   Deterministic: a build against itself gives the same numbers to the cycle. A pose is counted only
   if both sides recorded it; any dropped pose is printed and the run exits 1.
 - **frameprof** profiles ONE frame (mnext to mnext, frame numbers as frametime counts them): VICE's
