@@ -1123,6 +1123,66 @@ const hTab = [];
 for (let g = 0; g < HGROUPS; g++) for (let y = 0; y < 256; y++)
   hTab.push(Math.max(0, Math.min(254, Math.round(2816 / (Math.max(1, hJofY(y)) * hRep[g] / 256)))));
 
+// ---- SUBPX (2026-12-17, PROTOTYPE): sub-pixel wall heights ----
+// Wall-edge shimmer is mostly interpSpan's, not the lookup's: a face's two cast columns are rounded
+// to whole pixels and the line between them is drawn from those, so as the ends move from column to
+// column the whole line wobbles by a pixel (a model of the pipeline: exact heights rounded at the
+// ends give 38k of main's 40k walk returns). A flat face's height IS a straight line on screen
+// (rectilinear projection), so ends kept to 1/8 px and a line drawn from them are exact. castRay
+// computes H8 = 180224 / (d * cos) -- the height in 1/8 px -- and stores colH = round(H8 / 8) and
+// colHF = (H8 + 4) & 7, the eighths; interpSpan draws from both. Three ways to the division, to compare:
+//   SUBPX=div  an exact quotient: 4 Kq[col] + d/2 over d, Kq = 180224 / cos / 4 per column
+//   SUBPX=rcp  16 K / d from the distance fold's rows (main's hzBaseT), interpolated with one 8x16
+//              multiply, then times 1 + g/1024 (g = 1024 (1/cos - 1)), a second
+//   SUBPX=log  2048 log2 d from the fold, interpolated (a multiply), subtracted from a log per column,
+//              then an exp table on the top 8 bits of the fraction, interpolated (a multiply), and a shift
+// Accuracy (every column x distance, against the exact height, worst px with h <= 100 as drawn):
+// div 0.063, rcp 0.131, log 0.092 (the guard below). Main's tables: 4 px near.
+const SUBPX = process.env.SUBPX ?? '';
+if (SUBPX && !['div', 'rcp', 'log'].includes(SUBPX)) throw new Error(`SUBPX=${SUBPX}: div, rcp or log`);
+const SP_K = 180224, SP_MAX = 2032;   // H8 = 8 * 2816 * 8 / (d * cos); 254 px, the subdivision's saturation
+const spCos = [...Array(NLOG)].map((_, c) => { const x = (c - CTR) / CTR * TANHALF; return 1 / Math.sqrt(1 + x * x); });
+const spRowD = y => hJofY(y) * 8;                                        // main's fold: the row's first d
+const spRowW = y => y < 128 ? 8 : y < 192 ? 16 : y < 224 ? 64 : 128;     // and its width in d
+const spFold = d => { const H = d >> 8, L = d & 255, s = HZSHIFT(H); return { y: HZBASE[H] | (L >> s), fl: (L << (8 - s)) & 255 }; };
+const spSideMul = (x, m) => (x * m) >> 8;                                // sideMul: X * (A:Y) >> 8, exact
+// div
+const spKq = spCos.map(v => Math.round(SP_K / v / 4));
+const spDiv = (c, d) => Math.min(SP_MAX, Math.floor((4 * spKq[c] + (d >> 1)) / d));
+// rcp: R16 = 16 K / d at the row's start, DR16 the drop across the row (16 bits: sideMul's multiplicand)
+const spR = d => Math.min(32767, 16 * SP_K / Math.max(1, d));
+const spR16 = [...Array(HROWS)].map((_, y) => Math.round(spR(spRowD(y))));
+const spDR16 = [...Array(HROWS)].map((_, y) => Math.round(spR(spRowD(y)) - spR(spRowD(y) + spRowW(y))));
+const spG = spCos.map(v => Math.round(1024 * (1 / v - 1)));
+const spRcp = (c, d) => { const { y, fl } = spFold(d); const R = spR16[y] - spSideMul(fl, spDR16[y]);
+  const H16 = R + (spSideMul(spG[c], R) >> 2); return Math.min(SP_MAX, (H16 + 8) >> 4); };
+// log: 2048 entries an octave, so a column's log (2048 log2(K / cos) <= 36,000) fits 16 bits.
+// k = LC[col] - L = 2048 log2(H8); e = k >> 11 (H8 in [2^e, 2^(e+1))), the mantissa 2^((k & 2047) / 2048)
+// in 1.15 from EM on the fraction's top 8 bits plus ED times its low 3 (a multiply), then >> (15 - e).
+const spL16 = [...Array(HROWS)].map((_, y) => Math.round(2048 * Math.log2(Math.max(1, spRowD(y)))));
+const spDL16 = [...Array(HROWS)].map((_, y) => Math.round(2048 * Math.log2((spRowD(y) + spRowW(y)) / Math.max(1, spRowD(y)))));
+const spLC = spCos.map(v => Math.round(2048 * Math.log2(SP_K / v)));
+const spEM = [...Array(256)].map((_, i) => Math.round(32768 * 2 ** (i / 256)));        // 1.15
+// the slope across an entry, EM[i] (2^(1/256) - 1) ~ 0.694 EM[i] / 256, from EM's high byte by shifts:
+// EMH - EMH/4 - EMH/16 = 0.6875 EMH, within 1% (under 2 units of 32768 after the 3-bit interpolation),
+// and no table of its own (the rig had no page for one)
+const spED = spEM.map(v => { const h = v >> 8; return h - (h >> 2) - (h >> 4); });
+const spLog = (c, d) => { const { y, fl } = spFold(d); const L = spL16[y] + spSideMul(fl, spDL16[y]);
+  const k = spLC[c] - L, e = k >> 11; if (e >= 11) return SP_MAX;
+  const i = (k >> 3) & 255, lo = k & 7;
+  const M = spEM[i] + spSideMul(lo << 5, spED[i]), n = 15 - e;
+  return Math.min(SP_MAX, (M + (1 << (n - 1))) >> n); };
+const spH = { div: spDiv, rcp: spRcp, log: spLog }[SUBPX];
+if (SUBPX) {
+  // the guard: the method as the 6502 does it, against the exact height, every column x distance
+  for (let d = 64; d < 24 * 256; d++) for (let c = 0; c < NLOG; c++) {
+    const ex = Math.min(SP_MAX, SP_K / (d * spCos[c])), e = Math.abs(spH(c, d) - ex) / 8;
+    if (e > (ex <= 800 ? 0.15 : 0.75)) throw new Error(`SUBPX=${SUBPX}: ${e.toFixed(3)} px off at d ${d}, column ${c}`);
+  }
+  if (Math.max(...spKq) > 65535 || Math.max(...spG) > 255 || Math.max(...spED) > 255 || Math.max(...spLC) > 65535 || Math.max(...spDL16, ...spDR16) > 65535)
+    throw new Error('SUBPX: a table entry does not fit');
+}
+
 // ===== connected-wall-run ids =====
 // "Same wall" = same CONTIGUOUS run of wall faces, not merely the same plane. Two wall
 // segments split by a hallway are different runs -> the merge won't span the gap. A run =
@@ -6032,7 +6092,7 @@ Object.assign(RUNTIME_BUFS, {
   // declared length; these are their real extents, and they are what the indexing already
   // assumes -- bndT by span index (< NBND), faceIdT/remLoT by logical column, the six caches by
   // the 40 character columns of the screen.
-  bndT: NBND, faceIdT: NLOG, remLoT: NLOG,
+  bndT: NBND, faceIdT: NLOG, remLoT: NLOG, ...(SUBPX ? { colHF: NLOG } : {}),
   svSlT: 8, svLSlT: 8, ...(HAS_SILVER ? { angSlFT: NORB } : {}),   // the sentries' per-slot state: SV_MAX each
   cwA: 40, cwB: 40, cbA: 40, cbB: 40, cstepT: 40, seamT: 40,
   // The renderer's per-column scratch. These were the tool's own blind spot: 1,024 bytes counted
@@ -11680,7 +11740,8 @@ bndT    = $9180                 ; columns where a face or saturation state begin
                                 ;   the indexed reads cost exactly what they did.
 remLoT  = $8300                 ; per marched column: castRay's raw hit distance, 8.8 cells.
 remHiT  = $a803                 ;   Parked so u can be derived later, only where it is needed.
-
+${SUBPX ? `colHF   = $a900                 ; SUBPX: per cast column, the height's eighths (H8 + 4) & 7 (see hSub)
+` : ''}
         * = $0801
                                 ; (no BASIC header: the boot loader jumps to entry, and compaction
                                 ;   moved this origin off $0801 long ago, so SYS 2061 was wrong anyway)
@@ -15487,11 +15548,11 @@ hazCur: !byte $ff               ; the cell the run-table patches were applied fo
 ; them. So they are kept around the cast. (Here, where marchCol was: in its place the hot loops
 ; below keep the alignment that lets the RAM buffers fill their padding -- see the arena report.)
 wbCast: tax
-${['colH', 'idT', 'faceIdT', 'remLoT', 'remHiT'].slice(0, SEAMS || PIVOT ? 5 : 3).map(t => `        lda ${t},x\n        pha\n`).join('')}        txa                     ; the column, for crCast
+${[...['colH', 'idT', 'faceIdT', 'remLoT', 'remHiT'].slice(0, SEAMS || PIVOT ? 5 : 3), ...(SUBPX ? ['colHF'] : [])].map(t => `        lda ${t},x\n        pha\n`).join('')}        txa                     ; the column, for crCast
         jsr crCast              ; (past the frame's ray counters: these are not its rays)
         ldx col
         ldy colH,x              ; the height of whatever it reached
-${['colH', 'idT', 'faceIdT', 'remLoT', 'remHiT'].slice(0, SEAMS || PIVOT ? 5 : 3).reverse().map(t => `        pla\n        sta ${t},x\n`).join('')}        tya
+${[...['colH', 'idT', 'faceIdT', 'remLoT', 'remHiT'].slice(0, SEAMS || PIVOT ? 5 : 3), ...(SUBPX ? ['colHF'] : [])].reverse().map(t => `        pla\n        sta ${t},x\n`).join('')}        tya
         rts
 ` : ''}isRt:   ${IS_EXIT()}            ; (interpSpan's early out lands here too: an exit in its reach)
 ; interpSpan's ascending rolled tail (fewer than four columns left), AHEAD of the routine so isA8's
@@ -15528,7 +15589,8 @@ interpSpan:
         sta dxv                 ; width (>=1)
         cmp #$02
         bcc isRt                ; no interior columns (isDn is out of reach since ISCASC)
-        ldx spanL
+${SUBPX ? `        jmp isSP                ; SUBPX: the line from the ends' eighths (isSP sets dxv, dyv, errv, syNeg, hcur)
+` : ''}${SUBPX ? '' : `        ldx spanL
         lda colH,x
         sta hcur                ; h = colH[spanL]
         ldx spanR
@@ -15555,6 +15617,7 @@ isPos:  sta dyv
 isErr:  lda dxv
         lsr
         sta errv                ; err = width/2
+`}isSPj:
         lda spanL
         sta col
         ; --- 8-bit fast path ---
@@ -15973,7 +16036,15 @@ ${SEAMS || PIVOT ? `        lda remL                ; the raw hit distance: u is
 ` : ''}        ; No cos correction here: it depends only on the column, so it is baked into the
         ; per-column height tables (see hTabT). This used to be a whole sideMul per ray.
 cidx:${PROFSUB ? '\n        jsr pfT11              ; ray: the DDA loop (after the label: jmp cidx skips it)\n        ldy col                 ; (the tick does not keep Y)' : ''}
-        ; ---- distance -> height: y = hzBaseT[remH] | (remL >> s), s fixed per zone ----
+${SUBPX ? `        ; ---- SUBPX: the height in eighths of a pixel (see hSub) ----
+        ; hSub may not leave Y = col (it is outside the Y = col check's span), so Y is reloaded here.
+        jsr hSub                ; A = round(H8 / 8), X = (H8 + 4) & 7
+hsRet:  ldy col
+        sta colH,y
+        txa
+        sta colHF,y
+        rts
+` : `        ; ---- distance -> height: y = hzBaseT[remH] | (remL >> s), s fixed per zone ----
         ; j = remH*32 + (remL>>3) folds onto the group's page as hJofY's inverse describes:
         ; one entry per j below 128, then two, eight, sixteen. Each zone is a RANGE OF remH
         ; (0-3, 4-7, 8-15, 16-23), so the fold is a per-remH base plus remL shifted by the zone's
@@ -16019,7 +16090,7 @@ hz3:    asl                     ; remH 16-23: >>7, the top bit rotated round
 hzOut:  lda #$01                ; past the map diagonal -> tiny far wall
         sta colH,y
         rts
-
+`}
 ; ---- sideMul: X * (A:Y) >> 8 -> A (= s2, flags set) : s1, 8x16 -> 16 unsigned, exact ----
 ; ---- sideMul24: the same entry, read as 24 bits: A (bits 16-23) : s1 (8-15) : plo (0-7) ----
 ; X = fr, A = the multiplicand's high byte (mhi), Y = its low byte (mlo). Clobbers X and Y, and
@@ -16073,6 +16144,536 @@ smC:    clc                     ; the low add carried: 1 more into the high byte
         lda #$01
         bne smS3                ; always
 
+${SUBPX ? `; ---- hSub (SUBPX): the wall height in eighths of a pixel, H8 = 180224 / (d * cos col) ----
+; In: remH/remL (d), col. Out: A = round(H8 / 8) (colH), X = (H8 + 4) & 7 (colHF, the eighths, 4 = none
+; above or below). Saturated at 2032 (254 px, the subdivision's split height). Here, past sideMul, and
+; not in castRay, because castRay's Y = col check allows no Y but col in its span: this uses Y freely,
+; and castRay reloads it. Clobbers s1, s2, plo, fr, tmp (sideMul's and castRay's scratch).
+hSub:   ldx remH
+        cpx #24
+        bcc hsIn
+        lda #$01                ; past the map diagonal -> tiny far wall (as the old hzOut)
+        ldx #$04
+        rts
+hsIn:
+${SUBPX === 'div' ? `        ; ---- SUBPX=div: Q = (4 Kq + d/2) / d, eleven quotient bits ----
+        ; N << 5 = Kq << 7 + d << 4 in three bytes, plo:s2:s1. Its top byte is N >> 11, the remainder
+        ; to start from; the low two bytes shift in, and the quotient bits shift in behind them, so
+        ; after 11 steps s2:s1 is Q. (N < 2^18: Kq <= 49,138.)
+        ldy col
+        lda spKqH,y
+        lsr
+        sta plo
+        lda spKqL,y
+        ror
+        sta s2
+        lda #$00
+        ror
+        sta s1
+        lda remL                ; d << 4: (remL << 4), (remH << 4 | remL >> 4), remH >> 4
+        lsr
+        lsr
+        lsr
+        lsr
+        sta tmp
+        lda remH
+        asl
+        asl
+        asl
+        asl
+        ora tmp
+        sta tmp
+        lda remH                ; (remH >> 4 first: its lsrs would lose the carry below)
+        lsr
+        lsr
+        lsr
+        lsr
+        sta fr
+        lda remL
+        and #$fe                ; d/2 << 5, not d << 4: bit 0 of d is not part of N
+        asl
+        asl
+        asl
+        asl
+        clc
+        adc s1
+        sta s1
+        lda tmp
+        adc s2
+        sta s2
+        lda fr
+        adc plo                 ; A = the starting remainder, N >> 11 (< 128)
+        ldx remH
+        bne hsDg                ; d >= 256: N >> 11 < d, so Q < 2048
+        cmp remL
+        bcc hsDg
+        jmp hsSat               ; Q >= 2048: saturated
+hsDg:   ldx #$00
+        stx tmp                 ; the remainder's high byte
+        ldx #11
+hsDl:   asl s1
+        rol s2
+        rol
+        rol tmp
+        tay
+        cmp remL                ; C = no borrow from the low byte
+        lda tmp
+        sbc remH
+        bcc hsDs                ; remainder < d: a 0 bit
+        sta tmp
+        tya
+        sbc remL                ; (C = 1 here: the borrow went into the high byte above)
+        inc s1                  ; a 1 bit
+        dex
+        bne hsDl
+        jmp hsFin
+hsDs:   tya
+        dex
+        bne hsDl
+        jmp hsFin
+` : SUBPX === 'rcp' ? `        ; ---- the distance fold, as castRay's old lookup did it: y = hzBaseT[remH] | (remL >> s),
+        ; and fl = the bits it drops, left-aligned in a byte -- the interpolation's multiplier ----
+        lda remL
+        cpx #8
+        bcs hsZf
+        cpx #4
+        bcs hsZ1
+        lsr                     ; remH 0-3: s = 3
+        lsr
+        lsr
+        ora hzBaseT,x
+        sta spY
+        lda remL
+        asl
+        asl
+        asl
+        asl
+        asl
+        sta spFl
+        jmp hsZd
+hsZ1:   lsr                     ; remH 4-7: s = 4
+        lsr
+        lsr
+        lsr
+        ora hzBaseT,x
+        sta spY
+        lda remL
+        asl
+        asl
+        asl
+        asl
+        sta spFl
+        jmp hsZd
+hsZf:   cpx #16
+        bcs hsZ3
+        asl                     ; remH 8-15: s = 6, the top two bits rotated round
+        rol
+        rol
+        and #$03
+        ora hzBaseT,x
+        sta spY
+        lda remL
+        asl
+        asl
+        sta spFl
+        jmp hsZd
+hsZ3:   asl                     ; remH 16-23: s = 7
+        rol
+        and #$01
+        ora hzBaseT,x
+        sta spY
+        lda remL
+        asl
+        sta spFl
+hsZd:
+        ; ---- SUBPX=rcp: R = R16[y] - fl * DR16[y] >> 8, then H16 = R + (G[col] * R >> 8) / 4 ----
+        ldy spY
+        lda spDRL,y
+        sta spT
+        lda spDRH,y
+        ldy spT
+        ldx spFl
+        jsr sideMul             ; A:s1 = fl * DR16 >> 8
+        sta spT
+        ldy spY
+        lda spR16L,y
+        sec
+        sbc s1
+        sta spRL
+        lda spR16H,y
+        sbc spT
+        sta spRH
+        ldy col
+        ldx spGT,y
+        ldy spRL
+        lda spRH
+        jsr sideMul             ; A:s1 = G * R >> 8
+        lsr
+        ror s1
+        lsr
+        ror s1
+        sta spT
+        lda s1
+        clc
+        adc spRL
+        sta s1
+        lda spT
+        adc spRH                ; H16 = R (1 + G / 1024), 16 K / (d cos)
+        sta s2
+        lda s1                  ; H8 = (H16 + 8) >> 4
+        clc
+        adc #$08
+        sta s1
+        lda s2
+        adc #$00
+        lsr
+        ror s1
+        lsr
+        ror s1
+        lsr
+        ror s1
+        lsr
+        ror s1
+        sta s2
+        jmp hsFin
+` : `        ; ---- the distance fold, as castRay's old lookup did it: y = hzBaseT[remH] | (remL >> s),
+        ; and fl = the bits it drops, left-aligned in a byte -- the interpolation's multiplier ----
+        lda remL
+        cpx #8
+        bcs hsZf
+        cpx #4
+        bcs hsZ1
+        lsr                     ; remH 0-3: s = 3
+        lsr
+        lsr
+        ora hzBaseT,x
+        sta spY
+        lda remL
+        asl
+        asl
+        asl
+        asl
+        asl
+        sta spFl
+        jmp hsZd
+hsZ1:   lsr                     ; remH 4-7: s = 4
+        lsr
+        lsr
+        lsr
+        ora hzBaseT,x
+        sta spY
+        lda remL
+        asl
+        asl
+        asl
+        asl
+        sta spFl
+        jmp hsZd
+hsZf:   cpx #16
+        bcs hsZ3
+        asl                     ; remH 8-15: s = 6, the top two bits rotated round
+        rol
+        rol
+        and #$03
+        ora hzBaseT,x
+        sta spY
+        lda remL
+        asl
+        asl
+        sta spFl
+        jmp hsZd
+hsZ3:   asl                     ; remH 16-23: s = 7
+        rol
+        and #$01
+        ora hzBaseT,x
+        sta spY
+        lda remL
+        asl
+        sta spFl
+hsZd:
+        ; ---- SUBPX=log: k = LC[col] - (L16[y] + fl * DL16[y] >> 8), k = 2048 log2(H8) ----
+        ldy spY
+        lda spDLL,y
+        sta spT
+        lda spDLH,y
+        ldy spT
+        ldx spFl
+        jsr sideMul             ; A:s1 = fl * DL16 >> 8
+        sta spT
+        ldy spY
+        lda s1
+        clc
+        adc spL16L,y
+        sta spRL
+        lda spT
+        adc spL16H,y
+        sta spRH                ; L
+        ldy col
+        lda spLCL,y
+        sec
+        sbc spRL
+        sta spRL                ; k
+        lda spLCH,y
+        sbc spRH
+        sta spRH
+        cmp #88                 ; e = k >> 11 >= 11 (kH >= 88): H8 >= 2048
+        bcc hsLg
+        jmp hsSat
+hsLg:   lsr                     ; e = kH >> 3
+        lsr
+        lsr
+        sta spE
+        lda spRH                ; i = (k >> 3) & 255 = (kH & 7) << 5 | kL >> 3
+        and #$07
+        sta spT
+        lda spRL
+        lsr spT
+        ror
+        lsr spT
+        ror
+        lsr spT
+        ror
+        sta spI
+        lda spRL                ; lo = k & 7, as the multiplier lo << 5
+        asl
+        asl
+        asl
+        asl
+        asl
+        tax
+        ldy spI
+        lda spEMH,y             ; ED = EMH - EMH/4 - EMH/16 (see spED)
+        lsr
+        lsr
+        sta spT
+        lsr
+        lsr
+        clc
+        adc spT
+        sta spT
+        lda spEMH,y
+        sec
+        sbc spT
+        tay
+        lda #$00
+        jsr sideMul             ; A:s1 = (lo << 5) * ED >> 8 = ED * lo / 8 (A = 0)
+        ldy spI
+        lda s1
+        clc
+        adc spEML,y
+        sta s1
+        lda spEMH,y
+        adc #$00
+        sta s2                  ; M, 1.15: H8 = M >> (15 - e), rounded
+        lda spE
+        cmp #8
+        bcs hsLb
+        ; e <= 7: shift >= 8 -- round on bit 14 - e, keep the high byte, shift it 7 - e more
+        tax
+        lda s1
+        clc
+        adc spRndL,x
+        lda s2
+        adc spRndH,x
+        ldy #$00                ; the rounding can carry out of M's 16 bits (M near 65,535 at the top
+        bcc hsLc                ;   of an octave): a 17th bit, into s2, shifted down with the rest
+        iny
+hsLc:   sty s2
+        cpx #7
+        beq hsLe
+hsLs:   lsr s2
+        ror
+        inx
+        cpx #7
+        bne hsLs
+hsLe:   sta s1
+        jmp hsFin
+        ; e = 8-10: shift 5-7 -- left by e - 7 into a third byte, round, and keep the top two
+hsLb:   sec
+        sbc #7
+        tax
+        lda #$00
+        sta spT
+hsLl:   asl s1
+        rol s2
+        rol spT
+        dex
+        bne hsLl
+        lda s1
+        clc
+        adc #$80
+        lda s2
+        adc #$00
+        sta s1
+        lda spT
+        adc #$00
+        sta s2
+        jmp hsFin
+`}
+hsSat:  lda #254                ; saturated: 254, no eighths
+        ldx #$04
+        rts
+        ; H8 in s2:s1 -> A = (H8 + 4) >> 3, X = (H8 + 4) & 7, clamped to 2032
+hsFin:  lda s2
+        cmp #$07
+        bcc hsF1
+        bne hsSat
+        lda s1
+        cmp #$f0
+        bcs hsSat
+hsF1:   lda s1
+        clc
+        adc #$04
+        sta s1
+        lda s2
+        adc #$00
+        sta s2
+        lda s1
+        and #$07
+        tax
+        lda s1
+        lsr s2
+        ror
+        lsr s2
+        ror
+        lsr s2
+        ror
+        rts
+; ---- isSP (SUBPX): interpSpan's setup from the ends' eighths ----
+; Each end is H = 8 colH + colHF - 4 in eighths. At a scale of sh bits (8, 4, 2 or 1 steps a pixel, the
+; largest with dx << sh <= 255 and the step |B| <= 255) the ends are colH << sh plus a = colHF >> (3 - sh),
+; and the line between them is drawn by interpSpan's own loops with
+;   dxv = dx << sh (the threshold), dyv = |B| = |dh << sh + b - a| (the step),
+;   errv = a * dx (rising) or dxv - 1 - a * dx (falling): the error of the left end's own eighths,
+; so each column gets floor((colH[L] << sh + a + B k / dx) >> sh) and the right end lands on colH[R].
+; Scale 0 always fits (|dh| <= 254 and a = b = 0), so the step-down below ends there.
+isSP:   ldx spanL
+        lda colH,x
+        sta hcur
+        lda colHF,x
+        sta spFa
+        ldx spanR
+        lda colHF,x
+        sta spFb
+        lda colH,x
+        sec
+        sbc hcur
+        sta spDL
+        lda #$00
+        sbc #$00
+        sta spDH                ; dh, signed ($ff high byte: the right end is lower)
+        ldx #$03                ; the scale from the width: dx << sh <= 255
+        lda dxv
+        cmp #32
+        bcc isS1
+        dex
+        cmp #64
+        bcc isS1
+        dex
+        cmp #128
+        bcc isS1
+        dex
+isS1:   stx spSh
+isS2:   txa                     ; a, b = f >> (3 - sh), from spShT[sh * 8 + f]
+        asl
+        asl
+        asl
+        sta spT
+        ora spFa
+        tay
+        lda spShT,y
+        sta spA
+        lda spT
+        ora spFb
+        tay
+        lda spShT,y
+        sta spB
+        lda spDL                ; B = dh << sh + b - a
+        sta spBL
+        lda spDH
+        sta spBH
+        cpx #$00
+        beq isS3
+isS4:   asl spBL
+        rol spBH
+        dex
+        bne isS4
+isS3:   lda spBL
+        clc
+        adc spB
+        sta spBL
+        lda spBH
+        adc #$00
+        sta spBH
+        lda spBL
+        sec
+        sbc spA
+        sta spBL
+        lda spBH
+        sbc #$00
+        sta spBH
+        bpl isSpo
+        lda #$00                ; falling: |B|
+        sec
+        sbc spBL
+        sta spBL
+        lda #$00
+        sbc spBH
+        bne isSdn               ; |B| > 255: too steep at this scale
+        lda #$01
+        sta syNeg
+        bne isSok               ; always
+isSpo:  lda spBH
+        bne isSdn
+        sta syNeg               ; (A = 0) rising
+        beq isSok               ; always
+isSdn:  dec spSh                ; one step coarser (never below 0: see above)
+        ldx spSh
+        jmp isS2
+isSok:  lda spBL
+        sta dyv
+        lda #$00                ; a * dx (< 2^sh * 2^(8 - sh): a byte)
+        ldx spA
+        beq isSe
+        clc
+isSm:   adc dxv
+        dex
+        bne isSm
+isSe:   sta spT
+        lda dxv                 ; dxv = dx << sh
+        ldx spSh
+        beq isSx
+isSl:   asl
+        dex
+        bne isSl
+isSx:   sta dxv
+        ldx syNeg
+        beq isSa
+        clc                     ; falling: dxv - 1 - a * dx
+        sbc spT
+        jmp isSf
+isSa:   lda spT                 ; rising: a * dx
+isSf:   sta errv
+        jmp isSPj
+spFa:   !byte 0
+spFb:   !byte 0
+spDL:   !byte 0
+spDH:   !byte 0
+spSh:   !byte 0
+spA:    !byte 0
+spB:    !byte 0
+spBL:   !byte 0
+spBH:   !byte 0
+spY:    !byte 0
+spFl:   !byte 0
+spT:    !byte 0
+spRL:   !byte 0
+spRH:   !byte 0
+spE:    !byte 0
+spI:    !byte 0
+${SUBPX === 'log' ? `spRndL: !byte ${[0,1,2,3,4,5,6,7].map(e => (1 << (14 - e)) & 255).join(',')}
+spRndH: !byte ${[0,1,2,3,4,5,6,7].map(e => (1 << (14 - e)) >> 8).join(',')}
+` : ''}` : ''}
 ; ---- raster IRQ: count video frames ----
 ; Two raster IRQs per frame implement the mirror trick. Charset B is charset A with every
 ; glyph's 8 bytes reversed, so below the split the SAME char code renders upside down --
@@ -24400,7 +25001,18 @@ bfsSdN: inx
         rts
 
 
-${[...Array(HGROUPS)].map((_, g) => `        * = ${hx16(HTABLE + g * 256)}
+${SUBPX ? (() => {
+  // SUBPX's tables in the group tables' pages, one a page: each is read abs,y by a column or a row
+  // and must not cross one (a cycle a read)
+  const lo = a => a.map(v => v & 255), hi = a => a.map(v => v >> 8);
+  const T = SUBPX === 'div' ? [['spKqL', lo(spKq)], ['spKqH', hi(spKq)]]
+    : SUBPX === 'rcp' ? [['spR16L', lo(spR16)], ['spR16H', hi(spR16)], ['spDRL', lo(spDR16)], ['spDRH', hi(spDR16)], ['spGT', spG]]
+    : [['spL16L', lo(spL16)], ['spL16H', hi(spL16)], ['spDLL', lo(spDL16)], ['spDLH', hi(spDL16)], ['spLCL', lo(spLC)], ['spLCH', hi(spLC)],
+       ['spEML', lo(spEM)], ['spEMH', hi(spEM)]];
+  if (T.length > HGROUPS) throw new Error('SUBPX: more tables than the group tables had pages');
+  return T.map(([n, v], i) => `        * = ${hx16(HTABLE + i * 256)}\n${n}: ${chunk(v, 32).trim()}\n`).join('') +
+    `spShT:  !byte ${[0, 1, 2, 3].flatMap(sh => [...Array(8)].map((_, f) => f >> (3 - sh))).join(',')}   ; f >> (3 - sh), at sh * 8 + f (isSP)\n`;
+})() : [...Array(HGROUPS)].map((_, g) => `        * = ${hx16(HTABLE + g * 256)}
 hTabG${g}: ${chunk(hTab.slice(g * 256, g * 256 + HROWS), 32).trim()}
 `).join('')}
 ${SEAMLOG ? `s2At:   ${chunk(s2At8, 32).trim()}
@@ -27627,7 +28239,7 @@ pgNo:   rts
 ` }
         * = ${hx16(RELOC + 0x1200)}
 ; each group is its own page-aligned table (hTabG0..15), so the high byte alone names it
-hPgT:   !byte ${hGrpOf.map(g => `>hTabG${g}`).join(',')}
+${SUBPX ? '' : `hPgT:   !byte ${hGrpOf.map(g => `>hTabG${g}`).join(',')}`}
         * = $98a0
 
 ${(() => { const P = fRowPack(); return `fNT:    !byte ${P.N.join(',')}
@@ -30140,6 +30752,7 @@ const ALIGNED_T = {
     // 160 bytes, and a crossing costs one cycle on a read made a few dozen times a frame -- under 50
     // cycles against the player's thousands. 1 = "no alignment needed".
     remLoT: MUSIC ? 1 : { within: NLOG },
+    ...(SUBPX ? { colHF: MUSIC ? 1 : { within: NLOG } } : {}),   // SUBPX: as remLoT
     // the sentries' slot list: it sits at $b100 only because that page was free, and an address on
     // a boundary reads as "page-aligned" -- which stranded it (2026-10-14)
     svSlT: 1,
@@ -30148,7 +30761,7 @@ const ALIGNED_T = {
     // the DDA's two pages: read once or twice a STEP. Listed under their old names (ddxLoT...) until
     // 2026-11-02, which no build emits, so 42% of rays paid a crossing here.
     ddxLoTQ: 256, ddxHiTQ: 256, qcosT: 256,
-    rayOffT: 256, hPgT: 256, ecMS: 256, ecM8: 256,   // 256 = START ON A PAGE (see the guard)
+    rayOffT: 256, ...(SUBPX ? {} : { hPgT: 256 }), ecMS: 256, ecM8: 256,   // 256 = START ON A PAGE (see the guard)
     // ---- THE CELL CHOOSER'S BYTE-INDEXED TABLES (2026-10-05) ----
     // Their source puts each at a `* = RELOC+$xx00` origin with a comment saying why ("a page
     // crossing here would tax the hottest lookup in the renderer") -- but compaction strips
@@ -30176,7 +30789,7 @@ const ALIGNED_T = {
     // 256, not 4096: the requirement is where it STARTS, and the guard tests (a & 255) + n > 256.
     // Since 2026-10-16 each GROUP is its own table (hTabG0..15, HROWS bytes each) and each must
     // start on a page; they no longer need to be contiguous, since hPgT names each one.
-    ...Object.fromEntries([...Array(HGROUPS)].map((_, g) => [`hTabG${g}`, 256])),
+    ...(SUBPX ? {} : Object.fromEntries([...Array(HGROUPS)].map((_, g) => [`hTabG${g}`, 256]))),
     // (SEAMLOG's tables are not listed: everything here starts a page, and a crossing costs a lookup one
     // cycle -- the page starts cost the arena a kilobyte, measured.)
     // ---- THE ANGEL'S TWO DISTANCE MAPS MUST SHARE A LOW BYTE ----
