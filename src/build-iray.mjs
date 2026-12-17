@@ -3952,8 +3952,8 @@ const SEAMCUTC = SEAMPIXC ? SEAMPIXC + 7 : 0;
 // So n=4 is free by construction. Past that it is a judgement, and the fixed 2px width is the
 // argument for culling EARLIER rather than later: on a wall 16px tall a panel line is not
 // panelling, it is a speck with the same weight as one on a wall five times the size.
-// Derived from SEAMPIX, not set: it is the both-ends-too-short case of the same crossing ssCutS
-// solves, and having it as its own number is how the two used to drift apart.
+// Derived from SEAMPIX, not set: it is the both-ends-too-short case of the same height the cut test
+// asks of every line, and having it as its own number is how the two used to drift apart.
 const SEAMFAR = +(process.env.SEAMFAR ?? SEAMCUT);
 
 // (SEAMPRE, deleted: rejecting a span before deriving u when none of its char cells is still free.
@@ -3961,6 +3961,197 @@ const SEAMFAR = +(process.env.SEAMFAR ?? SEAMCUT);
 // char cells nearly always has one free. The 63% of boundaries that get discarded collide
 // INDIVIDUALLY, mostly with corner seams, so there is no whole-span answer.)
 const SEAMS = process.env.SEAMS !== '0';
+// ---- SEAMLOG: a panel line's column by projecting its boundary through a log table (2026-12-13) ----
+// The boundary is a point on the wall's plane, L cells along it from the player and D cells out to it,
+// so its bearing off the plane's normal is atan(L/D); s2C8D turns a bearing into a column (it was
+// qToColT, the pivot's, in quarter units, until the eighth units below). The division is a log difference and the atan a one-page table on it:
+//   lambda = log|L| - log D            (S steps an octave, from an M-bit mantissa)
+//   t      = s2At[|lambda|]            whole EIGHTH units; one octave past the page is half as much,
+//                                      since atan r = r for small r, so the page is stepped back and t halved
+//   A      = t below 45 degrees (|L| < D), 256 - t above
+//   column = s2C8D[the normal's bearing -/+ A, less the view] (mirrored left of centre)
+// against seamOne's interpolation of u between the span's ends -- the 8-bit squeeze of a and b, two
+// mul8s, the normalising loop, a reciprocal and a sideMul a boundary -- whose squeeze lost the small
+// end's precision on long receding walls (up to 7 columns off near the near end). Modelled offline
+// (scratchpad seammodel, 2026-12-13), mean / worst error in columns, spin and walk:
+//   seamOne:          0.44 / 7.6, 0.35 / 4.3     a line stepping against its true motion 4.0 in 1000 walking frames
+//   S=64, M=7 (this): 0.35 / 1.4, 0.36 / 1.6     3.9
+//   S=48, M=7:        0.32 / 1.3, 0.35 / 1.7     2.4
+//   S=64, M=8:        0.35 / 1.4, 0.35 / 1.6     3.0
+// All under seamOne's 4.0, so the choice is cycles against bytes (one a frame is worth about one byte):
+// measured on the eight fixed workloads, S=64/M=7 is 6 cycles a frame slower than S=48/M=7 and 40 bytes
+// smaller -- no exponent table, and its log is a shift -- and S=64/M=8 is 64 bytes of mantissa larger.
+// SEAMLOG=0 builds seamOne's interpolation; SEAMLOGS=48 the S=48 tables, SEAMLOGM=8 an 8-bit mantissa.
+const SEAMLOG = SEAMS && process.env.SEAMLOG !== '0';
+const S2S = +(process.env.SEAMLOGS ?? 64), S2M = +(process.env.SEAMLOGM ?? 7), S2Q = 94;   // S, mantissa bits, half-FOV in quarter-units
+if (SEAMLOG && (![48, 64].includes(S2S) || ![7, 8].includes(S2M))) throw new Error('SEAMLOGS is 48 or 64, SEAMLOGM 7 or 8');
+// At S = 64 the exponent's share x * 64 is a shift: s2LgM holds the mantissa's log * 4 (< 256), and
+// (x : that) shifted right twice is x * 64 + the log. At 48 it is a table, s2EL/s2EH.
+const S2SH = S2S === 64;
+// the mantissa's log: 2^(M-1) entries, each the centre of its bucket of 8-bit mantissas
+const s2LgM = [...Array(1 << (S2M - 1))].map((_, j) => { const w = 1 << (8 - S2M), m = 128 + j * w + (w - 1) / 2;
+  return Math.min(S2S - 1, Math.round(S2S * Math.log2(m / 128))); });
+const s2E = [...Array(16)].map((_, x) => x * S2S);              // the exponent's share: x = 8 + E
+const s2At = [...Array(256)].map((_, i) => Math.round(Math.atan(2 ** (-i / S2S)) / (2 * Math.PI) * 1024));
+// EIGHTH UNITS (2026-12-17): the bearing is solved in eighths of an angle unit (2048 a turn), not
+// quarters. A quarter is 0.75 of a column at the centre, so the target moved in 0.75-column steps, and
+// the hold below (SEAMHYST: keep last frame's line while the target is within a column of it) let go
+// with the target up to 1.75 away and the line jumped two columns. On a slow strafe the lines ahead
+// stepped 0, 0, 2 where seamOne's stepped 0, 1 (the user saw it on level 4, 2026-12-17). Modelled (scratchpad
+// seamq/model3): two-column steps a slow strafe, quarters 590, eighths 216, an exact bearing 187.
+// s2At is in eighths too; its i = 0 entry (L = D exactly: 45 degrees = 256) is held at 255, an eighth
+// of a unit (0.4 of a column) off on that one bearing.
+const S2U = 2048, S2B = 256, S2Q8 = 2 * S2Q;   // eighths a turn, the index's bias, the half-FOV in eighths
+const s2At8 = s2At.map((_, i) => Math.min(255, Math.round(Math.atan(2 ** (-i / S2S)) / (2 * Math.PI) * S2U)));
+// s2C8D: an eighth-unit bearing's offset o from the view (0..${S2Q8}, right of centre) -> its column,
+// rounded. s2F8D: which side of that rounded column the exact one lies, $ff left, $01 right, 0 on it --
+// the hold needs it: the band (exact - 1, exact + 1) is the column c plus c - 1 or c + 1 on that side.
+// Without it the hold kept {c - 1, c} always, so lines moving right were held until two columns out.
+// Both fixes, measured (frames.mjs: 2+ column jumps right after a hold, level 4's slow strafe left):
+// seamOne 46, SEAMLOG as PR #9 sent it 199, with both 55; level 4's walk 110, 173, 44.
+// LEFT of centre mirrors: o < 0 is column 159 - s2C8D[-o], on the other side (0 - s2F8D[-o]). Only
+// o = 0 sits on a tie (79.5: 80, left of it), and only the right branch reads it. 189 bytes each:
+// the two whole-range tables (377 each) cost the level arena its slot pages.
+const s2C8 = [], s2F8 = [];
+for (let o = 0; o <= S2Q8; o++) {
+  const ex = CTR + Math.tan(o / S2U * 2 * Math.PI) / TANHALF * CTR, c = Math.min(NLOG - 1, Math.round(ex));
+  s2C8.push(c); s2F8.push(ex < c ? 0xff : ex > c ? 0x01 : 0); }
+for (let o = 1; o <= S2Q8; o++) {   // the mirror is exact: check it against the left side's own rounding
+  const ex = CTR - Math.tan(o / S2U * 2 * Math.PI) / TANHALF * CTR, c = Math.max(0, Math.round(ex));
+  if (c !== NLOG - 1 - s2C8[o] || (ex < c ? 0xff : ex > c ? 1 : 0) !== ((256 - s2F8[o]) & 255))
+    throw new Error(`SEAMLOG: bearing -${o} eighths is not the mirror of +${o} (${c} vs ${NLOG - 1 - s2C8[o]})`); }
+// log of the 16-bit value hi:lo (non-zero) -> outL/outH: x = 8 + E counts the normalising shifts and
+// the mantissa's top bits index s2LgM. Only differences of these logs are used, so the 7 in
+// log2(v) = 7 + E + log2(mant / 128) is never added. Clobbers A, X, Y and lo.
+// s2LogA is the core: the high byte comes in A WITH Z SET FROM IT (each caller's last flag-setting
+// instruction made it), the log's low byte goes out in A, its high byte to outH; z is the code for a
+// zero value (hi:lo = 0), which must not fall through.
+const s2LogA = (p, lo, outH, z) => `        bne ${p}Hi
+        ldx #$08                ; under 256: shift left until bit 7 is set
+        lda ${lo}
+        bmi ${p}Ex
+${z ? `        bne ${p}Ll
+${z}
+` : ''}${p}Ll: dex
+        asl
+        bpl ${p}Ll
+        bmi ${p}Ex              ; always
+${p}Hi: ldx #$09                ; 256 or more: shift right until the high byte is empty. The first
+        lsr                     ;   shift is here (x counts it), and the low byte takes each one's
+        beq ${p}H1              ;   carry at the top of the next...
+${p}Hr: ror ${lo}
+        inx
+        lsr
+        bne ${p}Hr
+${p}H1: lda ${lo}               ; ...the last one's in A: the mantissa, bit 7 set (the bit that
+        ror                     ;   emptied the high byte was a 1)
+${p}Ex:${S2M === 7 ? `  lsr                     ; its top 7 bits
+       ` : ''} tay
+${S2SH ? `        txa                     ; x * 64 + the mantissa's log = (x : its log * 4) >> 2: x's
+        lsr                     ;   bit 0 into C, x >> 1 parked...
+        sta ${outH}
+        lda s2LgM-${1 << (S2M - 1)},y
+        ror                     ;   ...C to the top of the log...
+        lsr ${outH}             ;   ...and x's bit 1 under it: x >> 2 left in the high byte
+        ror` : `        lda s2LgM-${1 << (S2M - 1)},y
+        clc
+        adc s2EL,x
+        pha
+        lda s2EH,x
+        adc #$00
+        sta ${outH}
+        pla`}`;
+const s2Log = (p, lo, hi, outL, outH) => `        lda ${hi}
+${s2LogA(p, lo, outH)}
+        sta ${outL}`;
+// SEAMLOG's per-span setup: in front of ssPwS when there is one (it goes on from |D|), else of the walk
+const s2Setup = () => `        ; ---- SEAMLOG: this span's wall plane, once (see SEAMLOG) ----
+        ; s2PL/H = the player's coordinate ALONG the wall, |D| his distance OUT to its plane and s2LD
+        ; its log, s2BR the plane normal's bearing less the view's (eighth units), and s2Sg the sign
+        ; that A (the bearing off the normal) takes for a boundary at positive L.
+        ldx spanL
+        ldy faceIdT,x
+        lda runPFT,y
+        tay                     ; Y = runPFT: bit 6 the axis (set: a y-plane), bits 0-4 the plane
+        and #$40
+        bne s2Yp
+        lda py                  ; an x-plane: along is y, out is x
+        sta s2PL
+        lda py+1
+        sta s2PH
+        lda #$00
+        sec
+        sbc px
+        sta sbL
+        tya
+        and #$1f
+        sbc px+1
+        sta sbH                 ; D = plane - px: + east of the player
+        bmi s2Xw
+        !byte $ab,$00           ; = "lax #$00" (LAX #imm, stable with a 0 operand): east, the normal
+        beq s2Cm                ;   is bearing 0, and A adds (always)
+s2Xw:   lda #$02                ; west: 512, and A subtracts
+        ldx #$80
+        bne s2Ng                ; always
+s2Yp:   lda px                  ; a y-plane: along is x, out is y
+        sta s2PL
+        lda px+1
+        sta s2PH
+        lda #$00
+        sec
+        sbc py
+        sta sbL
+        tya
+        and #$1f
+        sbc py+1
+        sta sbH                 ; D = plane - py: + south of the player
+        bmi s2Yn
+        lda #$01                ; south: 256, and A subtracts
+        ldx #$80
+        bne s2Cm                ; always
+s2Yn:   lda #$03                ; north: 768, and A adds
+        ldx #$00
+s2Ng:   pha                     ; |D|
+        lda #$00
+        sec
+        sbc sbL
+        sta sbL
+        lda #$00
+        sbc sbH
+        sta sbH
+        pla
+s2Cm:   asl                     ; the normal's bearing in quarter turns -> eighth units' high byte (x2)
+        sta s2BRH               ; the normal's bearing, high byte (its low byte is 0)
+        stx s2Sg
+${SEAMPW ? `        lda sbH                 ; |D| for ssPwS, which goes on from it
+        sta shD+1
+` : ''}        lda sbL
+${SEAMPW ? `        sta shD
+` : ''}        ora sbH
+        bne s2Dz
+        jmp ssDn                ; ON the plane: the face is edge-on, and no line can be placed
+s2Dz:
+${s2Log('s2D', 'sbL', 'sbH', 's2LDL', 's2LDH')}
+        lda #$00                ; s2BR = that bearing less the view's (s2V, eighths), plus 256: the
+        sec                     ;   column tables' index for the bearing is that + 256, so the solve
+        sbc s2VL                ;   need not add it
+        sta s2BRL
+        lda s2BRH
+        sbc s2VH
+        clc
+        adc #$01
+        sta s2BRH
+        lda s2Sg                ; s2SgN: the sign A takes at negative L
+        eor #$80
+        sta s2SgN
+        lda #$00                ; for L > 0, where |L| = -(-L): its low byte s2Lo = -along's, and
+        sec                     ;   s2Nc = 1 when along's low byte is 0 (the negation's carry into
+        sbc s2PL                ;   the high byte)
+        sta s2Lo
+        lda #$00
+        rol
+        sta s2Nc
+`;
 // IS_TAIL: subFlush is interpSpan's one caller, and seamSpan always comes next -- so subFlush jumps
 // to interpSpan and interpSpan's exits (isRt, isDx, isDn) jump on to seamSpan: 6 cycles a face
 // where jsr / rts / jmp were 15. Not with PROFSUB, which ticks between the two.
@@ -5835,8 +6026,8 @@ Object.assign(RUNTIME_BUFS, {
   arcMap: CELLCODES,    // the fall's cell code -> arc code map, built at runtime by arcBld
   // The seam-stability and seam-edge scratch, declared so their two pages stop being written off
   // whole. Between them they are 63 bytes; they were holding down 512.
-  ssCut: 1, ssCutD: 1, ssHL: 1, ssHR: 1, ssPU: 1, ssPUL: 1, ssKLo: 1, ssKHi: 1,
-  shD: 2, smLo: 1, smHi: 1, ssDir: 1, sHyP: 12, sHyC: 12, sHyPN: 1, sHyN: 1,
+  ssPU: 1, ssPUL: 1, ssKLo: 1, ssKHi: 1,
+  shD: 2, smLo: 1, smHi: 1, sHyP: 12, sHyC: 12, sHyPN: 1, sHyN: 1,
   // The per-column and per-char-column tables. Each was reserved as a whole page for want of a
   // declared length; these are their real extents, and they are what the indexing already
   // assumes -- bndT by span index (< NBND), faceIdT/remLoT by logical column, the six caches by
@@ -10861,10 +11052,6 @@ sSlo    = $9f                   ;   workspace. Everything else LOAD needs ($ac-$
 ssK     = $95                   ; current boundary coordinate, and how many are left
 ssN     = $96
 ssW     = $97                   ; span width in columns
-ssCut   = $9150                 ; the column where the wall crosses the height a line needs,
-ssCutD  = $9151                 ;   and which side of it is too short ($00 = to the right)
-ssHL    = $9152                 ; the two end heights, while that is being worked out
-ssHR    = $9153
 ssPU    = $9154                 ; SEAMPW: the player's position on THIS face's running axis, the
 ssPUL   = $9155                 ;   two bytes of it, worked out once per span
 ssKLo   = $9156                 ;   ...and the FIRST and LAST cell boundary worth a line, so the
@@ -10872,7 +11059,6 @@ ssKHi   = $9157                 ;   per-boundary test is two compares (see ssPwS
 shD     = $9158                 ;   dp while it is being formed, then dp in quarter cells
 smLo    = $915a                 ;   s_max scaled to 8.8 while the range is formed
 smHi    = $915b
-ssDir   = $915c                 ; which way the boundary walk steps: 0 = up, 1 = down
 ; ---- SEAMHYST: last frame's panel columns, and this frame's being collected ----
 ; Two arrays and not one: a line placed earlier in THIS frame must not become a band centre for a
 ; later one. Only panel lines go in. Corner marks are pinned to a cast column and were already
@@ -10918,6 +11104,8 @@ stackRT = ${hx16(SCRATCH_AT.stackRT)}
 ; per-logical-column arrays, now 160 entries each (was 80). Page-aligned so a column
 ; index never needs a 16-bit add.
 colH    = ${hx16(COLH_AT)}${SHYCOL ? '                 ; SHYCOL: the page with H+1 = $ff (see ispanSto)' : ''}
+seamC0  = ${hx(SEAM0)}                 ; the first SEAM glyph code and how many there are (NSEAM): not used by
+seamCN  = ${hx(NSEAM)}                 ;   the code, exported in the labels for tools/frames.mjs's seam-step count
 ; ---- the per-frame arrays ----
 ; Their addresses are placeholders: compact.mjs rehomes them (see the note above bfsLast). They once
 ; lived at $2400-$27ff and then in the charset source at $3000-$37ff, moved twice so as not to cap the
@@ -11956,7 +12144,14 @@ ${HZ_ANY ? `        jsr lxHaz               ; the run tables are patched for the
         asl tmp
         rol paqL
         rol paqH                ; and once more: >> 6, the 10 bits the tables are indexed by
-        lda #$00                ; explicit: the clears above leave A holding their own fill
+${SEAMLOG ? `        asl tmp                 ; SEAMLOG: the view in EIGHTH units, >> 5, for the seam bearings
+        lda paqL
+        rol
+        sta s2VL
+        lda paqH
+        rol
+        sta s2VH
+` : ''}        lda #$00                ; explicit: the clears above leave A holding their own fill
         sta nbnd
 ${RAYCNT ? '        sta rayN\n        sta edgN\n        sta chnN\n' : ''}${EDGCHK ? '        sta ehN\n        sta ehGN\n        sta edcN\n        sta chwN\n        sta chdN\n' : ''}
         jsr pivPrep             ; this frame's predictions (stackRT, ascending), columns 0 and 159
@@ -12314,25 +12509,20 @@ subDn:${PROFILE && !PROFILE1 ? `
         lda nbnd
         beq subOne              ; no delimiters: the whole screen is one face
                                 ; (bndT is in column order: the sweep finds them left to right)
-subEmt: ldx bcur
-        lda bndT,x
-        sec
-        sbc #$01
-        sta spanR               ; this face runs up to the column before the delimiter
-        jsr subFlush
+subEmt: ldy bndT,x              ; this face runs up to the column before the delimiter
+        dey
+        tya
+        jsr subFlush            ; (A = spanR)
         ldx bcur
         lda bndT,x
         sta spanL
-        inc bcur
-        lda bcur
-        cmp nbnd
+        inx
+        stx bcur
+        cpx nbnd
         bcc subEmt
-subOne: lda #${NLOG - 1}
+subOne: lda #${NLOG - 1}        ; the last face, to the right edge: subFlush's rts is rayAll's
+subFlush:                       ; interpolate + seam one maximal face: A = spanR
         sta spanR
-        jmp subFlush            ; a tail call: rayAll returns to its caller through subFlush's rts
-
-subFlush:                       ; interpolate + seam one maximal face
-        lda spanR
         cmp spanL
         bcc subFDn              ; empty
 ${PROFILE && !PROFILE1 ? '        jsr pfT2\n' : ''}        ${IS_TAIL() ? 'jmp interpSpan          ; a tail call: its exits go on to seamSpan (IS_TAIL)' : 'jsr interpSpan'}
@@ -14515,8 +14705,8 @@ ${SEAMCNT ? `        inc ssEnt\n        bne ssEntX\n        inc ssEnt+1\nssEntX:
                                 ; the distance rule against its own corners.
                                 ; Not quite free: the height cutoff can drop a corner, and then a
                                 ; narrow face could have held a line after all.
-        sta ssW                 ; span width in columns
-${SEAMCNT ? `        inc ssWid\n        bne ssWidX\n        inc ssWid+1\nssWidX:\n` : ''}${SEAMFAR ? `        ; ---- SEAMFAR: drop the panel line once the wall is too short to show one ----
+${SEAMLOG ? '' : `        sta ssW                 ; span width in columns
+`}${SEAMCNT ? `        inc ssWid\n        bne ssWidX\n        inc ssWid+1\nssWidX:\n` : ''}${SEAMFAR ? `        ; ---- SEAMFAR: drop the panel line once the wall is too short to show one ----
         ; colH is a height in ROWS, so it is 1/z up to a constant and the whole distance test is
         ; one compare -- no arithmetic, and it lands BEFORE calcU and the divide, which is where
         ; the cost actually is. Keep the TALLER end: a span running away from you still has a
@@ -14536,14 +14726,60 @@ ${SEAMCNT ? `        inc ssNear\n        bne ssNearX\n        inc ssNear+1\nssNe
         ; the cast (marchCol, then) -- computing it for all 19 marched columns spent ~2850 cycles a frame
         ; to use about a third of the answer.
 ${SEAMCNT ? `        inc ssCalc\n        bne ssCalcX\n        inc ssCalc+1\nssCalcX:\n` : ''}        ldx spanL               ; now it is worth deriving u
-        jsr calcU               ; -> A = u high byte, Y = low
+${SEAMLOG ? `        ; ---- the ends' cells along the wall, from the cells their rays hit ----
+        ; seamSpan only wants the whole part of u at the two ends, and idT holds each ray's cell:
+        ; id = row * MAPW + column. Along a y-plane wall the cell is the column, id - rowMulT[row];
+        ; along an x-plane wall it is the row (cuRow). The wall's row or column is the plane's, on
+        ; the far side of it from the player: the plane when the player is below it, else one less.
+        ; A span is one face, so its run -- the plane and which way it lies -- is read once.
+        ; (Until 2026-12-13 this was calcU, twice: the ray's angle, a qcosT read and a sideMul,
+        ; ~330 cycles an end, for the 8.8 u that seamOne interpolated.)
+        ldy faceIdT,x
+        lda runPFT,y
+        and #$1f
+        sta cuP                 ; the plane
+        lda runPFT,y
+        and #$40
+        beq cuXp
+        ldy cuP                 ; a y-plane: the wall's row
+        lda py+1
+        cmp cuP
+        bcc cuYr
+        dey
+cuYr:   lda idT,x
+        sec
+        sbc rowMulT,y
+        sta uaH
+        ldx spanR
+        lda idT,x
+        sec
+        sbc rowMulT,y
+        jmp cuEnd
+cuXp:   lda px+1                ; an x-plane: the wall's column
+        cmp cuP
+        lda cuP
+        bcc cuXc
+        sbc #$01                ; (C set)
+cuXc:   sta cuP
+        lda idT,x
+        sec
+        sbc cuP
+        jsr cuRow
+        sta uaH
+        ldx spanR
+        lda idT,x
+        sec
+        sbc cuP
+        jsr cuRow
+cuEnd:  sta ubH
+` : `        jsr calcU               ; -> A = u high byte, Y = low
         sty uaL
         sta uaH
         ldx spanR
         jsr calcU
         sty ubL
         sta ubH
-        ; Walk the integer coordinates between the two ends. Direction first: the face can
+`}        ; Walk the integer coordinates between the two ends. Direction first: the face can
         ; run either way across the screen.
         cmp uaH                 ; (A = ubH)
         beq ssDn                ; same cell, no boundary crossed -- the common case
@@ -14571,85 +14807,20 @@ ssNc:   bcs ssNp                ; near u > far u: walk DOWN away from the player
         eor #$ff                ; near u < far u: walk UP; carry is clear, so this negates
         adc #$01
         inc ssK                 ;   and the first boundary above the near end is near+1
-        ldx #$00
-        stx ssDir
+        ldx #$e6                ; the walk steps with inc ssK (inc zp) ...
+        stx ssStp
         jmp ssCnt
-ssNp:   ldx #$01
-        stx ssDir
+ssNp:   ldx #$c6                ; ... or dec ssK (dec zp): see ssStp
+        stx ssStp
         ; This USED to reject a span covering more than 16 cells, on the grounds that u must be
         ; junk -- castRay's far/guard exits leave remL/remH meaningless. It was dead in that role:
         ; castRay's old step-guard exit was unreachable with a solid border, and the build asserts a solid
         ; border. What it actually did was silently deny seams to any wall longer than 16 cells,
-        ; near part included, because it rejects before ssCutS could clip the far end.
+        ; near part included, because it rejected before the cut test could clip the far end.
         ; The only real requirement is that the count fit the byte the walk counts down, and that
         ; is proved at build time from the map's dimensions.
 ssCnt:  sta ssN
-${SEAMCUT ? `; ---- where does this wall stop being tall enough to carry a line? ----
-; colH is LINEAR in screen column -- that is what the rectilinear projection buys -- so the two
-; end heights give the crossing exactly, once per span, with no per-boundary height lookup:
-;
-;     H  = ${SEAMCUT} = 8M-4, the height at which the solid run is M chars tall
-;     c* = spanL + W * (h_L - H) / (h_L - h_R)
-;
-; and every boundary past c* is shorter still, because a planar wall recedes one way. This is
-; one rule doing the work of the two it replaces: both ends below H means c* falls outside the
-; span and nothing is drawn (what SEAMFAR did), and a seam past c* is too short (what SEAMNEAR
-; did, but without reading colH for every boundary).
-;
-; SEAMFAR has already thrown out the both-ends-short case, so exactly one end is above H here.
-ssCutS: ldx spanL
-        lda colH,x
-        sta ssHL
-        ldx spanR
-        lda colH,x
-        sta ssHR
-        lda #$00
-        sta ssCutD
-        lda ssHL
-        cmp #${hx(SEAMCUT)}
-        bcc ssCtR               ; left end short -> the wall recedes LEFT
-        lda ssHR
-        cmp #${hx(SEAMCUT)}
-        bcs ssCtN               ; both ends tall enough: no cut anywhere
-        sec                     ; receding right: t = (h_L - H) / (h_L - h_R)
-        lda ssHL
-        sbc #${hx(SEAMCUT)}
-        sta fr
-        sec
-        lda ssHL
-        sbc ssHR
-        jmp ssCtT
-ssCtR:  lda #$ff
-        sta ssCutD              ; receding left: t = (H - h_L) / (h_R - h_L)
-        sec
-        lda #${hx(SEAMCUT)}
-        sbc ssHL
-        sta fr
-        sec
-        lda ssHR
-        sbc ssHL
-ssCtT:  tax                     ; X = the height difference across the span
-        ldy recipLoT,x
-        lda recipHiT,x
-        ldx fr
-        jsr sideMul             ; s1 = fr * 256 / difference, the fraction along the span; A = s2
-        beq ssCtF
-        lda #$ff                ; saturated: the crossing is at the far end
-        bne ssCtG               ; always
-ssCtF:  lda s1                  ; NOT s2 -- reading the high byte here made t zero every time,
-ssCtG:  tax                     ;   so c* collapsed to spanL: a right-receding wall lost every
-                                ;   seam past its first column while a left-receding one lost
-                                ;   none. The user spotted it as exactly that asymmetry.
-        ldy ssW
-        jsr mul8
-        clc
-        adc spanL
-        sta ssCut
-        jmp ssCutSDn            ; (ssCutS's exit: in line, it carries on below)
-ssCtN:  lda #${hx(NLOG - 1)}    ; nothing on screen is past this
-        sta ssCut
-ssCutSDn:
-` : ''}${SEAMPW ? `; ---- ssPwS: dp for this face, and the largest s*s that still leaves a placeable panel ----
+${SEAMPW ? `; ---- ssPwS: dp for this face, and the largest s*s that still leaves a placeable panel ----
 ; In line here since 2026-12-12. It was a jsr out to the free run, from when the block below
 ; ORB_SMALL was down to 41 bytes; compaction places this code now, and the jsr/rts was 12 cycles a span.
         ; dp is the perpendicular distance from the player to the wall PLANE, and runPFT holds
@@ -14657,7 +14828,8 @@ ssCutSDn:
         ; read the same way calcU reads it, so the two cannot disagree about which coordinate u is.
         ; Once per span, and only here: 65% of spans die on the uaH/ubH test above without ever
         ; reaching the walk, and paying a multiply for those would cost more than this saves.
-ssPwS:  ldx spanL
+${SEAMLOG ? s2Setup() + `ssPwS:                          ; (SEAMLOG's setup has |D| in shD and the player's along in s2PL/H)
+` : `ssPwS:  ldx spanL
         ldy faceIdT,x           ; the RUN id. idT holds the CELL id -- that is what seamSpan's
         lda runPFT,y            ;   first test compares -- and runPFT is indexed by run.
         and #$40                ; the axis: set, a y-face
@@ -14694,18 +14866,17 @@ spwA:   sta shD+1
         lda #$00
         sbc shD+1
         sta shD+1
-spwP:   lda shD+1               ; 64 cells to the side: the shift below would wrap, and SEAMFAR
+`}spwP:   lda shD+1               ; 64 cells to the side: the shift below would wrap, and SEAMFAR
         cmp #$40                ;   threw this away long ago
         bcs spwNo
         lda shD                 ; dp in QUARTER cells, ROUNDED: (dp8.8 + 32) >> 6, which is the
-        clc                     ;   top byte once it has been shifted left twice
-        adc #$20
-        sta shD
+        clc                     ;   top byte once it has been shifted left twice (the low byte
+        adc #$20                ;   in A, the high byte in shD+1)
         bcc shDc                ; the carry into shD+1 (the asl below sets its own)
         inc shD+1
-shDc:   asl shD
+shDc:   asl
         rol shD+1
-        asl shD
+        asl
         rol shD+1
         lda shD+1
         bne spwNz
@@ -14715,29 +14886,28 @@ spwNz:  cmp #$80                ; dp_q past 127 is a plane 32 cells to the side,
         tay
         lda sMaxT,y             ; the largest s that still leaves a placeable panel, quarter cells
         beq spwNo
-        sta smHi                ; s_max as 8.8 cells is q*64, so take (q,0) down two bits
+        lsr                     ; s_max as 8.8 cells is q*64, so take (q,0) down two bits: q's
+        sta smHi                ;   bit 0 through C into the low byte...
         lda #$00
-        sta smLo
-        lsr smHi
-        ror smLo
-        lsr smHi
-        ror smLo
-        lda smLo                ; +half a quarter cell. The test this replaces ROUNDED s to quarter
-        clc                     ;   cells before squaring, so an s of 5.859 rounded down to 5.75
-        adc #$20                ;   and passed; comparing against an exact s_max is half a quarter
-        sta smLo                ;   tighter and dropped a seam the old rule kept. The low six bits
-                                ;   of q*64 are clear, so this can never carry.
+        ror
+        lsr smHi                ;   ...and its bit 1 under it
+        ror
+        ora #$20                ; +half a quarter cell. The test this replaces ROUNDED s to quarter
+        sta smLo                ;   cells before squaring, so an s of 5.859 rounded down to 5.75
+                                ;   and passed; comparing against an exact s_max is half a quarter
+                                ;   tighter and dropped a seam the old rule kept. The low six bits
+                                ;   of q*64 are clear, so an ora adds it.
         clc                     ; kHi = floor(p_along + s_max)
-        lda ssPUL
+        lda ${SEAMLOG ? 's2PL' : 'ssPUL'}
         adc smLo
-        lda ssPU
+        lda ${SEAMLOG ? 's2PH' : 'ssPU'}
         adc smHi
         sta ssKHi
         sec                     ; kLo = CEIL(p_along - s_max): a boundary on the band's lower edge
-        lda ssPUL               ;   counts only if at or above it, so a fraction rounds UP
+        lda ${SEAMLOG ? 's2PL' : 'ssPUL'}               ;   counts only if at or above it, so a fraction rounds UP
         sbc smLo
         tax
-        lda ssPU
+        lda ${SEAMLOG ? 's2PH' : 'ssPU'}
         sbc smHi
         bcc spwLo0              ; the band runs off the near end of the map
         cpx #$00
@@ -14760,7 +14930,7 @@ ssPwSDn:
         ; end rays land in, so the outer edges of the wall are never crossed between them. The
         ; corner at the end of a receding wall is marked by subFace instead, which is where it
         ; gets suppressed.
-ssLp:${SEAMPW ? (SEAMCNT ? `   inc ssPwN
+${SEAMLOG && !SEAMPW ? s2Setup() : ''}ssLp:${SEAMPW ? (SEAMCNT ? `   inc ssPwN
         bne ssPwNX
         inc ssPwN+1
 ssPwNX: jsr ssPw
@@ -14778,7 +14948,119 @@ ssPwCk:` : `   lda ssK                 ; a panel at ssK wide enough to place a l
 ssPwOk:
 `) : `   `}
 ${SEAMCNT ? '        inc ssNCnt\n        bne ssNCX\n        inc ssNCnt+1\nssNCX:\n' : ''}seamOne:
-        lda #$00                ; k as 8.8
+${SEAMLOG ? `        ; ---- SEAMLOG: the boundary's bearing, then its column (see SEAMLOG) ----
+        ldx s2PL                ; -L = along - k: k is whole, so -L's low byte is along's own
+        ldy s2SgN               ;   (the sign t takes at negative L)
+        lda s2PH
+        sec
+        sbc ssK
+        bcs s2Lp                ; -L >= 0
+        ldx s2Lo                ; L > 0: its low byte -along's, its high byte -L's complemented,
+        ldy s2Sg                ;   + 1 when along's low byte is 0 (s2Nc; C is clear here)
+        eor #$ff
+        adc s2Nc
+s2Lp:   sty s2S                 ; bit 7: take t from the base, else add it (the stores leave Z
+        stx sbL                 ;   the high byte's, from the sbc or the adc, for the log)
+${s2LogA('s2L', 'sbL', 'saH', `        ldx s2BRH               ; L = 0: straight out along the normal, t = 0 (A is)
+        jmp s2Td`)}
+        sec                     ; lambda = log|L| - log D (the log's low byte is in A)
+        sbc s2LDL
+        tay                     ; Y: lambda's low byte
+        lda saH
+        sbc s2LDH
+        sta saH
+        bpl s2Ge
+        ldx s2BRH               ; |L| < D: t(-lambda), on the normal's bearing
+        tya
+        eor #$ff
+        clc
+        adc #$01
+        tay
+        lda saH
+        eor #$ff
+        adc #$00
+        sta saH                 ; (Z: the high byte's)
+        bne s2Hv0               ; |lambda| >= 256: off the page
+s2Tb:   lda s2At,y              ; t
+s2Td:   bit s2S                 ; w = the base (X : s2BRL, which carries the column tables' +256) +/- t
+        bmi s2Sb
+        clc
+        adc s2BRL
+        tay
+        txa
+        adc #$00
+        jmp s2Bg
+s2Sb:   eor #$ff                ; base - t = base + ~t + 1
+        sec
+        adc s2BRL
+        tay
+        txa
+        adc #$ff
+s2Bg:   and #$07                ; on the screen: w (mod 2048) within ${S2Q8} eighths of the view's 256
+        beq s2BL                ; high byte 0: o = Y - 256, left of centre
+        cmp #$01
+        bne s2Of
+        cpy #${S2Q8 + 1}               ; high byte 1: o = Y, right of centre (or on it)
+        bcs s2Of
+        lda s2C8D,y             ; the target is the column itself (ssFH is it under SEAMLOG; seamOne's
+        sta ssFH                ;   is the column below a fraction, plo)
+        lda s2F8D,y             ; ...and which side of it the exact column is, for the hold below
+        jmp s2Bs
+s2BL:   cpy #${256 - S2Q8}             ; |o| = 256 - Y, at most ${S2Q8} (and never 0: Y >= ${256 - S2Q8} here)
+        bcc s2Of
+        tya
+        eor #$ff
+        tay
+        iny                     ; Y = |o|
+        lda #${NLOG - 1}               ; the mirror: column 159 - s2C8D[|o|]...
+        sec
+        sbc s2C8D,y
+        sta ssFH
+        lda #$00                ; ...on the other side: $ff <-> $01, 0 stays
+        sec
+        sbc s2F8D,y
+s2Bs:   sta s2Fs
+        jmp s2Dn
+s2Ge:   ldx s2BRH               ; |L| >= D: 90 degrees - t(lambda) -- so the base a quarter turn
+        lda s2S                 ;   round, the way A would have gone, and t the other way
+        eor #$80
+        sta s2S
+        bmi s2Gp                ; now taken from: it was added, so the base + a quarter turn
+        dex                     ;   (512 eighths: 2 in the high byte), else - 2
+        dex
+        dex
+        dex
+s2Gp:   inx
+        inx
+        lda saH
+        beq s2Tb
+s2Hv0:  stx sbH                 ; off the page: Y how many times t is halved (X the base's, kept)
+        sty saL
+        ldy #$00
+s2Hv:   iny                     ; an octave nearer the page, and t halves (atan r = r, this far out)
+        cpy #$08
+        bcs s2T0                ; 8 octaves on: t under an eighth unit, 0
+        sec
+        lda saL
+        sbc #${S2S}
+        sta saL
+        lda saH
+        sbc #$00
+        sta saH
+        bne s2Hv
+        ldx saL
+        lda s2At,x
+s2Sh:   lsr
+        dey
+        bne s2Sh
+        ldx sbH
+        jmp s2Td
+s2T0:   ldx sbH
+        lda #$00
+        beq s2Td                ; always
+s2Of:   jmp ssOne               ; off the screen: no line
+s2Dn:
+` : `        lda #$00                ; k as 8.8
         sta skL
         lda ssK
         sta skH
@@ -14870,7 +15152,7 @@ ssOff:  tax                     ; offset = (t * width) >> 8
         adc spanL               ;   what the band has to be measured against -- rounding is the
                                 ;   step it exists to override, so it cannot come first.
         sta ssFH
-        ; ---- hold last frame's line while the solve stays within one column of it ----
+`}        ; ---- hold last frame's line while the solve stays within one column of it ----
         ; The target is FH + plo/256, so a previous line at c is inside the open band (FH-1, FH+1)
         ; exactly when c - FH is 0 or 1: at c = FH the gap is plo/256 < 1, at c = FH+1 it is
         ; 1 - plo/256 < 1, and at c = FH-1 it is 1 + plo/256, which is not. So the whole test is
@@ -14880,16 +15162,20 @@ ssOff:  tax                     ; offset = (t * width) >> 8
         beq ssHyR               ; first frame, or nothing placed last frame
         dex
 ssHyL:  lda sHyP,x
-        sec
+${SEAMLOG ? `        sec                     ; SEAMLOG: FH is the rounded column c, so the band (exact - 1, exact + 1)
+        sbc ssFH                ;   is c, and c - 1 or c + 1 on the side the exact column lies:
+        beq ssHyH               ;   sHyP - c is 0, or s2Fs ($ff / $01; never equal when s2Fs is 0,
+        cmp s2Fs                ;   as A isn't 0 here)
+        beq ssHyH` : `        sec
         sbc ssFH
         cmp #$02
-        bcc ssHyH
+        bcc ssHyH`}
         dex
         bpl ssHyL
-ssHyR:  lda plo                 ; nothing to hold: round to nearest, as it always did
+ssHyR:  ${SEAMLOG ? `lda ssFH                ; nothing to hold: SEAMLOG's target is the column` : `lda plo                 ; nothing to hold: round to nearest, as it always did
         cmp #$80
         lda ssFH
-        adc #$00
+        adc #$00`}
         jmp ssHyD
 ssHyH:  lda sHyP,x              ; inside the band -- last frame's answer stands
 ssHyD:  cmp #${NLOG}
@@ -14927,18 +15213,14 @@ ${SEAMDBG ? `        sty sdbgC
         adc #$08
         sta sdbgN
 sdbgX:  ldy sdbgC` : ''}
-${SEAMCUT ? `        ; ---- past the point where this wall is too short to carry a line? ----
-        ; One compare. ssCutS worked out the column where the wall crosses the height a line
-        ; needs, so nothing here has to look at colH again.
-        lda ssCutD
-        bne ssCtL
-        cpy ssCut
-        beq ssCtK
-        bcs ssOne               ; receding to the RIGHT: past the cut is too short
-        bcc ssCtK
-ssCtL:  cpy ssCut
-        bcc ssOne               ; receding to the LEFT: before the cut is too short
-ssCtK:
+${SEAMCUT ? `        ; ---- too short a wall here to carry a line? ----
+        ; colH at the line's own column: interpSpan has filled every column of this face before
+        ; seamSpan runs (subFlush), so the height the line would be drawn against is just there.
+        ; (Until 2026-12-13 ssCutS worked it out once a span -- a sideMul and a mul8 -- as the column
+        ; where the wall crosses SEAMCUT, from the end heights, and this compared the column with it.)
+        lda colH,y
+        cmp #${hx(SEAMCUT)}
+        bcc ssOne
 ` : ''}        ; ---- keep at least four columns between any two lines ----
         ; This was "the cell and both its neighbours must be unmarked" -- the same blunt instrument
         ; the corner rule used to be, and it fails the same way. It is quantised to CELLS, so the
@@ -14960,38 +15242,58 @@ ssCtK:
         sbc #$01
         bcs ssD0
         lda #$00                ; clamped at cell 0; over-reaching right is harmless, the
-ssD0:   sta ssScan              ;   distance test throws it out
-        lda #$03
-        sta ssCnt3
-ssDl:   ldy ssScan
-        cpy #${hx(NCELL)}
-        bcs ssDk                ; past the last cell
-        lda seamT,y
-        cmp #${hx(SOLID)}
-        beq ssDk                ; nothing claimed here
+ssD0:   tay                     ;   distance test throws it out. Y: the first of the three cells
+        ; A line in cell y + j sits at column 4(y+j) + (seamT - SEAM0), within three of ours (c)
+        ; exactly when that less c, + 3, is 0..6 -- mod 256, as the subtract-and-negate this was
+        ; (until 2026-12-13, a loop: ~65 cycles a cell) counted it. That is seamT - (K - 4j), with
+        ; K = c - 4y + SEAM0 - 3: worked out once, the three offsets in ssTmp/ssScan/ssCnt3.
+        asl
+        asl
+        eor #$ff
         sec
-        sbc #${hx(SEAM0)}
-        sta ssTmp
-        tya
-        asl
-        asl
+        adc ssCol               ; c - 4y
         clc
-        adc ssTmp               ; the column that line sits on
+        adc #${hx((SEAM0 - 3) & 255)}
+        sta ssTmp
         sec
-        sbc ssCol
-        bcs ssDp
-        eor #$ff                ; |theirs - ours|
-        adc #$01
-ssDp:   cmp #$04
-${SEAMCNT ? `        bcs ssDk
-        inc ssTaken
+        sbc #$04
+        sta ssScan
+        sec
+        sbc #$04
+        sta ssCnt3
+        lda seamT+0,y
+        cmp #${hx(SOLID)}
+        beq ssD0k               ; nothing claimed here
+        sec
+        sbc ssTmp
+        cmp #$07
+${SEAMCNT ? `        bcc ssTk` : '        bcc ssOne               ; within three columns of a line already drawn'}
+ssD0k:
+        lda seamT+1,y
+        cmp #${hx(SOLID)}
+        beq ssD1k               ; nothing claimed here
+        sec
+        sbc ssScan
+        cmp #$07
+${SEAMCNT ? `        bcc ssTk` : '        bcc ssOne               ; within three columns of a line already drawn'}
+ssD1k:
+        cpy #${hx(NCELL - 2)}
+        bcs ssD2k               ; the third cell is past the last
+        lda seamT+2,y
+        cmp #${hx(SOLID)}
+        beq ssD2k               ; nothing claimed here
+        sec
+        sbc ssCnt3
+        cmp #$07
+${SEAMCNT ? `        bcc ssTk` : '        bcc ssOne               ; within three columns of a line already drawn'}
+ssD2k:
+${SEAMCNT ? `        jmp ssDx
+ssTk:   inc ssTaken
         bne ssOne
         inc ssTaken+1
-        jmp ssOne` : '        bcc ssOne               ; within three columns of a line already drawn'}
-ssDk:   inc ssScan
-        dec ssCnt3
-        bne ssDl
-        ldx ssCell
+        jmp ssOne
+ssDx:
+` : ''}        ldx ssCell
         lda ssCol
         and #$03
         ora #${hx(SEAM0)}
@@ -15005,12 +15307,8 @@ ssDk:   inc ssScan
 ssOne:                          ; (seamOne, in line: its one exit falls into the walk)
         dec ssN
         beq ssDn
-        lda ssDir               ; step k toward the far end, in the order chosen at setup
-        bne ssKdn
-        inc ssK
-        jmp ssLp
-ssKdn:  dec ssK
-        jmp ssLp
+ssStp:  inc ssK                 ; SELF-MODIFIED: inc or dec, k toward the far end, as the setup
+        jmp ssLp                ;   chose (until 2026-12-13 a flag, read and branched on each step)
 ssDn:   rts
 
 
@@ -15027,7 +15325,26 @@ ssDn:   rts
 ; and down a hall most free cells are exactly that. Asking the weak question, nothing ever
 ; looked exhausted and the pre-test never fired.
 
-
+${SEAMLOG ? `
+; ---- cuRow: the row whose rowMulT is A -> A (seamSpan's end cells along an x-plane wall) ----
+; Stepped from the player's row (cell ids are bytes, so MAPW need not be a power of two). It stops
+; at the first row past, whatever happens (bcs, not bne), and at row 0 going down: no hang on a
+; mismatch. Clobbers Y.
+cuRow:  ldy py+1
+        cmp rowMulT,y
+        beq cuF
+        bcc cuDn
+cuUp:   iny
+        cmp rowMulT,y
+        beq cuF
+        bcs cuUp
+        bcc cuF                 ; always
+cuDn:   dey
+        cmp rowMulT,y
+        bcc cuDn
+cuF:    tya
+        rts
+` : `
 ; u for one marched column (X): where along the wall the ray landed, 8.8 cells -> A = high byte,
 ; Y = low (2026-12-12: it went through uwL/uwH, and its one caller copied them across).
 ; A y-face is a wall of constant y, so the coordinate that varies along it is x, and vice
@@ -15098,7 +15415,7 @@ cuNeg:  sec
         lda px+1,x
         sbc s2
         rts
-
+`}
 
 ` : ''}${HZ_ANY ? `
 ;@@LX-BEGIN haz
@@ -24085,7 +24402,28 @@ bfsSdN: inx
 
 ${[...Array(HGROUPS)].map((_, g) => `        * = ${hx16(HTABLE + g * 256)}
 hTabG${g}: ${chunk(hTab.slice(g * 256, g * 256 + HROWS), 32).trim()}
-`).join('')}        * = ${hx16(ORB_VART)}
+`).join('')}
+${SEAMLOG ? `s2At:   ${chunk(s2At8, 32).trim()}
+s2C8D:  ${chunk(s2C8, 32).trim()}
+s2F8D:  ${chunk(s2F8, 32).trim()}
+s2LgM:  ${chunk(S2SH ? s2LgM.map(v => 4 * v) : s2LgM, 32).trim()}
+${S2SH ? '' : `s2EL:   !byte ${s2E.map(v => v & 255).join(',')}
+s2EH:   !byte ${s2E.map(v => v >> 8).join(',')}
+`}s2PL:   !byte 0                 ; SEAMLOG's per-span state (see the setup in front of ssLp)
+s2PH:   !byte 0
+s2LDL:  !byte 0
+s2LDH:  !byte 0
+s2BRL:  !byte 0
+s2BRH:  !byte 0
+s2Sg:   !byte 0
+s2S:    !byte 0
+s2Fs:   !byte 0                 ; the target's side, from s2F8D
+s2VL:   !byte 0                 ; the view in eighth units, once a frame (after paq)
+s2VH:   !byte 0
+s2SgN:  !byte 0
+s2Lo:   !byte 0
+s2Nc:   !byte 0
+` : ''}        * = ${hx16(ORB_VART)}
 orbVarT: !byte ${orbVarT.slice(0, VAR_CLAMP + 1).join(',')}
         ; ---- the angel's distance maps, its pathing code, and its queue ----
         ; NOT at $4900 or $6200: those are the fall's screen snapshots, which are runtime-only
@@ -27967,9 +28305,7 @@ sdQT:   !byte ${[...Array(8)].map((_, h) => { const off = SEAMMASK - (((h - 100)
 ; collapsing anything closer than 4 makes the same-cell case unreachable, and the pair glyphs with
 ; it. Scanning cell-1..cell+1 covers the rule -- a line within 3 columns cannot be further away
 ; than that -- and the distance test discards whatever the scan over-reaches into.
-${SEAMCUT ? `; (ssCutS is in line at its one call site: seamSpan's ssCnt)
-
-` : ''}; ---- moved out of the main code block ----
+; ---- moved out of the main code block ----
 ; jsr-entered from the boundary walk, so its address is free, and the block below
 ; ORB_SMALL had 26 bytes when the effective-column basis needed 135.
 ; One boundary, at world coordinate ssK. Leaves seamT marked if it lands on a free cell.
@@ -29841,6 +30177,8 @@ const ALIGNED_T = {
     // Since 2026-10-16 each GROUP is its own table (hTabG0..15, HROWS bytes each) and each must
     // start on a page; they no longer need to be contiguous, since hPgT names each one.
     ...Object.fromEntries([...Array(HGROUPS)].map((_, g) => [`hTabG${g}`, 256])),
+    // (SEAMLOG's tables are not listed: everything here starts a page, and a crossing costs a lookup one
+    // cycle -- the page starts cost the arena a kilobyte, measured.)
     // ---- THE ANGEL'S TWO DISTANCE MAPS MUST SHARE A LOW BYTE ----
     // bfsFin promotes the finished fill by swapping the patched HIGH BYTES of the operands and
     // nothing else ("live <-> work, by swapping the patched high bytes"). That is only an address
