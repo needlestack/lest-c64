@@ -6,11 +6,13 @@ not a workload made up for the occasion, not fps timed from the host, not a sing
 "it looked fine". Each of those has produced a wrong answer at least once. The tools exist because
 the obvious way to check something was misleading.
 
-Ten questions, ten tools:
+Twelve questions, twelve tools:
 
 | question | tool | when |
 |---|---|---|
-| Does every level still play, and how fast -- and does the ending still work? | `node tools/fpsr.mjs "" suite` (levels 1-10, then `endcheck.mjs`) | every change that reaches the engine |
+| Does every level still play -- and does the ending still work? | `node tools/fpsr.mjs "" suite` (levels 1-10, then `endcheck.mjs`) | every change that reaches the engine |
+| Is it FASTER, by enough to merge? | `node tools/cycles.mjs [REV]` (22 fixed workloads, cycles a frame, and the verdict against docs/MERGING.md's bar) | every change offered for speed |
+| Are wall edges and panel lines STEADIER, over many paths, not one? | `node tools/shimmer.mjs [REV]` (120 seeded walks and strafes from the maps, split into a tuning half and a held-out half) | any change offered for how it looks while moving |
 | The ending alone: the end quote's hold and skip, the tree's clock, the restart, from disk and cart, NTSC and PAL | `node tools/endcheck.mjs` (the suite's last step) | a change to the ending, when the levels need no re-run |
 | Does it still DRAW the same as before? | `tools/regress.sh [REV]` (REV must have the rig: 2026-11-14 on) | changes that move bytes but must not change the game: layout, space savings, rewrites |
 | Are the shipped bytes unchanged? | `tools/ship.sh save`, then `tools/ship.sh` | cleanups that must emit the identical program |
@@ -134,6 +136,10 @@ Reading it:
 
 - fps is a whole number of frames over ~5 s, so its resolution is the `+-1 frame` column, about
   1-2%. Smaller than that is noise. Use vprof for it.
+- **Not a speed measure (2026-12-17).** Its runs move per 60th, so a faster build draws different
+  views, and the figures move by several per cent on that alone: main -> PR #10 read level 7's spin
+  +5.1% and level 9's walk -3.3%, where the cycles were +0.9% and 0.0%. Speed is `cycles.mjs`'s
+  (section 7); this suite is the functionality check.
 - Compare against the previous suite run on the commit you started from, not against memory. The
   last recorded results are at the end of this file. Update them when a change moves them on
   purpose.
@@ -376,6 +382,59 @@ RIG=build/rig.json node tools/frameprof.mjs "level=4 mode=spinf bench=100 angfre
   ten); `tailpick.mjs` keeps the 3 worst per level, each spin starting 15 frames before its worst
   angle. The worst ANGLE was found on the renderer of 2026-12 and moves when the renderer changes;
   the poses themselves come from the maps. Rescan after a large renderer change, not every time.
+
+## 7. Speed for a merge: `cycles.mjs`
+
+```
+node tools/cycles.mjs              # main -> this tree, ~3 minutes
+node tools/cycles.mjs a279e17      # any revision with the rig
+BASE=a.json NEW=b.json node tools/cycles.mjs    # two rigs already built
+```
+
+(2026-12-17.) Builds REV's rig in a worktree and this tree's, one after the other, then runs
+frametime on 22 FIXED workloads on each: per level 1-10 a whole turn (spinf, 86 frames) and a walk
+along fpsr's clear run (walkf at running speed, stopping a quarter cell short), plus regress's two
+level-4 strafes. Angels frozen, level 9's sentries held: they move on the 60 Hz clock, so a faster
+build would meet them elsewhere. Frame k is the same view in both builds, so the difference is the
+code's alone, to the cycle.
+
+Per workload it prints the mean **work** (cycles a frame, IRQ time included), the gain, and the
+mean **fields** each picture stayed up, base -> new: the visible side of the gain. Then the average,
+best and worst gain, and the verdict against `docs/MERGING.md`'s bar (`BAR_AVG`, `BAR_OUTLIER`,
+`BAR_SLOWER` at the top of the tool). **The bump check:** frametime records the player's position at
+the first and last frame, and a walk or strafe that did not cover its distance is BUMPED (a blocked
+player's frames come from the render cache, cheap for the wrong reason); the run then gives no
+verdict and exits 1.
+
+First run, main -> PR #10 rebased (2026-12-17): average +1.4%, best +4.1% (level 7 spin), worst -0.1%
+(level 1 spin); walks +1.3% to +3.1% except level 9's 0.0%, spins mostly flat. Level 5's walk, the
+slowest, 3.20 -> 3.09 fields a frame.
+
+## 8. Shimmer over many paths: `shimmer.mjs`
+
+```
+node tools/shimmer.mjs              # main -> this tree, ~5 minutes
+node tools/shimmer.mjs --per 4      # fewer paths a level, for a quick look
+```
+
+(2026-12-17.) regress's `shimmer:` line is ONE path per workload, and one path's count is mostly
+where its own rounding beats against the pixel grid: four height lookups for PR #10, all within a
+pixel of exact, scored 250 to 632 on the level-4 strafe in no order their design predicts. This runs
+12 seeded paths a level from the maps (walks at running speed, strafes left and right; half the
+headings within 4 of an axis, as play runs along corridors), each kept only if it stays 0.3 cells
+clear of walls and exits, on both builds. It counts returns split into wall edges and panel lines,
+and seam jumps, per level, per kind of move and per half.
+
+**Against teaching to the test:** the paths alternate between half A and half B, with the same moves
+in each. Tune on A if you must; B is held out. The verdict needs both halves steadier and more
+paths steadier than worse. Never re-pick the seed or the paths to flatter a change. And the owner
+judges by eye in the end.
+
+A path whose last 10 frames are identical stood still (a bump) and is left out, with its line
+printed. The generator knows only the map's walls, so an angel or the like can still stop one.
+
+First run, main -> PR #10 (2026-12-17): wall edges -9.4% (A -11.8%, B -6.6%), 50 paths steadier and
+42 worse; walks +3.3%, strafes left -27%, right -1%.
 
 ## Rules
 

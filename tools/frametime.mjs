@@ -69,6 +69,12 @@ for (;;) {
     console.error(`bench=${params.bench} ran out before play began on the level: give a longer bench (100 is enough)`); mon.close(); process.exit(1); }
 }
 await cmd('delete');
+// The player's position (px, py: 8.8 cells) at frame 0 and at benchEnd, for a caller to check that
+// a walk went the distance it should -- a bump stops the player, and a standing player's frames come
+// from the render cache, cheap for the wrong reason (cycles.mjs's bump check; 2026-12-17).
+const PXY = addrOf('px'), PYY = addrOf('py');
+const pos = async () => { const [a, b] = [await mon.mem(PXY, 2), await mon.mem(PYY, 2)]; return [(a[0] + 256 * a[1]) / 256, (b[0] + 256 * b[1]) / 256]; };
+const pos0 = await pos();
 for (const a of [MNEXT, SUB, AFTER, END, SHOWN]) await cmd(`break ${a.toString(16)}`);
 const ev = [];                                            // [pc, stopwatch]
 for (;;) {
@@ -76,6 +82,7 @@ for (;;) {
   ev.push([pc, await sw()]);
   if (pc === END) break;
 }
+const pos1 = await pos();
 mon.close();
 
 // frames: from one mnext to the next, with the subFin wait inside
@@ -95,7 +102,7 @@ const stats = xs => ({ p50: pct(xs, 50), p95: pct(xs, 95), p98: pct(xs, 98), max
 const res = { set: SET, rig: json, raster: RASTER, n: frames.length,
   work: stats(frames.map(f => f.work)), interval: stats(frames.map(f => f.interval)),
   shown: { ...stats(shown), hist: Object.fromEntries([...shown.reduce((m, r) => m.set(r, (m.get(r) || 0) + 1), new Map())].sort((a, b) => a[0] - b[0])) },
-  frames, shownFrames: shown };
+  pos: [pos0, pos1], frames, shownFrames: shown };
 const fps = RASTER_HZ => (RASTER_HZ * shown.length / shown.reduce((a, b) => a + b, 0)).toFixed(2);
 const fmt = s => `p50 ${s.p50}  p95 ${s.p95}  p98 ${s.p98}  max ${s.max}  (mean ${s.mean})`;
 let rep = `${SET}: ${frames.length} frames\n  work     ${fmt(res.work)}\n  interval ${fmt(res.interval)}\n` +

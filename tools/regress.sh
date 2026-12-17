@@ -100,6 +100,21 @@ FRAMES=(
   # a time. The user saw PR #9's lines hold and then jump here; the "seams" line counts those jumps.
   "level=4 mode=walkf move=left step=1 bench=200 px=0380 py=0680 pa=00 angfreeze=1"
 )
+# What each frames workload is called in the output: what it WALKS, not how the rig gets there
+# (the user, 2026-12-17: a fall is how play reaches every level past 1, and it changes nothing about
+# the rendering after it). fallnow=128 falls every 128 frames, so a 400-frame run walks three levels.
+# The keys are the sets above, character for character.
+typeset -A FNAME
+FNAME=(
+  "level=1 mode=walkf bench=300"                 "level 1 walk"
+  "level=1 mode=walkf bench=400 fallnow=128"     "levels 1, 2, 3 walk"
+  "level=4 mode=walkf bench=300"                 "level 4 walk"
+  "level=4 mode=walkf bench=400 fallnow=128"     "levels 4, 5, 4 walk"
+  "level=8 mode=walkf bench=200 fallnow=128"     "levels 8, 9 walk"
+  "level=8 mode=spinf bench=300 px=0c80 py=0580 pa=00 angfreeze=1 wallat=0,8"   "level 8 door: spin as wall 0 opens and shuts"
+  "level=4 mode=walkf move=right step=2 bench=200 px=0380 py=0350 pa=00 angfreeze=1"   "level 4 strafe right"
+  "level=4 mode=walkf move=left step=1 bench=200 px=0380 py=0680 pa=00 angfreeze=1"    "level 4 slow strafe left"
+)
 # SEAM STEPS need the seam glyphs' codes, from the build's seamC0 label (2026-12-17). A REV from before
 # it has none: read its frames with THIS build's codes, which holds while the seam codes haven't moved
 # (they last moved in PR #8, 2026-12-16 -- a REV older than that reads wrong, so the line says so).
@@ -117,7 +132,7 @@ for w in $FRAMES; do
     echo "FAILED   frames: $w (no frames recorded: $(tail -1 $OUT/base-$t.log) | $(tail -1 $OUT/new-$t.log))"; bad=1; continue
   fi
   r=$(node $TOOLS/framecmp.mjs $OUT/base-$t/frames.bin $OUT/new-$t/frames.bin) || bad=1
-  echo "${r%%$'\n'*}  -- frames: $w"
+  echo "${r%%$'\n'*}  -- ${FNAME[$w]:-frames}  ($w)"
   [[ $r == *$'\n'* ]] && echo "${r#*$'\n'}"
   # SHIMMER (2026-12-15): when the frames differ, say whether edges now wobble more -- cells that
   # change and come back within 8 frames (frames.mjs's "returns"). A picture change can be fine and

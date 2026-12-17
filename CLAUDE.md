@@ -15,3 +15,9 @@ your handle.
 
 `docs/TESTING.md` names the tool for each question. Use the one that answers yours, and report what
 it printed.
+
+## What's worth merging
+
+`docs/MERGING.md` sets the bar a change must clear (2026-12-17): speed measured in cycles with
+`tools/cycles.mjs` (at least 2% on average, or 5% in one place), or a visible improvement in how
+the game looks while moving. Read it before starting a speed sweep or sending a PR.
