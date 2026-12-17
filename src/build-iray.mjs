@@ -3963,13 +3963,13 @@ const SEAMFAR = +(process.env.SEAMFAR ?? SEAMCUT);
 const SEAMS = process.env.SEAMS !== '0';
 // ---- SEAMLOG: a panel line's column by projecting its boundary through a log table (2026-12-13) ----
 // The boundary is a point on the wall's plane, L cells along it from the player and D cells out to it,
-// so its bearing off the plane's normal is atan(L/D); qToColT (the pivot's) turns a bearing into a
-// column. The division is a log difference and the atan a one-page table on it:
+// so its bearing off the plane's normal is atan(L/D); s2C8D turns a bearing into a column (it was
+// qToColT, the pivot's, in quarter units, until the eighth units below). The division is a log difference and the atan a one-page table on it:
 //   lambda = log|L| - log D            (S steps an octave, from an M-bit mantissa)
-//   t      = s2At[|lambda|]            whole quarter-units; one octave past the page is half as much,
+//   t      = s2At[|lambda|]            whole EIGHTH units; one octave past the page is half as much,
 //                                      since atan r = r for small r, so the page is stepped back and t halved
 //   A      = t below 45 degrees (|L| < D), 256 - t above
-//   column = qToColT[the normal's bearing -/+ A, less the view]
+//   column = s2C8D[the normal's bearing -/+ A, less the view] (mirrored left of centre)
 // against seamOne's interpolation of u between the span's ends -- the 8-bit squeeze of a and b, two
 // mul8s, the normalising loop, a reciprocal and a sideMul a boundary -- whose squeeze lost the small
 // end's precision on long receding walls (up to 7 columns off near the near end). Modelled offline
@@ -3993,6 +3993,33 @@ const s2LgM = [...Array(1 << (S2M - 1))].map((_, j) => { const w = 1 << (8 - S2M
   return Math.min(S2S - 1, Math.round(S2S * Math.log2(m / 128))); });
 const s2E = [...Array(16)].map((_, x) => x * S2S);              // the exponent's share: x = 8 + E
 const s2At = [...Array(256)].map((_, i) => Math.round(Math.atan(2 ** (-i / S2S)) / (2 * Math.PI) * 1024));
+// EIGHTH UNITS (2026-12-17): the bearing is solved in eighths of an angle unit (2048 a turn), not
+// quarters. A quarter is 0.75 of a column at the centre, so the target moved in 0.75-column steps, and
+// the hold below (SEAMHYST: keep last frame's line while the target is within a column of it) let go
+// with the target up to 1.75 away and the line jumped two columns. On a slow strafe the lines ahead
+// stepped 0, 0, 2 where seamOne's stepped 0, 1 (the user saw it on level 4, 2026-12-17). Modelled (scratchpad
+// seamq/model3): two-column steps a slow strafe, quarters 590, eighths 216, an exact bearing 187.
+// s2At is in eighths too; its i = 0 entry (L = D exactly: 45 degrees = 256) is held at 255, an eighth
+// of a unit (0.4 of a column) off on that one bearing.
+const S2U = 2048, S2B = 256, S2Q8 = 2 * S2Q;   // eighths a turn, the index's bias, the half-FOV in eighths
+const s2At8 = s2At.map((_, i) => Math.min(255, Math.round(Math.atan(2 ** (-i / S2S)) / (2 * Math.PI) * S2U)));
+// s2C8D: an eighth-unit bearing's offset o from the view (0..${S2Q8}, right of centre) -> its column,
+// rounded. s2F8D: which side of that rounded column the exact one lies, $ff left, $01 right, 0 on it --
+// the hold needs it: the band (exact - 1, exact + 1) is the column c plus c - 1 or c + 1 on that side.
+// Without it the hold kept {c - 1, c} always, so lines moving right were held until two columns out.
+// Both fixes, measured (frames.mjs: 2+ column jumps right after a hold, level 4's slow strafe left):
+// seamOne 46, SEAMLOG as PR #9 sent it 199, with both 55; level 4's walk 110, 173, 44.
+// LEFT of centre mirrors: o < 0 is column 159 - s2C8D[-o], on the other side (0 - s2F8D[-o]). Only
+// o = 0 sits on a tie (79.5: 80, left of it), and only the right branch reads it. 189 bytes each:
+// the two whole-range tables (377 each) cost the level arena its slot pages.
+const s2C8 = [], s2F8 = [];
+for (let o = 0; o <= S2Q8; o++) {
+  const ex = CTR + Math.tan(o / S2U * 2 * Math.PI) / TANHALF * CTR, c = Math.min(NLOG - 1, Math.round(ex));
+  s2C8.push(c); s2F8.push(ex < c ? 0xff : ex > c ? 0x01 : 0); }
+for (let o = 1; o <= S2Q8; o++) {   // the mirror is exact: check it against the left side's own rounding
+  const ex = CTR - Math.tan(o / S2U * 2 * Math.PI) / TANHALF * CTR, c = Math.max(0, Math.round(ex));
+  if (c !== NLOG - 1 - s2C8[o] || (ex < c ? 0xff : ex > c ? 1 : 0) !== ((256 - s2F8[o]) & 255))
+    throw new Error(`SEAMLOG: bearing -${o} eighths is not the mirror of +${o} (${c} vs ${NLOG - 1 - s2C8[o]})`); }
 // log of the 16-bit value hi:lo (non-zero) -> outL/outH: x = 8 + E counts the normalising shifts and
 // the mantissa's top bits index s2LgM. Only differences of these logs are used, so the 7 in
 // log2(v) = 7 + E + log2(mant / 128) is never added. Clobbers A, X, Y and lo.
@@ -4040,7 +4067,7 @@ ${s2LogA(p, lo, outH)}
 // SEAMLOG's per-span setup: in front of ssPwS when there is one (it goes on from |D|), else of the walk
 const s2Setup = () => `        ; ---- SEAMLOG: this span's wall plane, once (see SEAMLOG) ----
         ; s2PL/H = the player's coordinate ALONG the wall, |D| his distance OUT to its plane and s2LD
-        ; its log, s2BR the plane normal's bearing less the view's (quarter-units), and s2Sg the sign
+        ; its log, s2BR the plane normal's bearing less the view's (eighth units), and s2Sg the sign
         ; that A (the bearing off the normal) takes for a boundary at positive L.
         ldx spanL
         ldy faceIdT,x
@@ -4093,7 +4120,8 @@ s2Ng:   pha                     ; |D|
         sbc sbH
         sta sbH
         pla
-s2Cm:   sta s2BRH               ; the normal's bearing, high byte (its low byte is 0)
+s2Cm:   asl                     ; the normal's bearing in quarter turns -> eighth units' high byte (x2)
+        sta s2BRH               ; the normal's bearing, high byte (its low byte is 0)
         stx s2Sg
 ${SEAMPW ? `        lda sbH                 ; |D| for ssPwS, which goes on from it
         sta shD+1
@@ -4104,12 +4132,14 @@ ${SEAMPW ? `        sta shD
         jmp ssDn                ; ON the plane: the face is edge-on, and no line can be placed
 s2Dz:
 ${s2Log('s2D', 'sbL', 'sbH', 's2LDL', 's2LDH')}
-        lda #$80                ; s2BR = that bearing less the view's (paq), plus 128: qToColT's
-        sec                     ;   index for the bearing is that +128, so the solve need not add it
-        sbc paqL
+        lda #$00                ; s2BR = that bearing less the view's (s2V, eighths), plus 256: the
+        sec                     ;   column tables' index for the bearing is that + 256, so the solve
+        sbc s2VL                ;   need not add it
         sta s2BRL
         lda s2BRH
-        sbc paqH
+        sbc s2VH
+        clc
+        adc #$01
         sta s2BRH
         lda s2Sg                ; s2SgN: the sign A takes at negative L
         eor #$80
@@ -12114,7 +12144,14 @@ ${HZ_ANY ? `        jsr lxHaz               ; the run tables are patched for the
         asl tmp
         rol paqL
         rol paqH                ; and once more: >> 6, the 10 bits the tables are indexed by
-        lda #$00                ; explicit: the clears above leave A holding their own fill
+${SEAMLOG ? `        asl tmp                 ; SEAMLOG: the view in EIGHTH units, >> 5, for the seam bearings
+        lda paqL
+        rol
+        sta s2VL
+        lda paqH
+        rol
+        sta s2VH
+` : ''}        lda #$00                ; explicit: the clears above leave A holding their own fill
         sta nbnd
 ${RAYCNT ? '        sta rayN\n        sta edgN\n        sta chnN\n' : ''}${EDGCHK ? '        sta ehN\n        sta ehGN\n        sta edcN\n        sta chwN\n        sta chdN\n' : ''}
         jsr pivPrep             ; this frame's predictions (stackRT, ascending), columns 0 and 159
@@ -14945,7 +14982,7 @@ ${s2LogA('s2L', 'sbL', 'saH', `        ldx s2BRH               ; L = 0: straight
         sta saH                 ; (Z: the high byte's)
         bne s2Hv0               ; |lambda| >= 256: off the page
 s2Tb:   lda s2At,y              ; t
-s2Td:   bit s2S                 ; w = the base (X : s2BRL, which carries qToColT's +128) +/- t
+s2Td:   bit s2S                 ; w = the base (X : s2BRL, which carries the column tables' +256) +/- t
         bmi s2Sb
         clc
         adc s2BRL
@@ -14959,23 +14996,42 @@ s2Sb:   eor #$ff                ; base - t = base + ~t + 1
         tay
         txa
         adc #$ff
-s2Bg:   and #$03                ; on the screen: w within 94 quarter-units of the view's 128
+s2Bg:   and #$07                ; on the screen: w (mod 2048) within ${S2Q8} eighths of the view's 256
+        beq s2BL                ; high byte 0: o = Y - 256, left of centre
+        cmp #$01
         bne s2Of
-        cpy #${128 - S2Q}
-        bcc s2Of
-        cpy #${128 + S2Q + 1}
+        cpy #${S2Q8 + 1}               ; high byte 1: o = Y, right of centre (or on it)
         bcs s2Of
-        lda qToColT,y           ; the target is the column itself (ssFH is it under SEAMLOG; seamOne's
+        lda s2C8D,y             ; the target is the column itself (ssFH is it under SEAMLOG; seamOne's
         sta ssFH                ;   is the column below a fraction, plo)
+        lda s2F8D,y             ; ...and which side of it the exact column is, for the hold below
+        jmp s2Bs
+s2BL:   cpy #${256 - S2Q8}             ; |o| = 256 - Y, at most ${S2Q8} (and never 0: Y >= ${256 - S2Q8} here)
+        bcc s2Of
+        tya
+        eor #$ff
+        tay
+        iny                     ; Y = |o|
+        lda #${NLOG - 1}               ; the mirror: column 159 - s2C8D[|o|]...
+        sec
+        sbc s2C8D,y
+        sta ssFH
+        lda #$00                ; ...on the other side: $ff <-> $01, 0 stays
+        sec
+        sbc s2F8D,y
+s2Bs:   sta s2Fs
         jmp s2Dn
 s2Ge:   ldx s2BRH               ; |L| >= D: 90 degrees - t(lambda) -- so the base a quarter turn
         lda s2S                 ;   round, the way A would have gone, and t the other way
         eor #$80
         sta s2S
-        bmi s2Gp                ; now taken from: it was added, so the base + 1
+        bmi s2Gp                ; now taken from: it was added, so the base + a quarter turn
+        dex                     ;   (512 eighths: 2 in the high byte), else - 2
+        dex
         dex
         dex
 s2Gp:   inx
+        inx
         lda saH
         beq s2Tb
 s2Hv0:  stx sbH                 ; off the page: Y how many times t is halved (X the base's, kept)
@@ -14983,7 +15039,7 @@ s2Hv0:  stx sbH                 ; off the page: Y how many times t is halved (X 
         ldy #$00
 s2Hv:   iny                     ; an octave nearer the page, and t halves (atan r = r, this far out)
         cpy #$08
-        bcs s2T0                ; 8 octaves on: t under a quarter-unit, 0
+        bcs s2T0                ; 8 octaves on: t under an eighth unit, 0
         sec
         lda saL
         sbc #${S2S}
@@ -15106,10 +15162,11 @@ ssOff:  tax                     ; offset = (t * width) >> 8
         beq ssHyR               ; first frame, or nothing placed last frame
         dex
 ssHyL:  lda sHyP,x
-${SEAMLOG ? `        clc                     ; SEAMLOG: FH is the column c itself, so the band (c-1, c+1) of the
-        sbc ssFH                ;   interpolation's FH + plo is "c - 1 or c": sHyP - c - 1 is $fe or $ff
-        cmp #$fe
-        bcs ssHyH` : `        sec
+${SEAMLOG ? `        sec                     ; SEAMLOG: FH is the rounded column c, so the band (exact - 1, exact + 1)
+        sbc ssFH                ;   is c, and c - 1 or c + 1 on the side the exact column lies:
+        beq ssHyH               ;   sHyP - c is 0, or s2Fs ($ff / $01; never equal when s2Fs is 0,
+        cmp s2Fs                ;   as A isn't 0 here)
+        beq ssHyH` : `        sec
         sbc ssFH
         cmp #$02
         bcc ssHyH`}
@@ -24346,7 +24403,9 @@ bfsSdN: inx
 ${[...Array(HGROUPS)].map((_, g) => `        * = ${hx16(HTABLE + g * 256)}
 hTabG${g}: ${chunk(hTab.slice(g * 256, g * 256 + HROWS), 32).trim()}
 `).join('')}
-${SEAMLOG ? `s2At:   ${chunk(s2At, 32).trim()}
+${SEAMLOG ? `s2At:   ${chunk(s2At8, 32).trim()}
+s2C8D:  ${chunk(s2C8, 32).trim()}
+s2F8D:  ${chunk(s2F8, 32).trim()}
 s2LgM:  ${chunk(S2SH ? s2LgM.map(v => 4 * v) : s2LgM, 32).trim()}
 ${S2SH ? '' : `s2EL:   !byte ${s2E.map(v => v & 255).join(',')}
 s2EH:   !byte ${s2E.map(v => v >> 8).join(',')}
@@ -24358,6 +24417,9 @@ s2BRL:  !byte 0
 s2BRH:  !byte 0
 s2Sg:   !byte 0
 s2S:    !byte 0
+s2Fs:   !byte 0                 ; the target's side, from s2F8D
+s2VL:   !byte 0                 ; the view in eighth units, once a frame (after paq)
+s2VH:   !byte 0
 s2SgN:  !byte 0
 s2Lo:   !byte 0
 s2Nc:   !byte 0
