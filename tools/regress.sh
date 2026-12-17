@@ -96,11 +96,22 @@ FRAMES=(
   "level=8 mode=walkf bench=200 fallnow=128"
   "level=8 mode=spinf bench=300 px=0c80 py=0580 pa=00 angfreeze=1 wallat=0,8"
   "level=4 mode=walkf move=right step=2 bench=200 px=0380 py=0350 pa=00 angfreeze=1"
+  # (2026-12-17) a SLOW strafe left from level 4's start: the panel lines ahead should slide one column at
+  # a time. The user saw PR #9's lines hold and then jump here; the "seams" line counts those jumps.
+  "level=4 mode=walkf move=left step=1 bench=200 px=0380 py=0680 pa=00 angfreeze=1"
 )
+# SEAM STEPS need the seam glyphs' codes, from the build's seamC0 label (2026-12-17). A REV from before
+# it has none: read its frames with THIS build's codes, which holds while the seam codes haven't moved
+# (they last moved in PR #8, 2026-12-16 -- a REV older than that reads wrong, so the line says so).
+S0ARG=() S0NOTE=""
+if ! grep -q '"seamC0"' "${BASE%.json}.syms.json" 2>/dev/null; then
+  s0=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1])).seamC0 ?? "")' "${NEW%.json}.syms.json" 2>/dev/null)
+  [[ -n $s0 ]] && S0ARG=(--seam0 $s0) S0NOTE="  (REV read with this build's seam codes)"
+fi
 for w in $FRAMES; do
   t=${w//[^A-Za-z0-9]/_}
   rm -rf "$OUT/base-$t" "$OUT/new-$t"   # never compare a previous run's frames (the 2026-11-13 audit)
-  RIG=$BASE perl -e 'alarm 180; exec @ARGV' node $TOOLS/frames.mjs "$w" --out $OUT/base-$t >$OUT/base-$t.log 2>&1
+  RIG=$BASE perl -e 'alarm 180; exec @ARGV' node $TOOLS/frames.mjs "$w" --out $OUT/base-$t "${S0ARG[@]}" >$OUT/base-$t.log 2>&1
   RIG=$NEW perl -e 'alarm 180; exec @ARGV' node $TOOLS/frames.mjs "$w" --out $OUT/new-$t >$OUT/new-$t.log 2>&1
   if [[ ! -s $OUT/base-$t/frames.bin || ! -s $OUT/new-$t/frames.bin ]]; then
     echo "FAILED   frames: $w (no frames recorded: $(tail -1 $OUT/base-$t.log) | $(tail -1 $OUT/new-$t.log))"; bad=1; continue
@@ -114,6 +125,11 @@ for w in $FRAMES; do
   if [[ $r != IDENTICAL* ]]; then
     rb=$(grep -o '^[0-9]* returns' $OUT/base-$t/report.txt) rn=$(grep -o '^[0-9]* returns' $OUT/new-$t/report.txt)
     echo "           shimmer: ${rb% returns} -> ${rn% returns} returns within 8 frames$( (( ${rn% returns} > ${rb% returns} )) && echo '  *** MORE ***')"
+    # SEAM STEPS (2026-12-17): panel lines that hold still and then jump 2+ columns, which returns miss (frames.mjs)
+    sb=$(grep -o '^[0-9]* seam jumps' $OUT/base-$t/report.txt) sn=$(grep -o '^[0-9]* seam jumps' $OUT/new-$t/report.txt)
+    if [[ -n $sb && -n $sn ]]; then
+      echo "           seams:   ${sb% seam jumps} -> ${sn% seam jumps} jumps of 2+ columns after a hold$( (( ${sn% seam jumps} > ${sb% seam jumps} )) && echo '  *** MORE ***')$S0NOTE"
+    else echo "           seams:   n/a (a build without the seamC0 label)"; fi
   fi
 done
 # The forced falls start on frame n-1 of fallnow=n, never frame 0 (nothing rendered yet: the drop would

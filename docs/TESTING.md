@@ -6,7 +6,7 @@ not a workload made up for the occasion, not fps timed from the host, not a sing
 "it looked fine". Each of those has produced a wrong answer at least once. The tools exist because
 the obvious way to check something was misleading.
 
-Nine questions, nine tools:
+Ten questions, ten tools:
 
 | question | tool | when |
 |---|---|---|
@@ -18,6 +18,7 @@ Nine questions, nine tools:
 | Does the ray search (subdivision, pivot prediction) cast fewer rays, per kind of motion? | `node tools/pivlab.mjs "" "FLAG=x"` | any change to where rays are cast |
 | Did the SLOW frames get slower -- the ones near walls and corners that a player feels? | `node tools/tailbench.mjs BASE_RIG NEW_RIG` (3 hard views a level, `tools/tail-poses.txt`, each spun and strafed) | renderer speed changes, beside fpsr: a mean can rise while the worst frames get worse |
 | Do edges SHIMMER more -- flip a row and come back while the player moves? | `RIG=... node tools/frames.mjs "level=4 mode=walkf move=right step=2 bench=200 px=0380 py=0350 pa=00 angfreeze=1" --out DIR [--cmp OTHERDIR]` (its "returns" line; regress prints it whenever frames differ) | any change that alters the picture on purpose: heights, rounding, glyph choice |
+| Do panel lines move EVENLY, or hold and then jump? | `RIG=... node tools/frames.mjs "level=4 mode=walkf move=left step=1 bench=200 px=0380 py=0680 pa=00 angfreeze=1" --out DIR` (its "seam jumps" line; regress prints `seams:` whenever frames differ) | any change to where seams are placed or held |
 | Where did one slow frame's cycles go? | `RIG=... node tools/frameprof.mjs "<rig set>" FRAME` | after frametime/tailbench names a slow frame |
 
 ## The ending: `endcheck.mjs`
@@ -227,6 +228,17 @@ v1.0.1, about 20 with it. So:
 - The strafe is the rig's walkf with its own operands patched (`step`, `move`: see walkFrm in
   build-iray.mjs and rig.mjs), so it costs the rig no code. A base REV from before 2026-12-15 has no
   `move` field, so that workload FAILS against it.
+- **Seam steps (2026-12-17).** Returns miss a line that moves the right way but unevenly. PR #9's
+  seams (SEAMLOG, tfisher98) held still and then jumped two columns on a slow strafe left from level
+  4's start, and the user saw it as jumpy while every return count was unchanged. `frames.mjs` now
+  also follows each seam on every text row from frame to frame (its column: cell * 4 + sub-column) and
+  counts the moves of 2+ columns that come right after the line held still: "N seam jumps of 2+
+  columns after holding still". A 2+ move by a line that was already moving is fast motion (walking
+  forward, near the screen's edges) and is printed apart: a more accurate seam path can raise that one
+  honestly. Regress has the strafe as a workload and prints `seams: base -> new jumps`. On it: main 46,
+  PR #9 as sent 199, as merged 55; level 4's walk 110, 173, 44. The count needs the build's
+  `seamC0`/`seamCN` labels; for an older build pass `--seam0 N` (regress does it with this build's
+  codes, and says so).
 - The wobble that is left (the strafe's 797) shipped in v1.0. A fix that computes heights from each
   wall's plane took it to 221, but cost +3-6% on turns and +10% on the strafe. The user shelved it:
   see the `plane-heights` branch and its `docs/PLANE-HEIGHTS.md`, which also lists what else was tried.

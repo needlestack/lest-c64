@@ -11074,6 +11074,8 @@ stackRT = ${hx16(SCRATCH_AT.stackRT)}
 ; per-logical-column arrays, now 160 entries each (was 80). Page-aligned so a column
 ; index never needs a 16-bit add.
 colH    = ${hx16(COLH_AT)}${SHYCOL ? '                 ; SHYCOL: the page with H+1 = $ff (see ispanSto)' : ''}
+seamC0  = ${hx(SEAM0)}                 ; the first SEAM glyph code and how many there are (NSEAM): not used by
+seamCN  = ${hx(NSEAM)}                 ;   the code, exported in the labels for tools/frames.mjs's seam-step count
 ; ---- the per-frame arrays ----
 ; Their addresses are placeholders: compact.mjs rehomes them (see the note above bfsLast). They once
 ; lived at $2400-$27ff and then in the charset source at $3000-$37ff, moved twice so as not to cap the

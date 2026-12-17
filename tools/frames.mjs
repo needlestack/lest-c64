@@ -129,9 +129,34 @@ const returns = fr => { const by = [0, 0, 0];   // run length 1, 2-3, 4-8
   }
   return by; };
 const retLine = by => `${by[0] + by[1] + by[2]} returns within ${RET_W} frames (held 1: ${by[0]}, 2-3: ${by[1]}, 4-${RET_W}: ${by[2]})`;
+// ---- SEAM STEPS (2026-12-17): how evenly the panel lines move ----
+// Returns miss a line that moves the right way but unevenly: held still, then two columns at once.
+// The user saw it strafing slowly on level 4 (PR #9's SEAMLOG as sent), and it reads as jumpy while
+// every return count stayed the same. So: on every text row, each seam's column (its cell * 4 + its
+// sub-column, (code - seamC0) & 3) against the nearest seam on that row the frame before, within 4
+// columns. A move of 2+ right after the line HELD STILL is a JUMP: that's the look. A move of 2+ by a
+// line that was already moving is fast motion (walking forward, lines near the screen's edge), and
+// counted apart -- a more accurate seam path can raise that one honestly. A seam that appears or
+// vanishes has no partner and is not counted. Needs the build's seamC0/seamCN labels (from 2026-12-17),
+// or --seam0 N (seamCN 16) for an older build.
+const S0 = opt('--seam0', null) !== null ? +opt('--seam0') : SYMS.seamC0, SN = SYMS.seamCN ?? 16;
+const seamSteps = fr => { if (S0 === undefined) return null; const h = { jump: 0, fast: 0, moves: 0 };
+  const pos = f => [...Array(25)].map((_, r) => { const xs = [];
+    for (let c = 0; c < 40; c++) { const v = f[r * 40 + c]; if (v >= S0 && v < S0 + SN) xs.push(c * 4 + ((v - S0) & 3)); }
+    return xs; });
+  let prev = pos(fr[0]), came = [...Array(25)].map(() => new Map());   // per row: column -> the move that brought it there
+  for (let k = 1; k < fr.length; k++) { const now = pos(fr[k]), next = [...Array(25)].map(() => new Map());
+    for (let r = 0; r < 25; r++) for (const x of now[r]) {
+      let p = null; for (const q of prev[r]) if (Math.abs(q - x) <= 4 && (p === null || Math.abs(q - x) < Math.abs(p - x))) p = q;
+      if (p === null) continue;
+      const d = Math.abs(x - p); h.moves++; next[r].set(x, d);
+      if (d >= 2 && came[r].has(p)) { if (came[r].get(p) === 0) h.jump++; else h.fast++; } }
+    prev = now; came = next; }
+  return h; };
+const seamLine = h => h ? `${h.jump} seam jumps of 2+ columns after holding still (${h.fast} more by lines already moving; ${h.moves} seam moves)` : 'seam steps: n/a (no seamC0 label: pass --seam0)';
 const mine = aba(frames), myRet = returns(frames);
 const changed = frames.slice(1).reduce((n, f, k) => n + f.reduce((m, v, i) => m + (v !== frames[k][i]), 0), 0);
-let rep = `${SET}${FLAGS ? `  [rig flags: ${FLAGS}]` : ''}\n${frames.length} displayed frames; ${changed} cell changes; ${mine.length} A-B-A flips\n${retLine(myRet)}\n`;
+let rep = `${SET}${FLAGS ? `  [rig flags: ${FLAGS}]` : ''}\n${frames.length} displayed frames; ${changed} cell changes; ${mine.length} A-B-A flips\n${retLine(myRet)}\n${seamLine(seamSteps(frames))}\n`;
 if (CMP) {
   const other = load(CMP), theirs = new Set(aba(other).map(([k, i]) => `${k}:${i}`));
   const only = mine.filter(([k, i]) => !theirs.has(`${k}:${i}`));
@@ -140,6 +165,7 @@ if (CMP) {
   const sameN = Math.min(other.length, frames.length);
   let diffFrames = 0; for (let k = 0; k < sameN; k++) if (Buffer.compare(other[k], frames[k])) diffFrames++;
   rep += `vs ${CMP}: ${retLine(returns(other))} there\n`;
+  rep += `vs ${CMP}: ${seamLine(seamSteps(other))} there\n`;
   rep += `vs ${CMP}: ${theirs.size} flips there; ${only.length} flips ONLY here, ${gone} only there; ` +
          `${diffFrames} of ${sameN} frames differ\n`;
   for (const [k, i] of only.slice(0, 20)) rep += `  frame ${k} row ${Math.floor(i / 40)} col ${i % 40}: ` +
