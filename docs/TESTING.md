@@ -6,13 +6,14 @@ not a workload made up for the occasion, not fps timed from the host, not a sing
 "it looked fine". Each of those has produced a wrong answer at least once. The tools exist because
 the obvious way to check something was misleading.
 
-Twelve questions, twelve tools:
+Thirteen questions, thirteen tools:
 
 | question | tool | when |
 |---|---|---|
 | Does every level still play -- and does the ending still work? | `node tools/fpsr.mjs "" suite` (levels 1-10, then `endcheck.mjs`) | every change that reaches the engine |
 | Is it FASTER, by enough to merge? | `node tools/cycles.mjs [REV]` (22 fixed workloads, cycles a frame, and the verdict against docs/MERGING.md's bar) | every change offered for speed |
 | Are wall edges and panel lines STEADIER, over many paths, not one? | `node tools/shimmer.mjs [REV]` (120 seeded walks and strafes from the maps, split into a tuning half and a held-out half) | any change offered for how it looks while moving |
+| Is the picture RIGHT -- walls and panel lines where the exact geometry puts them? | `RIG=... node tools/truth.mjs [--out DIR]` (2,000 fixed random views of level 1, each scored against an exact raycast, ~1 minute) | any change to how walls or seams are drawn; run it on the base too and compare |
 | The ending alone: the end quote's hold and skip, the tree's clock, the restart, from disk and cart, NTSC and PAL | `node tools/endcheck.mjs` (the suite's last step) | a change to the ending, when the levels need no re-run |
 | Does it still DRAW the same as before? | `tools/regress.sh [REV]` (REV must have the rig: 2026-11-14 on) | changes that move bytes but must not change the game: layout, space savings, rewrites |
 | Are the shipped bytes unchanged? | `tools/ship.sh save`, then `tools/ship.sh` | cleanups that must emit the identical program |
@@ -435,6 +436,43 @@ printed. The generator knows only the map's walls, so an angel or the like can s
 
 First run, main -> PR #10 (2026-12-17): wall edges -9.4% (A -11.8%, B -6.6%), 50 paths steadier and
 42 worse; walks +3.3%, strafes left -27%, right -1%.
+
+## 9. Against the exact picture: `truth.mjs`
+
+```
+RIG=build/rig.json node tools/truth.mjs              # level 1, 500 positions x 4 angles, ~1 minute
+RIG=build/rig.json node tools/truth.mjs --out DIR    # also the 12 worst views as PNGs, and shots.json
+```
+
+(2026-12-17.) regress and shimmer.mjs compare a build with its base or with itself, so neither can
+say whether a picture is RIGHT. Plane heights drew a corner as a flat wall one frame and a steep ramp
+the next; both tools passed it, and the owner saw it within minutes. This one boots the rig once,
+moves the player through 500 seeded random positions on level 1 at 4 random angles each, reads every
+displayed screen from memory, and scores it against an exact float raycast of the same pose:
+
+- **Walls**, above the horizon, as a wall/not-wall mask: the mean accuracy, the WORST shot's, the
+  glitch columns (6+ pixels off) and the share of wrong pixels in the worst 1% of shots. A column is
+  scored against the range of true heights across its width, so an edge inside it is never an error.
+- **Panel lines**, by where they sit: each drawn seam's distance to the nearest true boundary (the
+  next cell along a wall, a corner, a wall's end). Which boundaries get a line is a design rule, not
+  geometry, so the drawn set is not scored.
+
+Read the worst shot and the glitch columns, not the mean: the mean hardly moves for a glitch. Level 1
+only, because walls are drawn by the same code on every level. The worst views' PNGs draw the drawn
+picture over the exact one: black both, red drawn where there is no wall, blue wall missing.
+
+First runs (2026-12-17):
+
+| build | mean | worst shot | glitch columns | worst 1% hold | panel lines on / 1 off / 2+ off |
+|---|---|---|---|---|---|
+| v1.0.1 | 99.83% | 98.49% | 52 | 6.4% | 55.3% / 40.8% / 290 |
+| main | 99.82% | 97.87% | 37 | 6.5% | 65.1% / 34.3% / 47 |
+| plane heights | 99.79% | 91.22% | 1,932 | 26.7% | 65.0% / 34.4% / 49 |
+
+Main's glitch columns are real: single columns at corners where a ray slips past, or stops short of,
+the corner (the engine rounds each column's ray to 1/1024 turn). The panel lines one column off sit
+mostly just past the boundary (0.5-0.75 of a column), to the left two to one: the ~0.4-column
+placement error SEAMHYST's note in build-iray.mjs describes.
 
 ## Rules
 

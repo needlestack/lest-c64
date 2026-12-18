@@ -22,6 +22,8 @@ output in the PR.
 Measured with `node tools/shimmer.mjs` over 120 paths (TESTING.md, section 8): it must be steadier
 on both halves, the held-out one included. Show its output, and the stills or frames. An improvement in one place
 must not make another workload clearly worse (more than about 3%) without saying so.
+And it must not draw more wrongly: `tools/truth.mjs` (TESTING.md, section 9) on the base and on the
+change, with no clear rise in glitch columns or drop in the worst shot.
 
 Then the owner plays it. shimmer.mjs measures steadiness, not correctness: a change can be much
 steadier and still draw something wrong. **An appearance change merges only after the owner has
