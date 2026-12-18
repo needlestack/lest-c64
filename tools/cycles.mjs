@@ -47,7 +47,12 @@ const REV = process.argv[2] ?? 'main';
 // ---- THE BAR (docs/MERGING.md; the user, 2026-12-17) ----
 // The average saving over all workloads, the one-workload outlier that passes on its own, and the
 // most any workload may slow down. Change them there and here together.
-const BAR_AVG = 5, BAR_OUTLIER = 10, BAR_SLOWER = 1;   // per cent of work cycles
+// The outlier counts only on a SLOW workload, one the base shows at SLOW_FIELDS fields a frame or
+// more: that is where a player feels it (the user, 2026-12-17: "I'd take a 5% improvement on a bad
+// part of the map"). At 3.2 fields a frame, 5% shows about one picture in six a field sooner; at 1.4,
+// most pictures already take one field and 5% changes almost nothing.
+const BAR_AVG = 5, BAR_OUTLIER = 5, BAR_SLOWER = 1;   // per cent of work cycles
+const SLOW_FIELDS = 2.5;                               // base fields a frame
 
 // fpsr.mjs's poses and clear runs (see the comments there: paced out in play, then measured).
 const CLEAR = { 1: 3 * Math.SQRT2, 2: 6.75, 3: 4 * Math.SQRT2, 4: 5, 5: 2.95, 6: 3.15, 7: 7, 8: 5.25, 9: 4.25, 10: 5 };
@@ -135,12 +140,15 @@ const gains = ok.map(r => r.gain);
 const avg = gains.reduce((a, b) => a + b, 0) / gains.length, best = Math.max(...gains), worst = Math.min(...gains);
 const bestOf = ok[gains.indexOf(best)]?.w.name, worstOf = ok[gains.indexOf(worst)]?.w.name;
 console.log(`\naverage ${f1(avg)}   best ${f1(best)} (${bestOf})   worst ${f1(worst)} (${worstOf})`);
-const passAvg = avg >= BAR_AVG, passOut = best >= BAR_OUTLIER && avg >= 0, slow = worst < -BAR_SLOWER;
+const slowOk = ok.filter(r => r.b.fields >= SLOW_FIELDS);
+const outR = slowOk.reduce((m, r) => !m || r.gain > m.gain ? r : m, null);
+const passAvg = avg >= BAR_AVG, passOut = !!outR && outR.gain >= BAR_OUTLIER && avg >= 0, slow = worst < -BAR_SLOWER;
 const verdict = bad ? 'NO VERDICT: a run failed or bumped (see above)'
   : slow ? `BELOW THE BAR: ${worstOf} is ${f1(worst)}, slower than the ${BAR_SLOWER}% allowed`
   : passAvg ? `CLEARS THE SPEED BAR: average ${f1(avg)} >= ${BAR_AVG}%`
-  : passOut ? `CLEARS THE SPEED BAR as an outlier: ${bestOf} ${f1(best)} >= ${BAR_OUTLIER}%, average not negative`
-  : `BELOW THE SPEED BAR: average ${f1(avg)} < ${BAR_AVG}% and no workload >= ${BAR_OUTLIER}% (see docs/MERGING.md)`;
+  : passOut ? `CLEARS THE SPEED BAR as an outlier: ${outR.w.name} (${outR.b.fields.toFixed(2)} fields a frame) ${f1(outR.gain)} >= ${BAR_OUTLIER}%, average not negative`
+  : `BELOW THE SPEED BAR: average ${f1(avg)} < ${BAR_AVG}% and no slow workload (${SLOW_FIELDS}+ fields a frame) >= ${BAR_OUTLIER}%` +
+    `${outR ? ` (best of those: ${outR.w.name} ${f1(outR.gain)})` : ''} (see docs/MERGING.md)`;
 console.log(verdict);
 rmSync(out, { recursive: true, force: true });
 process.exit(bad ? 1 : 0);
