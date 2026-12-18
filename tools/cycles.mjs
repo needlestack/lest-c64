@@ -47,7 +47,7 @@ const REV = process.argv[2] ?? 'main';
 // ---- THE BAR (docs/MERGING.md; the user, 2026-12-17) ----
 // The average saving over all workloads, the one-workload outlier that passes on its own, and the
 // most any workload may slow down. Change them there and here together.
-const BAR_AVG = 2, BAR_OUTLIER = 5, BAR_SLOWER = 1;   // per cent of work cycles
+const BAR_AVG = 5, BAR_OUTLIER = 10, BAR_SLOWER = 1;   // per cent of work cycles
 
 // fpsr.mjs's poses and clear runs (see the comments there: paced out in play, then measured).
 const CLEAR = { 1: 3 * Math.SQRT2, 2: 6.75, 3: 4 * Math.SQRT2, 4: 5, 5: 2.95, 6: 3.15, 7: 7, 8: 5.25, 9: 4.25, 10: 5 };

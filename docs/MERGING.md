@@ -3,7 +3,7 @@
 Thanks to many rounds of tweaks and optimisations, from the owner and from contributors, the engine
 is now highly efficient. Its features are done, so it no longer needs room or speed for anything
 new. Further speed work has diminishing returns, so from 2026-12-17 a change has to clear one of the
-bars below. They keep what we merge to changes a player could notice, and spare everyone the work
+bars below (raised the same day, see "Why these numbers"). They keep what we merge to changes a player could notice, and spare everyone the work
 of reviewing changes they couldn't.
 
 ## The bars
@@ -12,8 +12,8 @@ of reviewing changes they couldn't.
 fps. It runs a spin and a walk on each of the 10 levels, plus two strafes, and gives the rendering
 cycles a frame for each. A change passes if:
 
-- the average gain over all workloads is at least **2%**; or
-- one workload gains at least **5%** and the average is not negative (a hard spot fixed);
+- the average gain over all workloads is at least **5%**; or
+- one workload gains at least **10%** and the average is not negative (a hard spot fixed);
 
 and in both cases no workload gets more than **1%** slower. The tool prints the verdict; paste its
 output in the PR.
@@ -22,6 +22,10 @@ output in the PR.
 Measured with `node tools/shimmer.mjs` over 120 paths (TESTING.md, section 8): it must be steadier
 on both halves, the held-out one included. Show its output, and the stills or frames. An improvement in one place
 must not make another workload clearly worse (more than about 3%) without saying so.
+
+Then the owner plays it. shimmer.mjs measures steadiness, not correctness: a change can be much
+steadier and still draw something wrong. **An appearance change merges only after the owner has
+walked it in VICE** and seen no new artifact.
 
 **Below both bars:** please don't send it on its own. Bundle it with a change that clears one, or
 leave it.
@@ -51,21 +55,31 @@ walk. `cycles.mjs` prints that too (fields a frame, base -> new).
 **What that means at 1-2%.** PR #10 averaged +1.4%. On level 5's walk, the slowest, it took the mix
 from 3.20 to 3.09 fields a frame: about one picture in nine shown a field sooner. On most workloads
 the change was under 0.05 fields a frame. Nobody would see that, and every such change still costs
-a review, a regress run and a playtest. So the average bar is 2%, not 1%. A change that clears it is
-still small; it is the size at which several of them together start to move what you see.
+a review, a regress run and a playtest. So the average bar was set at 2%, not 1%.
+
+**Why it was raised to 5% (2026-12-17).** At the usual 2-3 fields a frame, 2% moves the mix by
+about 0.05 fields: still too little to see. 5% is about 0.1-0.15 fields a frame, roughly where a
+speedup starts to be felt in play. The owner judged the engine fast and clean enough as it stands,
+so only changes of that size are worth a review.
 
 **Why the outlier rule.** The places a player feels are the slow ones: a corner, a wide room, a
-strafe at 3+ fields a frame. A change that makes one of those 5% faster while leaving the rest alone
+strafe at 3+ fields a frame. A change that makes one of those 10% faster while leaving the rest alone
 is worth more than its average says.
 
 **Why the slowdown limit is looser than the bar (1%).** So that a change can trade a little in one
 place for a gain elsewhere. Any more than that and the workload that got slower has to be argued
 for.
 
+**Why the walkthrough.** Plane heights (2026-12-17, branch `ph-main`, docs/PLANE-HEIGHTS.md there)
+cut wall shimmer by 70% on shimmer.mjs and ran 17% faster than v1.0.1. Within minutes of play the
+owner found a corner that flipped between a flat wall and a steep ramp from one frame to the next.
+No tool caught it: regress compares against the base build, and shimmer.mjs counts returns of any
+size the same. So it was dropped, and the owner's eye is now part of the bar.
+
 **Why freed space doesn't count.** Space mattered while features still needed room: for a while the
 owner argued for every saving for exactly that reason. The features are done. Bytes freed now buy
 nothing until something new needs them, and then that change can make the room.
 
-**Not settled.** 2% is a judgement, not a measured threshold of what a player can see. If it needs
+**Not settled.** 5% is a judgement, not a measured threshold of what a player can see. If it needs
 settling, the way is a blind A/B on the owner's eye: main against a copy slowed by a known
 percentage, chosen at random, in VICE.

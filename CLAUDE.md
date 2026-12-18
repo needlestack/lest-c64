@@ -19,5 +19,6 @@ it printed.
 ## What's worth merging
 
 `docs/MERGING.md` sets the bar a change must clear (2026-12-17): speed measured in cycles with
-`tools/cycles.mjs` (at least 2% on average, or 5% in one place), or a visible improvement in how
-the game looks while moving. Read it before starting a speed sweep or sending a PR.
+`tools/cycles.mjs` (at least 5% on average, or 10% in one place), or a visible improvement in how
+the game looks while moving, which the owner has walked in VICE. Read it before starting a speed
+sweep or sending a PR.
