@@ -31,7 +31,8 @@
 // WHAT IS COUNTED, per path, with frames.mjs (the displayed screen after every rendered frame):
 // returns -- a cell that changes and comes back within 8 frames (frames.mjs's) -- split into WALL
 // cells (any code but the seam glyphs) and SEAM cells (the 16 panel-line glyphs from seamC0); and
-// seam jumps (frames.mjs's: a line holding still, then moving 2+ columns).
+// seam jumps (frames.mjs's: a line holding still, then moving 2+ columns) and seam reversals (a line
+// moving back the way it came, which on a straight path it never should: an oscillation).
 // THE BUMP CHECK: a path whose last 10 frames are identical on either side stood still (a wall, an
 // angel); it is reported and left out of the totals.
 import { spawn, execFileSync } from 'child_process';
@@ -132,8 +133,9 @@ const score = (dir, [s0, sn]) => {
       if (prev === v && len <= 8) { if (seam(v) || seam(cur)) sm++; else wall++; }
       prev = cur; cur = v; len = 1; } }
   const still = n > 10 && b.subarray((n - 10) * 1000).every((v, i) => v === b[(n - 10) * 1000 + (i % 1000)]);
-  const jumps = +(/^(\d+) seam jumps/m.exec(readFileSync(join(dir, 'report.txt'), 'utf8'))?.[1] ?? NaN);
-  return { wall, seam: sm, jumps, still };
+  const rep = readFileSync(join(dir, 'report.txt'), 'utf8');
+  const jumps = +(/^(\d+) seam jumps/m.exec(rep)?.[1] ?? NaN), osc = +(/(\d+) seam reversals/.exec(rep)?.[1] ?? NaN);
+  return { wall, seam: sm, jumps, osc, still };
 };
 const jobs = [];
 PATHS.forEach((p, i) => { for (const side of ['base', 'new']) jobs.push({ p, i, side }); });
@@ -157,10 +159,11 @@ const ok = PATHS.filter(p => !p.base.failed && !p.new.failed && !p.base.still &&
 for (const p of PATHS.filter(p => !ok.includes(p)))
   console.log(`LEFT OUT  ${p.set}: ${p.base.failed ?? p.new.failed ?? 'stood still (a bump)'}`);
 console.log(`shimmer: ${REV} -> this tree, ${ok.length} paths (${PATHS.length - ok.length} left out); returns within 8 frames, fewer is steadier\n`);
-console.log('              wall edges                 panel lines               seam jumps');
+console.log('              wall edges                 panel lines               seam jumps      seam reversals');
 const line = (lab, ps) => console.log(`${lab.padEnd(12)}  ${String(sum(ps, 'base', 'wall')).padStart(5)} -> ${String(sum(ps, 'new', 'wall')).padEnd(5)} ${pc(sum(ps, 'base', 'wall'), sum(ps, 'new', 'wall')).padStart(7)}` +
   `    ${String(sum(ps, 'base', 'seam')).padStart(5)} -> ${String(sum(ps, 'new', 'seam')).padEnd(5)} ${pc(sum(ps, 'base', 'seam'), sum(ps, 'new', 'seam')).padStart(7)}` +
-  `    ${String(sum(ps, 'base', 'jumps')).padStart(4)} -> ${String(sum(ps, 'new', 'jumps')).padEnd(4)}`);
+  `    ${String(sum(ps, 'base', 'jumps')).padStart(5)} -> ${String(sum(ps, 'new', 'jumps')).padEnd(5)}` +
+  `   ${String(sum(ps, 'base', 'osc')).padStart(5)} -> ${String(sum(ps, 'new', 'osc')).padEnd(5)} ${pc(sum(ps, 'base', 'osc'), sum(ps, 'new', 'osc')).padStart(7)}`);
 for (const id of lv.SHIP_LEVEL_IDS) line(`level ${id}`, ok.filter(p => p.id === id));
 console.log('');
 for (const mv of ['fwd', 'left', 'right']) line(mv === 'fwd' ? 'walks' : `strafes ${mv}`, ok.filter(p => p.move === mv));

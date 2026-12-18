@@ -241,7 +241,7 @@ v1.0.1, about 20 with it. So:
   counts the moves of 2+ columns that come right after the line held still: "N seam jumps of 2+
   columns after holding still". A 2+ move by a line that was already moving is fast motion (walking
   forward, near the screen's edges) and is printed apart: a more accurate seam path can raise that one
-  honestly. Regress has the strafe as a workload and prints `seams: base -> new jumps`. On it: main 46,
+  honestly. A move back the way the line came is counted as a reversal ("N seam reversals"): on a straight path a line should never reverse, and the user rates these worse than jumps (2026-12-17). Regress has the strafe as a workload and prints `seams: base -> new jumps`. On it: main 46,
   PR #9 as sent 199, as merged 55; level 4's walk 110, 173, 44. The count needs the build's
   `seamC0`/`seamCN` labels; for an older build pass `--seam0 N` (regress does it with this build's
   codes, and says so).
@@ -423,7 +423,7 @@ pixel of exact, scored 250 to 632 on the level-4 strafe in no order their design
 12 seeded paths a level from the maps (walks at running speed, strafes left and right; half the
 headings within 4 of an axis, as play runs along corridors), each kept only if it stays 0.3 cells
 clear of walls and exits, on both builds. It counts returns split into wall edges and panel lines,
-and seam jumps, per level, per kind of move and per half.
+and seam jumps and reversals, per level, per kind of move and per half.
 
 **Against teaching to the test:** the paths alternate between half A and half B, with the same moves
 in each. Tune on A if you must; B is held out. The verdict needs both halves steadier and more

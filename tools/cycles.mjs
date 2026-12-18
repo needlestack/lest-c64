@@ -122,7 +122,7 @@ for (const w of WORKLOADS) {
 // ---- the table and the verdict ----
 const f1 = x => (x >= 0 ? '+' : '') + x.toFixed(1) + '%';
 const pad = (s, k) => String(s).padStart(k);
-console.log(`cycles: ${REV} -> this tree (${WORKLOADS.length} workloads, fixed steps; + is faster)\n`);
+console.log(`cycles: ${process.env.BASE ? `${process.env.BASE} -> ${process.env.NEW}` : `${REV} -> this tree`} (${WORKLOADS.length} workloads, fixed steps; + is faster)\n`);
 console.log(`workload       frames   base work    new work     gain    fields/frame`);
 for (const r of rows) {
   if (r.fail) { console.log(`${r.w.name.padEnd(13)}  FAILED: ${r.fail}`); continue; }

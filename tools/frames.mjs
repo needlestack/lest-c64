@@ -140,20 +140,26 @@ const retLine = by => `${by[0] + by[1] + by[2]} returns within ${RET_W} frames (
 // vanishes has no partner and is not counted. Needs the build's seamC0/seamCN labels (from 2026-12-17),
 // or --seam0 N (seamCN 16) for an older build.
 const S0 = opt('--seam0', null) !== null ? +opt('--seam0') : SYMS.seamC0, SN = SYMS.seamCN ?? 16;
-const seamSteps = fr => { if (S0 === undefined) return null; const h = { jump: 0, fast: 0, moves: 0 };
+const seamSteps = fr => { if (S0 === undefined) return null; const h = { jump: 0, fast: 0, osc: 0, moves: 0 };
   const pos = f => [...Array(25)].map((_, r) => { const xs = [];
     for (let c = 0; c < 40; c++) { const v = f[r * 40 + c]; if (v >= S0 && v < S0 + SN) xs.push(c * 4 + ((v - S0) & 3)); }
     return xs; });
-  let prev = pos(fr[0]), came = [...Array(25)].map(() => new Map());   // per row: column -> the move that brought it there
+  // per row: column -> { d: the move that brought the line there (0 = it held), dir: its last nonzero direction }
+  let prev = pos(fr[0]), came = [...Array(25)].map(() => new Map());
   for (let k = 1; k < fr.length; k++) { const now = pos(fr[k]), next = [...Array(25)].map(() => new Map());
     for (let r = 0; r < 25; r++) for (const x of now[r]) {
       let p = null; for (const q of prev[r]) if (Math.abs(q - x) <= 4 && (p === null || Math.abs(q - x) < Math.abs(p - x))) p = q;
       if (p === null) continue;
-      const d = Math.abs(x - p); h.moves++; next[r].set(x, d);
-      if (d >= 2 && came[r].has(p)) { if (came[r].get(p) === 0) h.jump++; else h.fast++; } }
+      const d = Math.abs(x - p), sx = Math.sign(x - p), was = came[r].get(p);
+      h.moves++; next[r].set(x, { d, dir: sx || (was?.dir ?? 0) });
+      if (d >= 2 && was) { if (was.d === 0) h.jump++; else h.fast++; }
+      // OSCILLATION (2026-12-17): a line that moves back the way it came. On a straight walk, strafe or
+      // turn every panel line's bearing changes one way only, so ANY reversal is the rendering's, and
+      // it reads worse than a jump (the user): the line wobbles in place.
+      if (sx && was?.dir && sx !== was.dir) h.osc++; }
     prev = now; came = next; }
   return h; };
-const seamLine = h => h ? `${h.jump} seam jumps of 2+ columns after holding still (${h.fast} more by lines already moving; ${h.moves} seam moves)` : 'seam steps: n/a (no seamC0 label: pass --seam0)';
+const seamLine = h => h ? `${h.jump} seam jumps of 2+ columns after holding still (${h.fast} more by lines already moving; ${h.moves} seam moves); ${h.osc} seam reversals` : 'seam steps: n/a (no seamC0 label: pass --seam0)';
 const mine = aba(frames), myRet = returns(frames);
 const changed = frames.slice(1).reduce((n, f, k) => n + f.reduce((m, v, i) => m + (v !== frames[k][i]), 0), 0);
 let rep = `${SET}${FLAGS ? `  [rig flags: ${FLAGS}]` : ''}\n${frames.length} displayed frames; ${changed} cell changes; ${mine.length} A-B-A flips\n${retLine(myRet)}\n${seamLine(seamSteps(frames))}\n`;
