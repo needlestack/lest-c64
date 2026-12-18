@@ -11,7 +11,7 @@ Thirteen questions, thirteen tools:
 | question | tool | when |
 |---|---|---|
 | Does every level still play -- and does the ending still work? | `node tools/fpsr.mjs "" suite` (levels 1-10, then `endcheck.mjs`) | every change that reaches the engine |
-| Is it FASTER, by enough to merge? | `node tools/cycles.mjs [REV]` (22 fixed workloads, cycles a frame, and the verdict against docs/MERGING.md's bar) | every change offered for speed |
+| Is it FASTER, by enough to merge? | `node tools/cycles.mjs [REV]` (24 fixed workloads, cycles a frame, and the verdict against docs/MERGING.md's bar) | every change offered for speed |
 | Are wall edges and panel lines STEADIER, over many paths, not one? | `node tools/shimmer.mjs [REV]` (120 seeded walks and strafes from the maps, split into a tuning half and a held-out half) | any change offered for how it looks while moving |
 | Is the picture RIGHT -- walls and panel lines where the exact geometry puts them? | `RIG=... node tools/truth.mjs [--out DIR]` (2,000 fixed random views of level 1, each scored against an exact raycast, ~1 minute) | any change to how walls or seams are drawn; run it on the base too and compare |
 | The ending alone: the end quote's hold and skip, the tree's clock, the restart, from disk and cart, NTSC and PAL | `node tools/endcheck.mjs` (the suite's last step) | a change to the ending, when the levels need no re-run |
@@ -393,9 +393,9 @@ BASE=a.json NEW=b.json node tools/cycles.mjs    # two rigs already built
 ```
 
 (2026-12-17.) Builds REV's rig in a worktree and this tree's, one after the other, then runs
-frametime on 22 FIXED workloads on each: per level 1-10 a whole turn (spinf, 86 frames) and a walk
-along fpsr's clear run (walkf at running speed, stopping a quarter cell short), plus regress's two
-level-4 strafes. Angels frozen, level 9's sentries held: they move on the 60 Hz clock, so a faster
+frametime on 24 FIXED workloads on each: per level 1-10 a whole turn (spinf, 86 frames) and a walk
+along fpsr's clear run (walkf at running speed, stopping a quarter cell short), regress's two
+level-4 strafes, and level 10 OPENED (2026-12-18): a spin and a walk after 12 pillars are broken. Angels frozen, level 9's sentries held: they move on the 60 Hz clock, so a faster
 build would meet them elsewhere. Frame k is the same view in both builds, so the difference is the
 code's alone, to the cycle.
 
@@ -406,6 +406,16 @@ best and worst gain, and the verdict against `docs/MERGING.md`'s bar (`BAR_AVG`,
 the first and last frame, and a walk or strafe that did not cover its distance is BUMPED (a blocked
 player's frames come from the render cache, cheap for the wrong reason); the run then gives no
 verdict and exits 1.
+
+**Level 10 opened.** In play, level 10 slows as the ball breaks its pillars: the owner's recorded
+playthrough (VICE event recording, replayed frame by frame) ran 3.4-3.6 fields a frame with a dozen
+gone, the slowest place in the game, while the plain level 10 workloads run 1.7 and 2.7. The two
+`10 open` workloads break his twelve cells first, in his order, through the game's own break
+(`frametime.mjs --open "x,y;..."`: brPnd, which brGo takes out on the next frame as for a ball
+strike), then time the spin or walk. The break frames are reported on their own line, `block
+breaks`: one frame each, ~10 fields on main, which is a skip in the view while moving. It is not in
+the average or the verdict; shortening it is an appearance change. Its corner exit (7, 8) is open
+after these breaks, so a new workload there must keep half a cell from it or it falls.
 
 First run, main -> PR #10 rebased (2026-12-17): average +1.4%, best +4.1% (level 7 spin), worst -0.1%
 (level 1 spin); walks +1.3% to +3.1% except level 9's 0.0%, spins mostly flat. Level 5's walk, the

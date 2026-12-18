@@ -3,6 +3,7 @@
 //
 //   RIG=build/rig.json node tools/frametime.mjs "level=1 mode=walkf bench=300" [--out file.json] [--cmp other.json]
 //   node tools/frametime.mjs "level=1 mode=walkf bench=300" --flags "ANGEL=0"     (builds its own rig)
+//   RIG=... node tools/frametime.mjs "level=10 mode=spinf bench=98 ..." --open "9,3;7,7"   (cells broken first)
 //
 // Why: fps is a mean, and a mean hides the frame that stutters. A change that saves 50 cycles on
 // most frames and adds 2,000 to the few near a corner can raise the fps and still make the game
@@ -25,11 +26,12 @@
 import { writeFileSync, readFileSync, mkdtempSync } from 'fs';
 import { tmpdir } from 'os'; import { join } from 'path';
 import { freePort, launch, LAUNCH_FLAGS, textMonitor } from './vice.mjs';
+import { mapOf } from '../src/levels.mjs';
 import { buildRig, patchRig, rigFiles, parseSet } from './rig.mjs';
 
 const args = process.argv.slice(2), SET = args[0] ?? '';
 const opt = (k, d) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : d; };
-const OUT = opt('--out', ''), CMP = opt('--cmp', ''), FLAGS = opt('--flags', '');
+const OUT = opt('--out', ''), CMP = opt('--cmp', ''), FLAGS = opt('--flags', ''), OPEN = opt('--open', '');
 const params = parseSet(SET);
 if (!params.bench) { console.error('needs a fixed workload: bench=n (with mode=spinf or mode=walkf)'); process.exit(1); }
 if (params.fallnow) console.error('note: fallnow puts the fall in the record, which runs at fwait\'s fixed rate');
@@ -69,6 +71,46 @@ for (;;) {
     console.error(`bench=${params.bench} ran out before play began on the level: give a longer bench (100 is enough)`); mon.close(); process.exit(1); }
 }
 await cmd('delete');
+// ---- --open "x,y;x,y": blocks broken before the timing starts (level 10's breakable walls) ----
+// (2026-12-18) Level 10 in play gets slower as the ball breaks its pillars: with a dozen gone it ran
+// 3.4-3.6 fields a frame, the slowest place in the game, while its plain workloads run 1.7 and 2.7.
+// So a workload can open cells first, through the game's OWN break: brPnd is the cell the ball broke
+// this frame, and brGo (the level code, run from lxDot each frame) takes it out -- mapT, blkT, the runs
+// rebuilt (brMk), the angel's fill redone -- exactly as a ball strike does. One cell a frame, from
+// frame 0 of play, with the pose put back at each mnext so the workload starts where its set says;
+// the bench must count these frames too (cycles.mjs adds them). Each break frame's interval is
+// recorded apart (res.breaks): a break is one long frame, ~10 fields on main, which is a hitch and
+// not a frame rate, so it is not mixed into the workload's figures.
+// brPnd is level code, so it is not in the main build's labels: it is found by brGo's own bytes,
+// "lda #$ff / sta mapT,y" with "sta brPnd" before it and "ldy brPnd" before that, and the run stops
+// unless exactly one address answers.
+const breaks = [];
+if (OPEN) {
+  const W = mapOf(+params.level)[0].length, MAPT = addrOf('mapT');
+  const cells = OPEN.split(';').map(c => { const [x, y] = c.split(',').map(Number); return y * W + x; });
+  const h = await cmd(`hunt 4000 ffff a9 ff 99 ${(MAPT & 255).toString(16).padStart(2, '0')} ${(MAPT >> 8).toString(16)}`);
+  const found = new Set();
+  for (const a of [...h.matchAll(/([0-9a-f]{4})/gi)].map(x => parseInt(x[1], 16))) {
+    const b = await mon.mem(a - 20, 20);
+    for (let i = 10; i + 2 < 20; i++) if (b[i] === 0x8d) { const t = b[i + 1] + 256 * b[i + 2];
+      for (let j = 0; j + 2 < i; j++) if (b[j] === 0xac && b[j + 1] + 256 * b[j + 2] === t) found.add(t); }
+  }
+  if (found.size !== 1) { console.error(`--open: brGo's brPnd not found exactly once (${[...found].map(x => x.toString(16)).join(' ') || 'none'}): is this level ${params.level} with breakable walls?`); mon.close(); process.exit(1); }
+  const BRPND = [...found][0], PXA = addrOf('px'), PAF = addrOf('paF');
+  const pose = await mon.mem(PXA, 5), paf = await mon.mem(PAF, 1);
+  const hx = v => v.toString(16);
+  await cmd(`break ${hx(MNEXT)}`);
+  let t0 = await sw();
+  for (const c of cells) {
+    await cmd(`> ${hx(BRPND)} ${hx(c)}`);
+    if (pcOf(await cmd('x')) !== MNEXT) { console.error('--open: the break frame did not reach mnext'); mon.close(); process.exit(1); }
+    const t = await sw(); breaks.push(t - t0);
+    await cmd(`> ${hx(PXA)} ${pose.map(hx).join(' ')}`); await cmd(`> ${hx(PAF)} ${hx(paf[0])}`);
+    if (!(await mon.mem(MAPT + c, 1))[0]) { console.error(`--open: cell ${c % W},${(c / W) | 0} is still a wall (not breakable, or the run ids ran out)`); mon.close(); process.exit(1); }
+    t0 = await sw();
+  }
+  await cmd('delete');
+}
 // The player's position (px, py: 8.8 cells) at frame 0 and at benchEnd, for a caller to check that
 // a walk went the distance it should -- a bump stops the player, and a standing player's frames come
 // from the render cache, cheap for the wrong reason (cycles.mjs's bump check; 2026-12-17).
@@ -102,12 +144,13 @@ const stats = xs => ({ p50: pct(xs, 50), p95: pct(xs, 95), p98: pct(xs, 98), max
 const res = { set: SET, rig: json, raster: RASTER, n: frames.length,
   work: stats(frames.map(f => f.work)), interval: stats(frames.map(f => f.interval)),
   shown: { ...stats(shown), hist: Object.fromEntries([...shown.reduce((m, r) => m.set(r, (m.get(r) || 0) + 1), new Map())].sort((a, b) => a[0] - b[0])) },
-  pos: [pos0, pos1], frames, shownFrames: shown };
+  pos: [pos0, pos1], frames, shownFrames: shown, breaks };
 const fps = RASTER_HZ => (RASTER_HZ * shown.length / shown.reduce((a, b) => a + b, 0)).toFixed(2);
 const fmt = s => `p50 ${s.p50}  p95 ${s.p95}  p98 ${s.p98}  max ${s.max}  (mean ${s.mean})`;
-let rep = `${SET}: ${frames.length} frames\n  work     ${fmt(res.work)}\n  interval ${fmt(res.interval)}\n` +
+let rep = `${SET}${OPEN ? ` (opened first: ${OPEN})` : ''}: ${frames.length} frames\n  work     ${fmt(res.work)}\n  interval ${fmt(res.interval)}\n` +
   `  shown    raster frames each frame stayed up: p50 ${res.shown.p50}  p95 ${res.shown.p95}  p98 ${res.shown.p98}  max ${res.shown.max}` +
-  `  (${fps(1022727 / RASTER)} fps)\n           ${Object.entries(res.shown.hist).map(([r, n]) => `${r}: ${n}`).join(', ')}\n`;
+  `  (${fps(1022727 / RASTER)} fps)\n           ${Object.entries(res.shown.hist).map(([r, n]) => `${r}: ${n}`).join(', ')}\n` +
+  (breaks.length ? `  breaks   ${breaks.length} block breaks before timing, each frame (raster frames): ${breaks.map(b => (b / RASTER).toFixed(2)).join(' ')}\n` : '');
 if (CMP) {
   const o = JSON.parse(readFileSync(CMP, 'utf8'));
   const d = k => ['p50', 'p95', 'p98', 'max'].map(p => `${p} ${res[k][p] - o[k][p] >= 0 ? '+' : ''}${res[k][p] - o[k][p]}`).join('  ');

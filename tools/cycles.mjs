@@ -70,6 +70,16 @@ for (let n = 1; n <= 10; n++) {
 }
 WORKLOADS.push({ name: '4 strafe R', set: 'level=4 mode=walkf move=right step=2 bench=200 px=0380 py=0350 pa=00 angfreeze=1', step: 2 });
 WORKLOADS.push({ name: '4 strafe L', set: 'level=4 mode=walkf move=left step=1 bench=200 px=0380 py=0680 pa=00 angfreeze=1', step: 1 });
+// LEVEL 10 OPENED (2026-12-18): the owner's playthrough, recorded in VICE and replayed frame by frame.
+// As the ball breaks pillars the room opens and the frames get slower: with these 12 gone (in the
+// order he broke them) it ran 3.4-3.6 fields a frame, the slowest place in the game, where the plain
+// level 10 workloads run 1.7 and 2.7. frametime's --open breaks them first, through the game's own
+// break (see there), and the bench counts those frames too. The spin stands where his slowest frames
+// were, looking east across the opened pillars; the walk runs east along row 5, clear of the corner
+// exit at (7, 8), whose four cells are among the twelve (it is open, and walking near it falls).
+const L10_OPEN = '9,3;7,7;6,7;5,14;7,8;4,7;1,5;6,8;3,7;1,6;3,8;12,10', L10_N = L10_OPEN.split(';').length;
+WORKLOADS.push({ name: '10 open spin', set: `level=10 mode=spinf bench=${86 + L10_N} px=0233 py=05fd pa=0d angfreeze=1`, open: L10_OPEN });
+WORKLOADS.push({ name: '10 open walk', set: `level=10 mode=walkf bench=${160 + L10_N} px=0180 py=0580 pa=00 angfreeze=1`, open: L10_OPEN, step: 3 });
 
 // ---- the two rigs: BASE/NEW given, or REV built in its own worktree and this tree built here ----
 // One after the other, never at once (parallel builds have hung).
@@ -101,7 +111,7 @@ const out = mkdtempSync(join(tmpdir(), 'cycles-'));
 const run = (rig, w, tag) => {
   const f = join(out, `${tag}-${w.name.replace(/\W+/g, '_')}.json`);
   try {
-    execFileSync(process.execPath, [join(ROOT, 'tools/frametime.mjs'), w.set, '--out', f],
+    execFileSync(process.execPath, [join(ROOT, 'tools/frametime.mjs'), w.set, '--out', f, ...(w.open ? ['--open', w.open] : [])],
       { cwd: ROOT, env: { ...process.env, RIG: rig }, stdio: ['ignore', 'ignore', 'pipe'] });
   } catch (e) { return { failed: String(e.stderr ?? e.message).trim().split('\n').slice(-2).join(' | ') }; }
   const j = JSON.parse(readFileSync(f, 'utf8'));
@@ -111,7 +121,7 @@ const run = (rig, w, tag) => {
     const [[x0, y0], [x1, y1]] = j.pos, went = Math.hypot(x1 - x0, y1 - y0), want = j.n * w.step * 4 / 256;
     if (Math.abs(went - want) > w.step * 4 / 256) bumped = `went ${went.toFixed(2)} of ${want.toFixed(2)} cells`;
   }
-  return { work: j.work.mean, fields, n: j.n, bumped };
+  return { work: j.work.mean, fields, n: j.n, bumped, breaks: j.breaks ?? [] };
 };
 const pct = (b, n) => (b - n) / b * 100;   // + is faster
 const rows = [];
@@ -140,6 +150,15 @@ const gains = ok.map(r => r.gain);
 const avg = gains.reduce((a, b) => a + b, 0) / gains.length, best = Math.max(...gains), worst = Math.min(...gains);
 const bestOf = ok[gains.indexOf(best)]?.w.name, worstOf = ok[gains.indexOf(worst)]?.w.name;
 console.log(`\naverage ${f1(avg)}   best ${f1(best)} (${bestOf})   worst ${f1(worst)} (${worstOf})`);
+// THE BREAK HITCH, apart from the verdict: each block the ball breaks costs one long frame (~10 fields
+// on main, 2026-12-18), a skip in the view if the player is moving. Not a frame rate, so not in the
+// average; a change that shortens it is an appearance change (docs/MERGING.md).
+const brk = ok.filter(r => r.b.breaks?.length && r.n.breaks?.length);
+if (brk.length) {
+  const all = k => brk.flatMap(r => r[k].breaks), mean = xs => xs.reduce((a, b) => a + b, 0) / xs.length;
+  const bm = mean(all('b')), nm = mean(all('n')), R = 263 * 65;
+  console.log(`block breaks: one frame each, base ${(bm / R).toFixed(2)} -> new ${(nm / R).toFixed(2)} fields (${f1(pct(bm, nm))}; ${all('b').length} breaks, not in the verdict)`);
+}
 const slowOk = ok.filter(r => r.b.fields >= SLOW_FIELDS);
 const outR = slowOk.reduce((m, r) => !m || r.gain > m.gain ? r : m, null);
 const passAvg = avg >= BAR_AVG, passOut = !!outR && outR.gain >= BAR_OUTLIER && avg >= 0, slow = worst < -BAR_SLOWER;

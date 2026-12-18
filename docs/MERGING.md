@@ -70,8 +70,8 @@ strafe at 3+ fields a frame. A change that makes one of those 5% faster while le
 is worth more than its average says: on level 5's walk, at 3.2 fields a frame, 5% shows about one
 picture in six a field sooner. The same 5% on a workload at 1.4 fields a frame changes almost nothing,
 so the outlier has to be a slow one (the owner, 2026-12-17, lowering it from 10%: "I'd take a 5%
-improvement on a bad part of the map"). On main, 8 of the 22 workloads are that slow: the walks on
-levels 2, 3, 4, 5, 8 and 10, and both strafes.
+improvement on a bad part of the map"). On main, 10 of the 24 workloads are that slow: the walks on
+levels 2, 3, 4, 5, 8 and 10, both strafes, and level 10 opened (its spin and walk).
 
 **Why the slowdown limit is looser than the bar (1%).** So that a change can trade a little in one
 place for a gain elsewhere. Any more than that and the workload that got slower has to be argued
